@@ -240,7 +240,7 @@ export async function getConnectionReasons(range: Range): Promise<ClientReasonRo
     FROM ${CLIENTS}
     WHERE ${COHORTS.clients_not_connected.where}
     GROUP BY 1
-    ORDER BY bool_or(s.reason = 'no_video'), clients DESC, reason`, [range.from, range.to]);
+    ORDER BY bool_or(s.reason = 'uncategorized'), clients DESC, reason`, [range.from, range.to]);
 }
 
 export async function getSessionReasons(range: Range): Promise<SessionReasonRow[]> {   // Sessions that didn't connect, per reason (the tag_failed condition)

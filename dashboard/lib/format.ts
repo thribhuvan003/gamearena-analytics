@@ -59,6 +59,9 @@ const REASON_LABELS: Record<string, string> = {
   video_decode_error: "media.decode.error",
   connection_dropped: "pipeline.connection.dropped",
   someone_never_joined: "host_connected or client_connected missing",
+  webrtc_failed: "WebRTC connection failed",
+  video_failure: "Video failure",
+  uncategorized: "Uncategorized",
 };
 
 // What put a session or client in each category, from the rules in pipeline/tags.py (checked in this order; first match wins).
@@ -71,6 +74,9 @@ const REASON_EXPLAINED: Record<string, string> = {
   video_decode_error: "None of the above, but media.decode.error was logged.",
   connection_dropped: "None of the above, but pipeline.connection.dropped was logged.",
   someone_never_joined: "No failure logged, and host_connected or client_connected never arrived.",
+  webrtc_failed: "webrtc.connection.state went to failed, and WebRTC was never connected.",
+  video_failure: "WebRTC was connected (webrtc.connection.state shows connected), but media.first_decode was never logged.",
+  uncategorized: "Didn't connect, and neither WebRTC connection failed nor Video failure matched.",
 };
 
 export function reasonLabel(reason: string): string {   // A category's screen name, e.g. no_video -> "Reason undetermined"

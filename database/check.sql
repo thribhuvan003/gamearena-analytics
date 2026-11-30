@@ -82,26 +82,15 @@ connections AS (
                ELSE 'not_connected'
            END AS tag,
            min(e.recorded_at) FILTER (WHERE e.payload->>'event' = 'pipeline.connect.success') AS connected_at,
-           bool_or(e.payload->>'event' = 'webrtc.connection.state' AND e.payload->>'state' = 'failed') AS video_failed,
-           bool_or(e.payload->>'event' = 'ice.connection.state' AND e.payload->>'state' = 'failed') AS network_failed,
-           bool_or(e.payload->>'event' = 'media.decode.error') AS decode_error,
-           bool_or(e.payload->>'event' = 'pipeline.connection.dropped') AS dropped
+           bool_or(e.payload->>'event' = 'webrtc.connection.state' AND 'connected' IN (e.payload->>'prev', e.payload->>'state')) AS webrtc_connected,
+           bool_or(e.payload->>'event' = 'webrtc.connection.state' AND e.payload->>'state' = 'failed') AS webrtc_failed,
+           bool_or(e.payload->>'event' = 'media.first_decode') AS decoded
     FROM ended s
     JOIN session_telemetry_events e ON e.session_id = s.session_id
     WHERE e.connection_role = 'client'
       AND e.connection_id IS NOT NULL
       AND e.recorded_at <= s.ended_at
     GROUP BY e.connection_id, e.session_id
-),
-last_error AS (
-    SELECT DISTINCT ON (e.connection_id) e.connection_id, e.payload->>'phase' AS phase
-    FROM ended s
-    JOIN session_telemetry_events e ON e.session_id = s.session_id
-    WHERE e.payload->>'event' = 'pipeline.connect.failure'
-      AND e.connection_role = 'client'
-      AND e.connection_id IS NOT NULL
-      AND e.recorded_at <= s.ended_at
-    ORDER BY e.connection_id, e.recorded_at DESC, e.id DESC
 ),
 expected AS (
     SELECT c.connection_id,
@@ -111,17 +100,11 @@ expected AS (
            c.tag,
            CASE
                WHEN c.tag <> 'not_connected' THEN NULL
-               WHEN l.phase = 'pre-connect' THEN 'setup_error'
-               WHEN l.phase = 'connecting' THEN 'error_while_connecting'
-               WHEN l.phase IS NOT NULL THEN 'error_other'
-               WHEN c.video_failed THEN 'video_connection_failed'
-               WHEN c.network_failed THEN 'network_connection_failed'
-               WHEN c.decode_error THEN 'video_decode_error'
-               WHEN c.dropped THEN 'connection_dropped'
-               ELSE 'no_video'
+               WHEN NOT c.webrtc_connected AND c.webrtc_failed THEN 'webrtc_failed'
+               WHEN c.webrtc_connected AND NOT c.decoded THEN 'video_failure'
+               ELSE 'uncategorized'
            END AS reason
     FROM connections c
-    LEFT JOIN last_error l USING (connection_id)
 )
 SELECT count(*) AS client_connections,
        count(t.connection_id) AS tagged,

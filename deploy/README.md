@@ -27,6 +27,7 @@ Every write is an `UPSERT` by key or a `DELETE` of its own rows, so a restart or
 - **Database down:** it logs `Database not reachable, will try again` and retries every 30 s. Any other error exits, and Kubernetes restarts it.
 - **Late events:** each round counts the events of the last 60 minutes (`LATE_EVENTS_MINUTES`). If that count changes, the sessions in that window are processed again, even when no newer timestamp arrived. Anything older is caught by the full rebuild, which the same process runs once a day (`REBUILD_HOURS`). Its last run is stored in `pipeline_runs`, so a restart doesn't reset the schedule. No separate CronJob is needed.
 - **Deleted telemetry:** by default, a rebuild does not prune result rows for missing source events. After the owner confirms retention, set `PRUNE_EXPIRED_TELEMETRY=1` to enable that cleanup. Stale-row checks report retained rows while pruning is disabled.
+- **Rule changes:** after changing the rules in `pipeline/tags.py`, run `python -m pipeline run --all` once so every stored tag and reason uses the new rules.
 - **Clock errors:** future timestamps do not hide a session's latest non-future event from the watermark. Interrupted or failed rounds retry with a full rebuild.
 - **Stuck queries** are cancelled after 10 minutes (`STATEMENT_TIMEOUT_SECONDS`), and the round is retried.
 

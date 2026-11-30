@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS connection_tags (
     session_id UUID NOT NULL,
     -- connected = logged pipeline.connect.success; unknown = only system events, the app itself sent nothing; otherwise not_connected.
     tag STRING NOT NULL CHECK (tag IN ('connected', 'not_connected', 'unknown')),
-    -- Only for not_connected, with the session rules minus someone_never_joined (that one needs the whole session, not one client).
+    -- Only for not_connected: webrtc_failed (WebRTC never connected, went to failed), video_failure (WebRTC connected, no media.first_decode), else uncategorized.
     reason STRING NULL,
     -- The connection's first event; the dashboard's daily client charts use this day (UTC).
     started_at TIMESTAMPTZ NOT NULL,
@@ -137,6 +137,4 @@ ALTER TABLE session_tags ADD CONSTRAINT check_reason CHECK (reason IN (
     'setup_error', 'error_while_connecting', 'error_other', 'video_connection_failed', 'network_connection_failed',
     'video_decode_error', 'connection_dropped', 'someone_never_joined', 'no_video'));
 ALTER TABLE connection_tags DROP CONSTRAINT IF EXISTS check_reason;
-ALTER TABLE connection_tags ADD CONSTRAINT check_reason CHECK (reason IN (
-    'setup_error', 'error_while_connecting', 'error_other', 'video_connection_failed', 'network_connection_failed',
-    'video_decode_error', 'connection_dropped', 'no_video'));
+ALTER TABLE connection_tags ADD CONSTRAINT check_reason CHECK (reason IN ('webrtc_failed', 'video_failure', 'uncategorized')) NOT VALID;

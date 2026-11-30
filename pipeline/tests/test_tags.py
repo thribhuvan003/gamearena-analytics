@@ -5,12 +5,13 @@ import unittest
 from pipeline import tags
 
 
-def events(*items, app_events=1):   # Builds the dict tags.py receives: each item is an event name, or (name, phase, state). Called by every test below
-    rows = [item if isinstance(item, tuple) else (item, None, None) for item in items]
+def events(*items, app_events=1):   # Builds the dict tags.py receives: each item is an event name, or (name, phase, state[, prev]). Called by every test below
+    rows = [(item + (None,) * 4)[:4] if isinstance(item, tuple) else (item, None, None, None) for item in items]
     return {
-        "event_names": [name for name, _, _ in rows],
-        "phases": [phase for _, phase, _ in rows],
-        "states": [state for _, _, state in rows],
+        "event_names": [row[0] for row in rows],
+        "phases": [row[1] for row in rows],
+        "states": [row[2] for row in rows],
+        "prevs": [row[3] for row in rows],
         "app_events": app_events,
     }
 
@@ -75,18 +76,30 @@ class ConnectionRules(unittest.TestCase):   # Client connection tag and reason
         connection = events("client_connected", app_events=0)
         self.assertEqual(tags.tag_connection(connection), "unknown")
 
-    def test_not_connected_without_evidence_is_no_video(self):
-        connection = events("client_connected", "ws.connect")
+    def test_connected_client_has_no_reason(self):
+        connection = events("pipeline.connect.success")
+        self.assertIsNone(tags.client_failure_reason(connection, "connected"))
+
+    def test_webrtc_failed_without_ever_connecting(self):
+        connection = events("client_connected", ("webrtc.connection.state", None, "failed", "connecting"))
+        self.assertEqual(tags.client_failure_reason(connection, "not_connected"), "webrtc_failed")
+
+    def test_webrtc_connected_without_first_decode_is_video_failure(self):   # The app logs leaving connected: prev = connected
+        connection = events("client_connected", ("webrtc.connection.state", None, "disconnected", "connected"))
+        self.assertEqual(tags.client_failure_reason(connection, "not_connected"), "video_failure")
+
+    def test_connected_then_failed_is_video_failure(self):   # WebRTC did connect, so it isn't "never connected"
+        connection = events("client_connected", ("webrtc.connection.state", None, "failed", "connected"))
+        self.assertEqual(tags.client_failure_reason(connection, "not_connected"), "video_failure")
+
+    def test_webrtc_connected_with_first_decode_is_uncategorized(self):
+        connection = events(("webrtc.connection.state", None, "disconnected", "connected"), "media.first_decode")
+        self.assertEqual(tags.client_failure_reason(connection, "not_connected"), "uncategorized")
+
+    def test_errors_without_webrtc_states_are_uncategorized(self):   # Errors alone don't decide the category
+        connection = events("client_connected", ("ice.connection.state", None, "failed"), "media.decode.error", ("pipeline.connect.failure", "connecting", None))
         self.assertEqual(tags.tag_connection(connection), "not_connected")
-        self.assertEqual(tags.failure_reason(connection, "not_connected"), "no_video")
-
-    def test_connection_with_failed_network_state(self):
-        connection = events("client_connected", ("ice.connection.state", "connecting", "failed"))
-        self.assertEqual(tags.failure_reason(connection, "not_connected"), "network_connection_failed")
-
-    def test_missing_host_is_not_someone_never_joined_for_a_connection(self):
-        connection = events("pipeline.connect.attempt")
-        self.assertEqual(tags.failure_reason(connection, "not_connected"), "no_video")
+        self.assertEqual(tags.client_failure_reason(connection, "not_connected"), "uncategorized")
 
 
 

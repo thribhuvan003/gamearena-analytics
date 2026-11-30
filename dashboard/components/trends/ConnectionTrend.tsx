@@ -6,7 +6,7 @@ import { getDailyConnections, getReasonSeries, type Range } from "@/lib/queries"
 
 const toDay = (day: string) => Date.parse(day + "T00:00:00Z");
 
-export default async function ConnectionTrend({ range }: { range: Range }) {   // Builds "All" plus one series per reason (largest first, undetermined last)
+export default async function ConnectionTrend({ range }: { range: Range }) {   // Builds "All" plus one series per reason (largest first, uncategorized last)
   const [daily, rows] = await Promise.all([getDailyConnections(range), getReasonSeries(range)]);
   const all: Series = {
     id: ALL,
@@ -17,7 +17,7 @@ export default async function ConnectionTrend({ range }: { range: Range }) {   /
   const count = (reason: string, day: string) => Number(rows.find((row) => row.reason === reason && row.day === day)?.clients ?? 0);
   const reasons: Series[] = rows
     .filter((row) => row.day === null)
-    .sort((a, b) => Number(a.reason === "no_video") - Number(b.reason === "no_video") || Number(b.clients) - Number(a.clients))
+    .sort((a, b) => Number(a.reason === "uncategorized") - Number(b.reason === "uncategorized") || Number(b.clients) - Number(a.clients))
     .map((row) => ({ id: row.reason, title: reasonLabel(row.reason), total: row.clients, points: daily.map((d) => ({ day: toDay(d.day), count: count(row.reason, d.day) })) }));
 
   return (

@@ -51,6 +51,25 @@ def failure_reason(item, tag):                               # Why a failed sess
     return "no_video"
 
 
+def client_failure_reason(connection, tag):                  # Classify client failures using recorded connection milestones: webrtc_failed, video_failure or uncategorized
+    if tag != "not_connected":
+        return None
+
+    connected = webrtc_connected(connection)
+    if not connected and state_failed(connection, "webrtc.connection.state"):
+        return "webrtc_failed"
+    if connected and "media.first_decode" not in connection["event_names"]:
+        return "video_failure"
+    return "uncategorized"
+
+
+def webrtc_connected(connection):                            # True if WebRTC was ever connected; the app logs leaving connected (prev), so check both sides
+    for name, prev, state in zip(connection["event_names"], connection["prevs"], connection["states"]):
+        if name == "webrtc.connection.state" and "connected" in (prev, state):
+            return True
+    return False
+
+
 def last_failure_phase(session):                             # Phase of the last pipeline.connect.failure, else None
     phase = None
     for name, event_phase in zip(session["event_names"], session["phases"]):

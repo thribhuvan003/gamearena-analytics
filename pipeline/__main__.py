@@ -118,7 +118,7 @@ def process_batch(conn, session_ids, run_id):                # Refreshes these s
     connections = read.read_connections(conn, list(sessions))
     for connection in connections.values():
         connection["tag"] = tags.tag_connection(connection)
-        connection["reason"] = tags.failure_reason(connection, connection["tag"])
+        connection["reason"] = tags.client_failure_reason(connection, connection["tag"])
         labels = tags.client_labels(connection["in_app"], connection["user_agent"], connection["access"])
         connection["device"], connection["os"], connection["browser"], connection["access"] = labels
 

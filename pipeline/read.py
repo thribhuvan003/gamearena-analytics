@@ -57,7 +57,8 @@ clients AS (
            min(e.recorded_at) FILTER (WHERE coalesce(e.payload->>'event', e.event_type::STRING) = 'pipeline.connect.success') AS connected_at,
            array_agg(coalesce(e.payload->>'event', e.event_type::STRING) ORDER BY e.recorded_at, e.id) AS event_names,
            array_agg(e.payload->>'phase' ORDER BY e.recorded_at, e.id) AS phases,
-           array_agg(e.payload->>'state' ORDER BY e.recorded_at, e.id) AS states
+           array_agg(e.payload->>'state' ORDER BY e.recorded_at, e.id) AS states,
+           array_agg(e.payload->>'prev' ORDER BY e.recorded_at, e.id) AS prevs
     FROM {config.EVENTS_TABLE} e
     JOIN ended d ON d.session_id = e.session_id
     WHERE e.connection_role = 'client'
@@ -78,7 +79,7 @@ milestones AS (
       AND connection_id IS NOT NULL
     GROUP BY connection_id
 )
-SELECT c.connection_id, c.session_id, c.started_at, c.app_events, c.connected_at, c.event_names, c.phases, c.states,
+SELECT c.connection_id, c.session_id, c.started_at, c.app_events, c.connected_at, c.event_names, c.phases, c.states, c.prevs,
        coalesce(m.gathered, false), coalesce(m.decoded, false), coalesce(m.logged, 'nothing'),
        x.id IS NOT NULL AS in_app, x.user_agent, x.auth_type::STRING
 FROM clients c
@@ -93,7 +94,7 @@ def read_connections(conn, session_ids):                     # The client connec
         rows = cursor.fetchall()
 
     connections = {}
-    for (connection_id, session_id, started_at, app_events, connected_at, event_names, phases, states,
+    for (connection_id, session_id, started_at, app_events, connected_at, event_names, phases, states, prevs,
          gathered, decoded, logged, in_app, user_agent, access) in rows:
         connections[connection_id] = {
             "session_id": session_id,
@@ -103,6 +104,7 @@ def read_connections(conn, session_ids):                     # The client connec
             "event_names": event_names,
             "phases": phases,
             "states": states,
+            "prevs": prevs,
             "gathered": gathered,
             "decoded": decoded,
             "logged": logged,
