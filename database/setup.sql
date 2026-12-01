@@ -1,0 +1,75 @@
+-- setup.sql (just setup): creates the pipeline's derived tables in gamearena_derived if they don't exist yet; safe to run again.
+-- The raw telemetry (EVENTS_TABLE, read-only) is never changed; every row here is worked out from it by pipeline/.
+
+-- client_connections: one row per client connection (session_id + connection_id, connection_role 'client'), from its whole history.
+CREATE TABLE IF NOT EXISTS client_connections (
+    session_id UUID NOT NULL,
+    connection_id UUID NOT NULL,
+    -- Its first and last event (the dashboard's date filter uses first_at, UTC day) and how many events it has.
+    first_at TIMESTAMPTZ NOT NULL,
+    last_at TIMESTAMPTZ NOT NULL,
+    events INT8 NOT NULL,
+    -- connected = it recorded pipeline.connect.success; success_at = the first one. Absence of errors never counts as connected.
+    connected BOOL NOT NULL,
+    success_at TIMESTAMPTZ NULL,
+    -- Any level = 'error' event on this connection.
+    has_error BOOL NOT NULL,
+    -- Only when not connected: the event that places it in the "Didn't connect" breakdown: its last error; else its last
+    -- app-sent (client or host) event; else its last server event, with group 'Client sent nothing (server events only)'.
+    decided_group STRING NULL,
+    decided_event STRING NULL,
+    decided_code STRING NULL,
+    decided_text STRING NULL,
+    decided_level STRING NULL,
+    -- The pipeline_runs row that wrote it.
+    run_id UUID NULL,
+    PRIMARY KEY (session_id, connection_id),
+    INDEX client_connections_first_at (first_at) STORING (last_at, events, connected, success_at, has_error, decided_group, decided_event, decided_code, decided_text, decided_level)
+);
+
+-- client_errors: one row per (client connection, error signature), however often it repeated. Signature = event, code, text as recorded.
+CREATE TABLE IF NOT EXISTS client_errors (
+    session_id UUID NOT NULL,
+    connection_id UUID NOT NULL,
+    -- JSON [event, code, text]: the key, since code and text may be NULL.
+    signature STRING NOT NULL,
+    -- WebRTC, WebSocket, Media / decoding or Other application errors (pipeline/rules.py category); presentation only.
+    category STRING NOT NULL,
+    -- payload.event (else event_type); payload.errorCode or payload.code; payload.errorText, payload.reason or payload.state. NULL = not in the payload.
+    event STRING NOT NULL,
+    code STRING NULL,
+    text STRING NULL,
+    -- How many times it was recorded on this connection, first and last time.
+    events INT8 NOT NULL,
+    first_at TIMESTAMPTZ NOT NULL,
+    last_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (session_id, connection_id, signature),
+    INDEX client_errors_category (category, event)
+);
+
+-- unlinked_errors: client-role errors with no connection ID. Kept apart and never counted as a connection.
+CREATE TABLE IF NOT EXISTS unlinked_errors (
+    -- The raw event's own id.
+    id UUID PRIMARY KEY,
+    session_id UUID NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL,
+    event STRING NOT NULL,
+    code STRING NULL,
+    text STRING NULL,
+    INDEX unlinked_errors_recorded_at (recorded_at),
+    INDEX unlinked_errors_session (session_id)
+);
+
+-- pipeline_runs: one row per round: when, running/ok/failed, how many sessions, the newest event it covered, and the error if any.
+CREATE TABLE IF NOT EXISTS pipeline_runs (
+    run_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ NULL,
+    status STRING NOT NULL CHECK (status IN ('running', 'ok', 'failed')),
+    -- true = every session processed again (first build or the scheduled rebuild).
+    full_rebuild BOOL NOT NULL DEFAULT false,
+    sessions INT8 NOT NULL DEFAULT 0,
+    -- The newest raw event when the round started; the next round re-reads from here minus LATE_EVENTS_MINUTES.
+    processed_until TIMESTAMPTZ NULL,
+    error STRING NULL
+);
