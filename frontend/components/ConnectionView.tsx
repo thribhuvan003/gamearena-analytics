@@ -1,9 +1,12 @@
-// ConnectionView.tsx: one client connection: outcome, its error signatures, and its full event timeline (paged). Used by Sheet.tsx.
+// ConnectionView.tsx: one client connection: outcome, its errors (labelled, with the payload field each value came from), and its full event timeline (paged). Used by Sheet.tsx.
 
 import Pager from "./Pager";
-import { formatClock, formatNumber, formatTime, signatureTitle } from "@/lib/format";
+import { formatClock, formatNumber, formatTime } from "@/lib/format";
 import type { href } from "@/lib/links";
 import { EVENT_PAGE_SIZE, getConnection, getConnectionErrors, getConnectionEvents } from "@backend/queries";
+
+// The payload text fields shown on each timeline event, in the order the error text is picked from them.
+const TEXT_FIELDS = [["error_text", "errorText"], ["reason", "reason"], ["state", "state"]] as const;
 
 export default async function ConnectionView({ sessionId, connectionId, eventPage, pageHref }: { sessionId: string; connectionId: string; eventPage: number; pageHref: (page: number) => ReturnType<typeof href> }) {   // Reads the connection, its errors and one timeline page. Called by Sheet for ?conn=
   const [detail, errors, events] = await Promise.all([
@@ -32,12 +35,13 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
       {errors.length === 0 ? <p className="empty">No error-level events.</p> : (
         <ul className="rows">
           {errors.map((row) => (
-            <li key={`${row.event}|${row.code}|${row.text}`} className="row static">
-              <span className="row-main">
-                <span className="mono">{signatureTitle(row)}</span>
-                {row.text !== null && <small>{row.text}</small>}
-                <small>{row.category} · {formatNumber(row.events)}× · first {formatTime(row.first_at)}</small>
-              </span>
+            <li key={`${row.event}|${row.code}|${row.text}`}>
+              <dl className="error-facts">
+                <div><dt>Event</dt><dd className="mono">{row.event}</dd></div>
+                <div><dt>Category</dt><dd>{row.category}{row.payload_category && <span className="field">payload.category: {row.payload_category}</span>}</dd></div>
+                <div><dt>Code</dt><dd>{row.code ?? "—"}{row.code_field && <span className="field">payload.{row.code_field}</span>}</dd></div>
+                <div><dt>Text</dt><dd>{row.text ?? "—"}{row.text_field && <span className="field">payload.{row.text_field}</span>}</dd></div>
+              </dl>
             </li>
           ))}
         </ul>
@@ -49,8 +53,8 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
           <li key={i} className={`level-${row.level}`}>
             <time>{formatClock(row.recorded_at)}</time>
             <span className="tl-main">
-              <span className="mono">{row.event}{row.code !== null && ` — ${row.code}`}</span>
-              {row.text !== null && <small>{row.text}</small>}
+              <span className="mono tl-event">{row.event}{row.code !== null && ` — ${row.code}`}</span>
+              {TEXT_FIELDS.map(([key, label]) => row[key] !== null && <small key={key}><span className="field">payload.{label}</span>{row[key]}</small>)}
               <small className="muted">{row.level} · sent by {row.source}{row.phase && ` · phase ${row.phase}`}{row.stage && ` · stage ${row.stage}`}</small>
             </span>
           </li>

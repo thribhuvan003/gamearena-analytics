@@ -57,8 +57,8 @@ export type CategoryRow = Counts & { category: Category };
 export type DecidedRow = { key: string; grp: string; total: string; group_total: string };
 export type ConnectionRow = { session_id: string; connection_id: string; first_at: Date; connected: boolean };
 export type ConnectionDetail = ConnectionRow & { last_at: Date; events: string; success_at: Date | null };
-export type ConnectionErrorRow = Signature & { category: Category; events: string; first_at: Date; last_at: Date };
-export type EventRow = { recorded_at: Date; source: string; level: string; event: string; code: string | null; text: string | null; phase: string | null; stage: string | null };
+export type ConnectionErrorRow = Signature & { category: Category; code_field: string | null; text_field: string | null; payload_category: string | null };
+export type EventRow = { recorded_at: Date; source: string; level: string; event: string; code: string | null; error_text: string | null; reason: string | null; state: string | null; phase: string | null; stage: string | null };
 
 // ---------- Shared SQL pieces ----------
 
@@ -205,12 +205,28 @@ export async function getConnection(sessionId: string, connectionId: string): Pr
   return rows[0];
 }
 
-export async function getConnectionErrors(sessionId: string, connectionId: string): Promise<ConnectionErrorRow[]> {   // One connection's error signatures with how often each repeated. Called by frontend ConnectionView.tsx
+export async function getConnectionErrors(sessionId: string, connectionId: string): Promise<ConnectionErrorRow[]> {   // One connection's error signatures, each with the payload fields its code and text came from and the payload's own category. Called by frontend ConnectionView.tsx
   return query<ConnectionErrorRow>(`
-    SELECT category, event, code, text, events::STRING AS events, first_at, last_at
-    FROM client_errors
-    WHERE session_id = $1 AND connection_id = $2
-    ORDER BY first_at`, [sessionId, connectionId]);
+    WITH raw AS (
+      SELECT coalesce(e.payload->>'event', e.event_type::STRING) AS event,
+             coalesce(e.payload->>'errorCode', e.payload->>'code') AS code,
+             coalesce(e.payload->>'errorText', e.payload->>'reason', e.payload->>'state') AS text,
+             CASE WHEN e.payload->>'errorCode' IS NOT NULL THEN 'errorCode' WHEN e.payload->>'code' IS NOT NULL THEN 'code' END AS code_field,
+             CASE WHEN e.payload->>'errorText' IS NOT NULL THEN 'errorText' WHEN e.payload->>'reason' IS NOT NULL THEN 'reason'
+                  WHEN e.payload->>'state' IS NOT NULL THEN 'state' END AS text_field,
+             e.payload->>'category' AS payload_category
+      FROM ${EVENTS_TABLE} e
+      WHERE e.session_id = $1 AND e.connection_id = $2 AND e.connection_role = 'client' AND e.level = 'error' AND e.recorded_at <= now()
+    )
+    SELECT c.category, c.event, c.code, c.text,
+           string_agg(DISTINCT r.code_field, ', ') AS code_field,
+           string_agg(DISTINCT r.text_field, ', ') AS text_field,
+           string_agg(DISTINCT r.payload_category, ', ') AS payload_category
+    FROM client_errors c
+    LEFT JOIN raw r ON r.event = c.event AND r.code IS NOT DISTINCT FROM c.code AND r.text IS NOT DISTINCT FROM c.text
+    WHERE c.session_id = $1 AND c.connection_id = $2
+    GROUP BY c.category, c.event, c.code, c.text, c.first_at
+    ORDER BY c.first_at`, [sessionId, connectionId]);
 }
 
 export const EVENT_PAGE_SIZE = 100;
@@ -220,7 +236,7 @@ export async function getConnectionEvents(sessionId: string, connectionId: strin
     SELECT e.recorded_at, e.source::STRING AS source, e.level::STRING AS level,
            coalesce(e.payload->>'event', e.event_type::STRING) AS event,
            coalesce(e.payload->>'errorCode', e.payload->>'code') AS code,
-           coalesce(e.payload->>'errorText', e.payload->>'reason', e.payload->>'state') AS text,
+           e.payload->>'errorText' AS error_text, e.payload->>'reason' AS reason, e.payload->>'state' AS state,
            e.payload->>'phase' AS phase, e.payload->>'stage' AS stage
     FROM ${EVENTS_TABLE} e
     WHERE e.session_id = $1 AND e.connection_id = $2 AND e.connection_role = 'client' AND e.recorded_at <= now()
