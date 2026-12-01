@@ -14,34 +14,26 @@ CREATE TABLE IF NOT EXISTS client_connections (
     success_at TIMESTAMPTZ NULL,
     -- Any level = 'error' event on this connection.
     has_error BOOL NOT NULL,
-    -- The connection flow (pipeline/rules.py connection_flow), from its events before its final client_disconnected:
-    -- reached = how far it got: server (client sent nothing) / client (no ICE gathered) / ice (no first video frame) / video.
-    reached STRING NULL,
-    -- first_frame_at = its first media.first_decode (video on screen); video_end (only when reached = video), from what was logged after it:
-    -- no_issues / issues (warnings or errors, no failure) / failure_recorded (WebRTC/ICE failed, pipeline failure or drop, reconnect gave up).
+    -- first_frame_at = its first media.first_decode (the client decoded a video frame); NULL = none recorded.
     first_frame_at TIMESTAMPTZ NULL,
-    video_end STRING NULL,
-    -- issue = the most serious thing it logged (before the first frame, or after it when it had video), from a ranked list,
-    -- with that issue's last event, code, text (or message) and stage. 'Nothing logged' when there was nothing.
-    issue STRING NULL,
-    issue_event STRING NULL,
-    issue_code STRING NULL,
-    issue_text STRING NULL,
-    issue_stage STRING NULL,
-    -- Its final client_disconnected: the server's WebSocket closing (the client can carry on after it).
+    -- disconnected_at = its last client_disconnected (the final disconnect); disconnects = how many it recorded (more than one = it reconnected in between); 0 = none.
     disconnected_at TIMESTAMPTZ NULL,
+    disconnects INT8 NULL,
     -- The pipeline_runs row that wrote it.
     run_id UUID NULL,
     PRIMARY KEY (session_id, connection_id),
-    INDEX client_connections_by_first_at (first_at) STORING (last_at, events, connected, success_at, has_error, reached, video_end, issue, issue_event, issue_code, issue_text, issue_stage)
+    INDEX client_connections_by_first_at (first_at) STORING (last_at, events, connected, success_at, has_error, first_frame_at, disconnects)
 );
 
 -- client_errors: one row per (client connection, error signature), however often it repeated. Signature = event, code, text as recorded.
 CREATE TABLE IF NOT EXISTS client_errors (
     session_id UUID NOT NULL,
     connection_id UUID NOT NULL,
-    -- JSON [event, code, text]: the key, since code and text may be NULL.
+    -- JSON [period, event, code, text]: the key, since code and text may be NULL.
     signature STRING NOT NULL,
+    -- When it happened (pipeline/rules.py period): before_frame / after_frame (before or after the first video frame), no_video (the connection
+    -- has no first frame), after_disconnect (after its final client_disconnected, whoever sent it). Each error event is in exactly one.
+    period STRING NULL,
     -- WebRTC, WebSocket, Media / decoding or Other application errors (pipeline/rules.py category); presentation only.
     category STRING NOT NULL,
     -- payload.event (else event_type); payload.errorCode or payload.code; payload.errorText, payload.reason or payload.state. NULL = not in the payload.
@@ -54,7 +46,8 @@ CREATE TABLE IF NOT EXISTS client_errors (
     last_at TIMESTAMPTZ NOT NULL,
     run_id UUID NULL,
     PRIMARY KEY (session_id, connection_id, signature),
-    INDEX client_errors_category (category, event)
+    INDEX client_errors_category (category, event),
+    INDEX client_errors_period (period, event)
 );
 
 -- unlinked_errors: client-role errors with no connection ID. Kept apart and never counted as a connection.
@@ -92,26 +85,20 @@ ALTER TABLE unlinked_errors ADD COLUMN IF NOT EXISTS run_id UUID NULL;
 ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS source_table STRING NULL;
 ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS rules_version STRING NULL;
 
--- Older layouts: the breakdown columns give way to the flow columns (their index goes with them and is made again once, below).
+-- Older layouts: the breakdown columns are dropped (their index goes with them) and the new columns and indexes are made once. Safe to run again.
 ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_group CASCADE;
 ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_event CASCADE;
 ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_code CASCADE;
 ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_text CASCADE;
 ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_level CASCADE;
-ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_stage CASCADE;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS reached STRING NULL;
 ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS first_frame_at TIMESTAMPTZ NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS video_end STRING NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS issue STRING NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS issue_event STRING NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS issue_code STRING NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS issue_text STRING NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS issue_stage STRING NULL;
 ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS disconnected_at TIMESTAMPTZ NULL;
--- The dashboard's index (first_at, storing what it counts): made once if missing; an older index from before the flow columns is dropped.
+ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS disconnects INT8 NULL;
 CREATE INDEX IF NOT EXISTS client_connections_by_first_at ON client_connections (first_at)
-    STORING (last_at, events, connected, success_at, has_error, reached, video_end, issue, issue_event, issue_code, issue_text, issue_stage);
+    STORING (last_at, events, connected, success_at, has_error, first_frame_at, disconnects);
 DROP INDEX IF EXISTS client_connections@client_connections_first_at;
+ALTER TABLE client_errors ADD COLUMN IF NOT EXISTS period STRING NULL;
+CREATE INDEX IF NOT EXISTS client_errors_period ON client_errors (period, event);
 
 CREATE TABLE IF NOT EXISTS pipeline_sessions (
     session_id UUID PRIMARY KEY,

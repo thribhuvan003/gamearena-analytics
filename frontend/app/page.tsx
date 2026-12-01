@@ -1,8 +1,8 @@
-// page.tsx: the dashboard at /: header with date filter, the connection flow cards, client error categories, and the side sheet when the URL opens one.
+// page.tsx: the dashboard at /: header with date filter, the fact cards, client error categories, and the side sheet when the URL opens one.
 
 import AutoRefresh from "@/components/AutoRefresh";
 import ErrorCategories from "@/components/ErrorCategories";
-import FlowCards from "@/components/FlowCards";
+import FactCards from "@/components/FactCards";
 import DateFilter from "@/components/DateFilter";
 import Sheet from "@/components/Sheet";
 import { formatNumber } from "@/lib/format";
@@ -30,8 +30,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
         <DateFilter range={range} first={days.first} last={days.last} />
       </header>
 
-      <FlowCards range={range} />
-      <p className="note">Each connection counts once, by how far it got: video started = the client decoded its first video frame (media.first_decode; pipeline.connect.success follows it). After the first frame, it counts by what it logged until the end. Server or host events after the final disconnect don&apos;t count.</p>
+      <FactCards range={range} />
+      <p className="note">Only what was recorded, no verdicts. First video frame = the client logged media.first_decode. Final disconnect = the connection's last client_disconnected; it can disconnect and reconnect before that. Errors are counted in the period they were recorded in, whoever sent them. Streaming statistics (FPS) are not used yet: some connections without a first video frame have them.</p>
 
       <h2 className="section-title">Client errors</h2>
       <p className="note">Error-level events tied to a client connection ID, by distinct connection. A connection can appear under several errors; each category counts it once.</p>

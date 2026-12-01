@@ -23,13 +23,13 @@ DELETE_UNLINKED_SQL = "DELETE FROM unlinked_errors WHERE session_id = ANY(%(ids)
 
 UPSERT_CONNECTION_SQL = """
 UPSERT INTO client_connections (session_id, connection_id, first_at, last_at, events, connected, success_at, has_error,
-                                reached, first_frame_at, video_end, issue, issue_event, issue_code, issue_text, issue_stage, disconnected_at, run_id)
+                                first_frame_at, disconnected_at, disconnects, run_id)
 VALUES (%(session_id)s, %(connection_id)s, %(first_at)s, %(last_at)s, %(events)s, %(connected)s, %(success_at)s, %(has_error)s,
-        %(reached)s, %(first_frame_at)s, %(video_end)s, %(issue)s, %(issue_event)s, %(issue_code)s, %(issue_text)s, %(issue_stage)s, %(disconnected_at)s, %(run_id)s)
+        %(first_frame_at)s, %(disconnected_at)s, %(disconnects)s, %(run_id)s)
 """
 INSERT_ERROR_SQL = """
-INSERT INTO client_errors (session_id, connection_id, signature, category, event, code, text, events, first_at, last_at, run_id)
-VALUES (%(session_id)s, %(connection_id)s, %(signature)s, %(category)s, %(event)s, %(code)s, %(text)s, %(events)s, %(first_at)s, %(last_at)s, %(run_id)s)
+INSERT INTO client_errors (session_id, connection_id, signature, period, category, event, code, text, events, first_at, last_at, run_id)
+VALUES (%(session_id)s, %(connection_id)s, %(signature)s, %(period)s, %(category)s, %(event)s, %(code)s, %(text)s, %(events)s, %(first_at)s, %(last_at)s, %(run_id)s)
 """
 INSERT_UNLINKED_SQL = """
 INSERT INTO unlinked_errors (id, session_id, recorded_at, event, code, text, run_id)

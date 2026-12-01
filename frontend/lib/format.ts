@@ -1,6 +1,6 @@
 // format.ts: turns database values into screen text. Used by every component.
 
-import type { Cohort, Signature, Step } from "@backend/queries";
+import type { Cohort, Period, Signature } from "@backend/queries";
 
 export function formatNumber(value: string | number): string {   // "6501" -> "6,501". Called wherever a count is shown
   return Number(value).toLocaleString("en-US");
@@ -14,7 +14,7 @@ export function formatClock(value: Date): string {   // A timestamp -> "2026-10-
   return value.toISOString().slice(0, 23).replace("T", " ");
 }
 
-export function shortId(id: string): string {   // A UUID's first 8 characters, for lists. Called by components/Sheet.tsx and ConnectionView.tsx
+export function shortId(id: string): string {   // A UUID's first 8 characters, for lists. Called by components/Sheet.tsx
   return id.slice(0, 8);
 }
 
@@ -22,31 +22,23 @@ export function signatureTitle(signature: Signature): string {   // "ice.candida
   return signature.code === null ? signature.event : `${signature.event} — ${signature.code}`;
 }
 
-const OUTCOME_SUFFIX = { all: "", connected: " · Connected", not_connected: " · Didn't connect" } as const;
-
-// The flow steps in plain words (backend/queries.ts STEPS).
-export const STEP_LABELS: Record<Step, string> = {
-  no_video: "No video",
-  server: "Client sent nothing",
-  client: "Client spoke, ICE never gathered",
-  ice: "ICE gathered, no video frame",
-  video: "Video started",
-  "video/no_issues": "No error or warning after",
-  "video/issues": "Warnings or errors, no failure",
-  "video/failure_recorded": "Failure recorded after video",
+// When an error happened, in plain words (backend/queries.ts PERIODS).
+export const PERIOD_LABELS: Record<Period, string> = {
+  before_frame: "Before the first video frame",
+  after_frame: "After the first video frame, up to the final disconnect",
+  no_video: "No video frame recorded, up to the final disconnect",
+  after_disconnect: "After the final disconnect",
 };
 
-export function cohortTitle(cohort: Cohort): string {   // The sheet title for a drill-down, e.g. "Video started · Failure recorded after video · WebRTC/ICE failed". Called by components/Sheet.tsx
+const OUTCOME_SUFFIX = { all: "", connected: " · Connected", not_connected: " · Didn't connect" } as const;
+
+export function cohortTitle(cohort: Cohort): string {   // The sheet title for a drill-down, e.g. "Errors after the final disconnect · webrtc.connection.state". Called by components/Sheet.tsx
   const base = cohort.kind === "all" ? "Client connections"
-    : cohort.kind === "flow" ? flowTitle(cohort.step, cohort.issue, cohort.row)
+    : cohort.kind === "frame" ? (cohort.recorded ? "First video frame recorded" : "First video frame not recorded")
+    : cohort.kind === "disconnects" ? (cohort.which === "several" ? "Disconnected more than once" : "No disconnect recorded")
+    : cohort.kind === "period" ? `Errors ${PERIOD_LABELS[cohort.period].toLowerCase()}${cohort.signature ? ` · ${signatureTitle(cohort.signature)}` : ""}`
     : cohort.kind === "category" ? cohort.category
     : cohort.kind === "group" ? `${JSON.parse(cohort.key)[0]} · ${JSON.parse(cohort.key)[1]}`
     : signatureTitle(cohort.signature);
   return base + OUTCOME_SUFFIX[cohort.outcome];
-}
-
-export function flowTitle(step: Step, issue?: string, row?: string): string {   // "Video started · Failure recorded after video · WebRTC/ICE failed · webrtc.connection.state". Called by cohortTitle and components/Sheet.tsx
-  const parent = step.startsWith("video/") ? `${STEP_LABELS.video} · ` : ["server", "client", "ice"].includes(step) ? `${STEP_LABELS.no_video} · ` : "";
-  const event = row ? (JSON.parse(row) as (string | null)[])[0] : null;
-  return parent + STEP_LABELS[step] + (issue ? ` · ${issue}` : "") + (event ? ` · ${event}` : "");
 }

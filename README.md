@@ -87,13 +87,17 @@ The local defaults use an insecure local cluster. Use restricted credentials and
 ## Definitions
 
 - **Client connection**: one `(session_id, connection_id)` with `connection_role = 'client'` (events from the client, the server and the host can all belong to it; `source` says who sent each). The date filter picks connections by their first event (UTC day); each connection's whole history is used.
-- **The connection flow** (`pipeline/rules.py` `connection_flow`). The pipeline reads each connection's events in time order, once, and stores what happened:
-  - **How far it got** (`reached`): `server` (the client sent nothing), `client` (the client spoke, ICE never gathered), `ice` (ICE gathered, no video frame), or `video` (the client decoded its first video frame, `media.first_decode`). Each connection is in exactly one.
-  - **Video started** means a decoded frame, not just `pipeline.connect.success` (which follows it about 28 ms later on the same connections). `just check` reports any connection where the two disagree.
-  - **After the first frame** (`video_end`): `no_issues` (no error or warning), `issues` (warnings or errors, no failure recorded), or `failure_recorded` (WebRTC/ICE state `failed`, a pipeline failure or drop, or reconnect gave up). This is what was recorded, not a cause; a pipeline drop keeps its own reason, e.g. "Session has ended".
-  - **Issue**: the most serious thing it logged (before any video, or after the first frame when it had video), from one ranked list. Highest first: WebRTC/ICE failed, pipeline failure or drop, reconnect gave up, decode error, ICE candidate errors, any other error, the server's `ws_error` (its message, IP:port shown as `<addr>`), warnings only, nothing logged. It is stored with that event's code, text and stage. A new error type lands in "Other error", never lost.
-  - **Final disconnect**: `client_disconnected` is the server losing the WebSocket; the client (and its video) can carry on. After the final one, the client's own events still count, and server and host events are ignored as aftermath (they still show in the timeline).
-- **The cards**: Total = Video started + No video. Video started = No error or warning after + Warnings or errors, no failure + Failure recorded after video. No video = Client sent nothing + Client spoke, ICE never gathered + ICE gathered, no video frame. Every number opens its issues (each connection once, so they add up), and every issue and row opens its connections.
+- **Only what was recorded, no verdicts.** The pipeline reads each connection's events in time order, once, and stores facts; it never ranks errors or decides how a connection "went".
+- **First video frame**: the connection's first `media.first_decode` (the client decoded a frame). On the current data it matches `pipeline.connect.success` on every connection; `just check` reports any that disagree.
+- **Final disconnect**: the connection's last `client_disconnected` (the server recording it closed). A connection can disconnect and reconnect before that (`disconnects` > 1); some record none.
+- **When each error happened** (`period`, `pipeline/rules.py`), the same rule for every sender (client, server or host):
+  - after the final disconnect: `after_disconnect`, shown apart, never mixed into the others;
+  - else, with no first video frame: `no_video`;
+  - else before or after the first frame: `before_frame` / `after_frame`.
+
+  Each error event is in exactly one period; a connection can have errors in several, so the period counts can overlap and say so. Every error keeps its own event, code and text, e.g. a pipeline drop's "Session has ended" (400) stays apart from a 500.
+- **The cards**: Total (first video frame recorded / not recorded), connections with errors by period, and disconnects (more than once / none recorded). Every number opens its errors as recorded (event, code, text), then the connections.
+- **Not used yet**: streaming statistics (`session_telemetry_stats`, e.g. FPS). Some connections without a first video frame have them.
 - **Connected** (`pipeline.connect.success`) is still kept per connection and used by the "Client errors" section's Connected / Didn't connect columns.
 - **Error**: `level = 'error'` on a connection. Signature = event (`payload.event`, else `event_type`), code (`payload.errorCode`, else `payload.code`), text (`payload.errorText`, else `payload.reason`, else `payload.state`), in the original wording; missing fields stay blank.
 - **Category** (presentation only, "Client errors" section): WebRTC (ICE, STUN and TURN included), WebSocket, Media / decoding, or Other application errors, from the payload's own `category` and text, never the event name alone.
@@ -119,7 +123,7 @@ backend/
   verify.ts            independent recount from raw telemetry, drill-downs included
 frontend/            Next.js dashboard
   app/                 page, layout, styles
-  components/          flow cards, error categories, side sheet, connection timeline
+  components/          fact cards, error categories, side sheet, connection timeline
   lib/                 URL state (links.ts), screen text (format.ts)
 justfile             every command
 ```
