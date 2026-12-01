@@ -16,9 +16,11 @@ CREATE TABLE IF NOT EXISTS client_connections (
     has_error BOOL NOT NULL,
     -- first_frame_at = its first media.first_decode (the client decoded a video frame); NULL = none recorded.
     first_frame_at TIMESTAMPTZ NULL,
-    -- disconnected_at = its last client_disconnected (the final disconnect); disconnects = how many it recorded (more than one = it reconnected in between); 0 = none.
+    -- disconnected_at = last system client_disconnected; disconnects counts those events, not WebSocket disconnects.
     disconnected_at TIMESTAMPTZ NULL,
     disconnects INT8 NULL,
+    warnings INT8 NULL,
+    ws_disconnects INT8 NULL,
     -- The pipeline_runs row that wrote it.
     run_id UUID NULL,
     PRIMARY KEY (session_id, connection_id),
@@ -29,14 +31,14 @@ CREATE TABLE IF NOT EXISTS client_connections (
 CREATE TABLE IF NOT EXISTS client_errors (
     session_id UUID NOT NULL,
     connection_id UUID NOT NULL,
-    -- JSON [period, event, code, text]: the key, since code and text may be NULL.
+    -- JSON [period, category, event, code, text]: the key, since code and text may be NULL.
     signature STRING NOT NULL,
     -- When it happened (pipeline/rules.py period): before_frame / after_frame (before or after the first video frame), no_video (the connection
     -- has no first frame), after_disconnect (after its final client_disconnected, whoever sent it). Each error event is in exactly one.
     period STRING NULL,
     -- WebRTC, WebSocket, Media / decoding or Other application errors (pipeline/rules.py category); presentation only.
     category STRING NOT NULL,
-    -- payload.event (else event_type); payload.errorCode or payload.code; payload.errorText, payload.reason or payload.state. NULL = not in the payload.
+    -- payload.event (else event_type); payload.errorCode or payload.code; payload.errorText, reason, state, or meaningful message. NULL = not recorded.
     event STRING NOT NULL,
     code STRING NULL,
     text STRING NULL,
@@ -56,6 +58,7 @@ CREATE TABLE IF NOT EXISTS unlinked_errors (
     id UUID PRIMARY KEY,
     session_id UUID NOT NULL,
     recorded_at TIMESTAMPTZ NOT NULL,
+    source STRING NULL,
     event STRING NOT NULL,
     code STRING NULL,
     text STRING NULL,
@@ -82,6 +85,7 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
 
 ALTER TABLE client_errors ADD COLUMN IF NOT EXISTS run_id UUID NULL;
 ALTER TABLE unlinked_errors ADD COLUMN IF NOT EXISTS run_id UUID NULL;
+ALTER TABLE unlinked_errors ADD COLUMN IF NOT EXISTS source STRING NULL;
 ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS source_table STRING NULL;
 ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS rules_version STRING NULL;
 
@@ -94,6 +98,8 @@ ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_level CASCADE;
 ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS first_frame_at TIMESTAMPTZ NULL;
 ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS disconnected_at TIMESTAMPTZ NULL;
 ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS disconnects INT8 NULL;
+ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS warnings INT8 NULL;
+ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS ws_disconnects INT8 NULL;
 CREATE INDEX IF NOT EXISTS client_connections_by_first_at ON client_connections (first_at)
     STORING (last_at, events, connected, success_at, has_error, first_frame_at, disconnects);
 DROP INDEX IF EXISTS client_connections@client_connections_first_at;

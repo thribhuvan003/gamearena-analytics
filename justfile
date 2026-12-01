@@ -37,6 +37,7 @@ status:
 
 # Compare the derived tables with the raw telemetry (every missing / extra / wrong count must be 0)
 check:
+    {{python}} -c "import pipeline.config"
     {{db}} < database/check.sql
 
 # Unit tests for the pipeline (no database needed)

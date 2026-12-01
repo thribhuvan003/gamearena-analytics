@@ -23,17 +23,17 @@ DELETE_UNLINKED_SQL = "DELETE FROM unlinked_errors WHERE session_id = ANY(%(ids)
 
 UPSERT_CONNECTION_SQL = """
 UPSERT INTO client_connections (session_id, connection_id, first_at, last_at, events, connected, success_at, has_error,
-                                first_frame_at, disconnected_at, disconnects, run_id)
+                                first_frame_at, disconnected_at, disconnects, warnings, ws_disconnects, run_id)
 VALUES (%(session_id)s, %(connection_id)s, %(first_at)s, %(last_at)s, %(events)s, %(connected)s, %(success_at)s, %(has_error)s,
-        %(first_frame_at)s, %(disconnected_at)s, %(disconnects)s, %(run_id)s)
+        %(first_frame_at)s, %(disconnected_at)s, %(disconnects)s, %(warnings)s, %(ws_disconnects)s, %(run_id)s)
 """
 INSERT_ERROR_SQL = """
 INSERT INTO client_errors (session_id, connection_id, signature, period, category, event, code, text, events, first_at, last_at, run_id)
 VALUES (%(session_id)s, %(connection_id)s, %(signature)s, %(period)s, %(category)s, %(event)s, %(code)s, %(text)s, %(events)s, %(first_at)s, %(last_at)s, %(run_id)s)
 """
 INSERT_UNLINKED_SQL = """
-INSERT INTO unlinked_errors (id, session_id, recorded_at, event, code, text, run_id)
-VALUES (%(id)s, %(session_id)s, %(recorded_at)s, %(event)s, %(code)s, %(text)s, %(run_id)s)
+INSERT INTO unlinked_errors (id, session_id, recorded_at, source, event, code, text, run_id)
+VALUES (%(id)s, %(session_id)s, %(recorded_at)s, %(source)s, %(event)s, %(code)s, %(text)s, %(run_id)s)
 """
 UPSERT_SESSION_SQL = """
 UPSERT INTO pipeline_sessions (session_id, source_events, source_last_at, run_id)
@@ -53,8 +53,8 @@ def plan(conn, force_full):                                  # Closes stale runs
     conn.execute(CLOSE_STALE_RUNS_SQL)
     conn.commit()
     latest_run = conn.execute(LATEST_RUN_SQL).fetchone()
-    if latest_run and latest_run[1] and latest_run[2] == config.EVENTS_TABLE and latest_run[0] != "ok":
-        return None, True                                    # an unfinished full rebuild of this source starts again
+    if latest_run and latest_run[1] and latest_run[0] != "ok":
+        return None, True                                    # any unfinished full rebuild may have left mixed rows
     latest_ok = conn.execute(LATEST_OK_SQL).fetchone()
     if force_full or latest_ok is None or latest_ok[1] != config.EVENTS_TABLE or latest_ok[2] != rules.VERSION:
         return None, True                                    # first run, --all, a new source, or changed rules

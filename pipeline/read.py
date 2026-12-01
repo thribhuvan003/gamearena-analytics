@@ -12,12 +12,12 @@ WITH candidates AS (
     SELECT DISTINCT session_id
     FROM {config.EVENTS_TABLE}
     WHERE (%(since)s::TIMESTAMPTZ IS NULL OR recorded_at >= %(since)s::TIMESTAMPTZ)
-      AND recorded_at <= now() AND session_id IS NOT NULL AND connection_role = 'client'
+      AND recorded_at <= %(until)s AND session_id IS NOT NULL AND connection_role = 'client'
 )
 SELECT e.session_id, count(*)::INT8, max(e.recorded_at)
 FROM {config.EVENTS_TABLE} AS e
 JOIN candidates AS c ON c.session_id = e.session_id
-WHERE e.recorded_at <= now() AND e.connection_role = 'client'
+WHERE e.recorded_at <= %(until)s AND e.connection_role = 'client'
 GROUP BY e.session_id
 ORDER BY max(e.recorded_at)
 """
@@ -31,12 +31,12 @@ WHERE session_id = ANY(%(ids)s::UUID[])
 EVENTS_SQL = f"""
 SELECT id, session_id, connection_id, source::STRING, level::STRING, recorded_at, event_type::STRING,
        payload->>'event', payload->>'category', payload->>'errorCode', payload->>'code',
-       payload->>'errorText', payload->>'reason', payload->>'state'
+       payload->>'errorText', payload->>'reason', payload->>'state', message
 FROM {config.EVENTS_TABLE}
-WHERE session_id = ANY(%(ids)s::UUID[]) AND connection_role = 'client' AND recorded_at <= now()
+WHERE session_id = ANY(%(ids)s::UUID[]) AND connection_role = 'client' AND recorded_at <= %(until)s
 """
 COLUMNS = ("id", "session_id", "connection_id", "source", "level", "recorded_at", "event_type",
-           "payload_event", "payload_category", "error_code", "code_value", "error_text", "reason", "state")
+           "payload_event", "payload_category", "error_code", "code_value", "error_text", "reason", "state", "message")
 
 
 def newest_event(conn):                                      # Time of the newest client event (None if there are none). Called by run_one_round
@@ -47,8 +47,8 @@ def snapshot_changed(event_count, last_event_at, previous):  # True when a sessi
     return previous is None or previous != (event_count, last_event_at)
 
 
-def changed_sessions(conn, since, force_full=False):         # (session_id, count, newest) of sessions to process: all on a full rebuild, else only changed ones. Called by run_one_round
-    snapshots = conn.execute(SESSION_SNAPSHOTS_SQL, {"since": since}).fetchall()
+def changed_sessions(conn, since, until, force_full=False):         # (session_id, count, newest) of sessions to process: all on a full rebuild, else only changed ones. Called by run_one_round
+    snapshots = conn.execute(SESSION_SNAPSHOTS_SQL, {"since": since, "until": until}).fetchall()
     if force_full or not snapshots:
         return snapshots
     ids = [row[0] for row in snapshots]
@@ -57,9 +57,9 @@ def changed_sessions(conn, since, force_full=False):         # (session_id, coun
     return [row for row in snapshots if snapshot_changed(row[1], row[2], previous.get(row[0]))]
 
 
-def client_events(conn, session_ids):                        # These sessions' client-role events as dicts: by connection, plus the errors with no connection ID. Called by process_batch
+def client_events(conn, session_ids, until):                        # These sessions' client-role events as dicts: by connection, plus the errors with no connection ID. Called by process_batch
     by_connection, unlinked = {}, []
-    for values in conn.execute(EVENTS_SQL, {"ids": session_ids}).fetchall():
+    for values in conn.execute(EVENTS_SQL, {"ids": session_ids, "until": until}).fetchall():
         event = dict(zip(COLUMNS, values))
         if event["connection_id"] is None:
             if event["level"] == "error":

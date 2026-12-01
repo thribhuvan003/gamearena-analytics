@@ -24,18 +24,19 @@ export function signatureTitle(signature: Signature): string {   // "ice.candida
 
 // When an error happened, in plain words (backend/queries.ts PERIODS).
 export const PERIOD_LABELS: Record<Period, string> = {
-  before_frame: "Before the first video frame",
-  after_frame: "After the first video frame, up to the final disconnect",
-  no_video: "No video frame recorded, up to the final disconnect",
-  after_disconnect: "After the final disconnect",
+  before_frame: "Before first decode",
+  after_frame: "After first decode, not after last system disconnect",
+  no_video: "No first decode, not after last system disconnect",
+  after_disconnect: "After last system disconnect",
 };
 
-const OUTCOME_SUFFIX = { all: "", connected: " · Connected", not_connected: " · Didn't connect" } as const;
+const OUTCOME_SUFFIX = { all: "", connected: " · Pipeline success recorded", not_connected: " · Pipeline success not recorded" } as const;
 
 export function cohortTitle(cohort: Cohort): string {   // The sheet title for a drill-down, e.g. "Errors after the final disconnect · webrtc.connection.state". Called by components/Sheet.tsx
-  const base = cohort.kind === "all" ? "Client connections"
-    : cohort.kind === "frame" ? (cohort.recorded ? "First video frame recorded" : "First video frame not recorded")
-    : cohort.kind === "disconnects" ? (cohort.which === "several" ? "Disconnected more than once" : "No disconnect recorded")
+  const base = cohort.kind === "all" ? "Client connections with telemetry"
+    : cohort.kind === "errors" ? "Connections with error-level events"
+    : cohort.kind === "frame" ? (cohort.recorded ? "First decode recorded" : "First decode not recorded")
+    : cohort.kind === "disconnects" ? (cohort.which === "several" ? "Multiple system client disconnect events" : "System client disconnect not recorded")
     : cohort.kind === "period" ? `Errors ${PERIOD_LABELS[cohort.period].toLowerCase()}${cohort.signature ? ` · ${signatureTitle(cohort.signature)}` : ""}`
     : cohort.kind === "category" ? cohort.category
     : cohort.kind === "group" ? `${JSON.parse(cohort.key)[0]} · ${JSON.parse(cohort.key)[1]}`

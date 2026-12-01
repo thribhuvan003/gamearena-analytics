@@ -2,18 +2,14 @@
 // that opens to its code + reason/text rows. Every number is distinct connections and opens its drill-down. Used by app/page.tsx.
 
 import Link from "next/link";
-import SplitBar from "./SplitBar";
 import { formatNumber } from "@/lib/format";
 import { cohortView, href } from "@/lib/links";
 import { CATEGORIES, getCategories, getGroups, getSignatures, type Cohort, type Counts, type GroupRow, type Range, type SignatureRow } from "@backend/queries";
 
-// Rows smaller than this show numbers only; a bar on a handful of connections says little.
-const BAR_MIN = 100;
-
 export default async function ErrorCategories({ range }: { range: Range }) {   // Reads category, code-group and text counts, and shows each category that has errors. Called by app/page.tsx
   const [categories, groups, signatures] = await Promise.all([getCategories(range), getGroups(range), getSignatures(range)]);
   const shown = CATEGORIES.filter((name) => categories.some((row) => row.category === name));
-  if (shown.length === 0) return <p className="empty">No client connection logged an error-level event in this range.</p>;
+  if (shown.length === 0) return <p className="empty">No error-level events associated with client connections in this range.</p>;
 
   return (
     <div className="categories">
@@ -91,7 +87,7 @@ function Group({ range, group, texts }: { range: Range; group: GroupRow; texts: 
   );
 }
 
-function Numbers({ range, counts, cohort }: { range: Range; counts: Counts; cohort: (outcome: Cohort["outcome"]) => Cohort }) {   // Total / Connected / Didn't connect, each a link to its connections, plus the bar on big rows. Called for each category, group and text
+function Numbers({ range, counts, cohort }: { range: Range; counts: Counts; cohort: (outcome: Cohort["outcome"]) => Cohort }) {   // Distinct connections, with and without recorded pipeline success, each linking to its matching list. Called for each category, group and text
   const cell = (outcome: Cohort["outcome"], label: string, value: string, tone?: string) => (   // One labelled number linking to its outcome's connections. Called three times below
     <Link href={href(range, cohortView(cohort(outcome)))} scroll={false} className={`num${tone ? ` ${tone}` : ""}`}>
       <span>{label}</span><strong>{formatNumber(value)}</strong>
@@ -101,10 +97,9 @@ function Numbers({ range, counts, cohort }: { range: Range; counts: Counts; coho
     <div className="numbers">
       <div className="num-row">
         {cell("all", "Total", counts.total)}
-        {cell("connected", "Connected", counts.connected, "ok")}
-        {cell("not_connected", "Didn't connect", counts.not_connected, "bad")}
+        {cell("connected", "Pipeline success recorded", counts.connected)}
+        {cell("not_connected", "Pipeline success not recorded", counts.not_connected)}
       </div>
-      {Number(counts.total) >= BAR_MIN && <SplitBar connected={counts.connected} notConnected={counts.not_connected} total={counts.total} />}
     </div>
   );
 }

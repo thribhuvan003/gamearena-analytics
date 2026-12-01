@@ -15,7 +15,7 @@ FROM pipeline_runs ORDER BY started_at DESC LIMIT 5
 
 def show_status(conn):                                       # Table counts, then the five latest runs. Called by status_command
     connections, connected, errors, unlinked, sessions = conn.execute(COUNTS_SQL).fetchone()
-    print(f"client_connections: {connections} ({connected} connected) | client_errors: {errors} | unlinked_errors: {unlinked} | pipeline_sessions: {sessions}")
+    print(f"client_connections: {connections} ({connected} pipeline success recorded) | client_errors (period/signature rows): {errors} | unlinked_errors: {unlinked} | pipeline_sessions: {sessions}")
     for started, finished, state, full, count, until, source, error in conn.execute(RUNS_SQL).fetchall():
         kind = "full" if full else "incremental"
         print(f"{started:%Y-%m-%d %H:%M:%S} {state:7} {kind:11} {count} sessions, up to {until}, source {source}" + (f" | {error}" if error else ""))

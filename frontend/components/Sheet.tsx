@@ -10,7 +10,7 @@ import { cohortView, href, hrefString, isUuid, toCohort, type View } from "@/lib
 import { countCohort, getPeriodErrors, listCohort, PAGE_SIZE, type Period, type Range } from "@backend/queries";
 
 export default async function Sheet({ range, view }: { range: Range; view: View }) {   // Picks the connection, the period or the list and frames it with title, back and close. Called by app/page.tsx when the URL opens the sheet
-  const listView: View = { list: view.list, out: view.out, rec: view.rec, which: view.which, period: view.period, cat: view.cat, ev: view.ev, code: view.code, text: view.text, key: view.key, from: view.from, page: view.page };
+  const listView: View = { list: view.list, out: view.out, rec: view.rec, which: view.which, period: view.period, cat: view.cat, ev: view.ev, code: view.code, text: view.text, key: view.key, origin: view.origin, page: view.page };
   const part = view.conn ? connectionPart(range, view, listView)
     : view.list === "period_errors" && view.period ? await periodPart(range, view.period)
     : await listPart(range, view);
@@ -43,7 +43,7 @@ function connectionPart(range: Range, view: View, listView: View): SheetPart {  
 
 async function periodPart(range: Range, period: Period): Promise<SheetPart> {   // One period's errors as recorded (event, code, text), each with its connections and error events; every number opens its connections. Called by Sheet for ?list=period_errors
   const [total, rows] = await Promise.all([countCohort(range, { kind: "period", period, outcome: "all" }), getPeriodErrors(range, period)]);
-  const from = { from: "period" as const };
+  const origin = { origin: "period" as const };
 
   return {
     title: `Errors ${PERIOD_LABELS[period].toLowerCase()}`,
@@ -52,13 +52,13 @@ async function periodPart(range: Range, period: Period): Promise<SheetPart> {   
         <div className="sheet-total">
           <strong>{formatNumber(total)}</strong>
           <span>client connections with at least one error in this period</span>
-          <Link href={href(range, { ...cohortView({ kind: "period", period, outcome: "all" }), ...from })} scroll={false} className="text-link">View all {formatNumber(total)} connections ›</Link>
+          <Link href={href(range, { ...cohortView({ kind: "period", period, outcome: "all" }), ...origin })} scroll={false} className="text-link">View all {formatNumber(total)} connections ›</Link>
         </div>
         <p className="hint">Each error as recorded: its event, code and text. A connection with two different errors is in both rows. This is what was recorded, not a cause.</p>
         <ul className="rows">
           {rows.map((row) => (
-            <li key={`${row.event}|${row.code}|${row.text}`}>
-              <Link href={href(range, { ...cohortView({ kind: "period", period, signature: row, outcome: "all" }), ...from })} scroll={false} className="row">
+            <li key={JSON.stringify([row.category, row.event, row.code, row.text])}>
+              <Link href={href(range, { ...cohortView({ kind: "period", period, signature: row, outcome: "all" }), ...origin })} scroll={false} className="row">
                 <span className="row-main">
                   <span className="mono">{row.event}</span>
                   <small>{row.code !== null && <span className="event-tag">code {row.code}</span>}{row.text ?? ""}</small>
@@ -84,7 +84,7 @@ async function listPart(range: Range, view: View): Promise<SheetPart> {   // The
 
   return {
     title: cohortTitle(cohort),
-    back: view.from === "period" && view.period ? href(range, { list: "period_errors", period: view.period }) : undefined,
+    back: view.origin === "period" && view.period ? href(range, { list: "period_errors", period: view.period }) : undefined,
     body: (
       <div className="sheet-body">
         <div className="sheet-total">
@@ -95,11 +95,11 @@ async function listPart(range: Range, view: View): Promise<SheetPart> {   // The
         {rows.length === 0 ? <p className="empty">No client connections match.</p> : (
           <ul className="rows">
             {rows.map((row) => (
-              <li key={row.connection_id}>
+              <li key={`${row.session_id}/${row.connection_id}`}>
                 <Link href={href(range, { ...view, sess: row.session_id, conn: row.connection_id })} scroll={false} className="row">
                   <span className="row-main">
                     <span className="mono">{shortId(row.connection_id)}</span>
-                    <small>{row.first_frame ? "First video frame recorded" : "No first video frame"} · {formatNumber(row.disconnects)} {row.disconnects === "1" ? "disconnect" : "disconnects"}</small>
+                    <small>{row.first_frame ? "First decode recorded" : "First decode not recorded"} · {formatNumber(row.disconnects)} {row.disconnects === "1" ? "system client disconnect event" : "system client disconnect events"}</small>
                   </span>
                   <span className="chevron" aria-hidden="true">›</span>
                 </Link>
