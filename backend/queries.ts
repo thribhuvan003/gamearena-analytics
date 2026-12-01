@@ -4,22 +4,22 @@
 
 import pg from "pg";
 
-// One small pool to the derived database; settings can be overridden with DB_* environment variables.
+// One small pool to the derived database; settings can be overridden with ANALYTICS_DB_* environment variables (same as the pipeline).
 const pool = new pg.Pool({
-  host: process.env.DB_HOST ?? "127.0.0.1",
-  port: Number(process.env.DB_PORT ?? 26257),
-  database: process.env.DB_NAME ?? "gamearena_derived",
-  user: process.env.DB_USER ?? "root",
-  password: process.env.DB_PASSWORD,
+  host: process.env.ANALYTICS_DB_HOST ?? "127.0.0.1",
+  port: Number(process.env.ANALYTICS_DB_PORT ?? 26257),
+  database: process.env.ANALYTICS_DB_NAME ?? "gamearena_derived",
+  user: process.env.ANALYTICS_DB_USER ?? "root",
+  password: process.env.ANALYTICS_DB_PASSWORD,
   ssl: false,
   max: 5,
   connectionTimeoutMillis: 5000,
   statement_timeout: 60000,
 });
 
-// The raw telemetry, read only for one connection's timeline; same setting as the pipeline's EVENTS_TABLE.
-const EVENTS_TABLE = process.env.EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
-if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/.test(EVENTS_TABLE)) throw new Error("EVENTS_TABLE must be [database.][schema.]table");
+// The raw telemetry, read only for one connection's timeline; same setting as the pipeline's ANALYTICS_EVENTS_TABLE.
+const EVENTS_TABLE = process.env.ANALYTICS_EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
+if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}$/.test(EVENTS_TABLE)) throw new Error("ANALYTICS_EVENTS_TABLE must be database.schema.table");
 
 async function query<Row extends pg.QueryResultRow>(sql: string, params: unknown[] = []): Promise<Row[]> {   // Runs one SELECT and returns its rows. Called by every function below
   const result = await pool.query<Row>(sql, params);

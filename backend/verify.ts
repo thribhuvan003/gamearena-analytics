@@ -8,12 +8,11 @@ import {
 } from "./queries.ts";
 
 // Its own connection to the SOURCE database (the raw telemetry), so nothing here goes through the pipeline or its tables.
-const EVENTS_TABLE = process.env.EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
-if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/.test(EVENTS_TABLE)) throw new Error("EVENTS_TABLE must be [database.][schema.]table");
-const sourceParts = EVENTS_TABLE.split(".");
-const SOURCE_DATABASE = sourceParts.length === 3 ? sourceParts[0] : process.env.SOURCE_DB_NAME ?? "gamearena_analytics";
-const SOURCE_TABLE = sourceParts.length === 3 ? sourceParts[1] + "." + sourceParts[2] : sourceParts.length === 2 ? EVENTS_TABLE : "public." + EVENTS_TABLE;
-const db = new pg.Client({ host: process.env.DB_HOST ?? "127.0.0.1", port: Number(process.env.DB_PORT ?? 26257), database: SOURCE_DATABASE, user: process.env.DB_USER ?? "root" });
+const EVENTS_TABLE = process.env.ANALYTICS_EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
+if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}$/.test(EVENTS_TABLE)) throw new Error("ANALYTICS_EVENTS_TABLE must be database.schema.table");
+const [SOURCE_DATABASE, ...tableParts] = EVENTS_TABLE.split(".");
+const SOURCE_TABLE = tableParts.join(".");
+const db = new pg.Client({ host: process.env.ANALYTICS_DB_HOST ?? "127.0.0.1", port: Number(process.env.ANALYTICS_DB_PORT ?? 26257), database: SOURCE_DATABASE, user: process.env.ANALYTICS_DB_USER ?? "root" });
 let failures = 0;
 
 function check(label: string, actual: unknown, expected: unknown) {   // Records one comparison; prints only mismatches. Called by every check below

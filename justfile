@@ -1,48 +1,60 @@
-# Run from the repository root. CockroachDB CLI connects to the local or configured cluster.
+# justfile: every command for the pipeline (Python), the database (SQL), the backend and the frontend (Node), run from the repo root.
+
 set windows-shell := ["cmd.exe", "/C"]
 
 python := if os_family() == "windows" { "python" } else { "python3" }
-cockroach := "\"" + env_var_or_default("COCKROACH_BIN", "cockroach") + "\""
-host := env_var_or_default("DB_HOST", "127.0.0.1")
-port := env_var_or_default("DB_PORT", "26257")
-database := env_var_or_default("DB_NAME", "gamearena_derived")
-sql_args := env_var_or_default("COCKROACH_SQL_ARGS", "--insecure")
-sql := cockroach + " sql --host " + host + " --port " + port + " " + sql_args + " --format=table"
-db := sql + " --database " + database
 
+# The derived database (same setting and default as pipeline/config.py); the SQL runs inside the local cockroachdb container.
+database := env_var_or_default("ANALYTICS_DB_NAME", "gamearena_derived")
+sql := "docker exec -i cockroachdb ./cockroach sql --insecure --format=table"
+db := sql + " -d " + database
+
+# List the commands
 default:
     @just --list
 
+# Create the derived database and its tables if missing (safe to run again); refuses the source database
 setup:
+    {{python}} -c "import pipeline.config"
     {{sql}} -e "CREATE DATABASE IF NOT EXISTS {{database}}"
     {{db}} < database/setup.sql
 
+# Process new or changed sessions once
 run:
     {{python}} -m pipeline run --once
 
+# Run the pipeline continuously (a round every ANALYTICS_WAIT_SECONDS) until Ctrl+C
 live:
     {{python}} -m pipeline run
 
+# Process every session again
 rebuild:
     {{python}} -m pipeline run --all
 
+# Show table counts and the last runs
 status:
     {{python}} -m pipeline status
 
+# Compare the derived tables with the raw telemetry (every missing / extra / wrong count must be 0)
 check:
     {{db}} < database/check.sql
 
+# Unit tests for the pipeline (no database needed)
 test:
     {{python}} -m unittest discover -s pipeline/tests -t .
 
+# Install the locked Node dependencies (backend + frontend)
 install:
     npm ci
 
+# Start the dashboard at http://127.0.0.1:3000
 dev:
     npm run dev
 
+# Recount every dashboard number from the raw telemetry and check it, drill-downs included
 verify:
     npm run verify
 
+# Type-check the backend and frontend
 typecheck:
     npm run typecheck
