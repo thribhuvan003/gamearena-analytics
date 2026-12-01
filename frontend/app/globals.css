@@ -58,7 +58,19 @@ a.card-link:hover, .card-link:hover { background: var(--surface-2); }
 .legend { display: flex; justify-content: space-between; gap: 12px; padding: 7px 12px; border-radius: 10px; font-size: 13px; color: var(--text-2); }
 .legend strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .legend:hover { background: var(--surface-2); }
-.legend.ok span::before, .legend.bad span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
+.legend.ok span::before, .legend.bad span::before, .legend.quiet span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
+.legend.quiet span::before { background: var(--text-3); }
+.legend.warn span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; background: #ff9500; }
+.summary.flow { grid-template-columns: 1fr 1.3fr 1.3fr; }
+.part-title { font-size: 13px; font-weight: 600; color: var(--text-2); margin: 14px 2px 8px; }
+.times { font-family: var(--font); font-size: 12px; font-weight: 600; color: var(--bad); margin-left: 6px; }
+.timeline li.milestone::before { width: 12px; height: 12px; left: -7px; background: var(--ok-bar); box-shadow: 0 0 0 3px rgba(52, 199, 89, 0.2); }
+.timeline li.milestone.level-info .tl-event { font-weight: 600; }
+.pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.pill.quiet { color: var(--text-2); background: var(--surface-3); }
+.card-head { padding: 22px 22px 6px; display: grid; gap: 4px; }
+.mark.late { color: var(--text-3); }
+.mark { margin-left: 8px; font-family: var(--font); font-size: 11px; font-weight: 600; color: var(--ok); text-transform: uppercase; letter-spacing: 0.02em; }
 .legend.ok span::before { background: var(--ok-bar); }
 .legend.bad span::before { background: var(--bad-bar); }
 
@@ -139,15 +151,23 @@ a.row:hover { background: var(--surface-2); }
 .facts dt { color: var(--text-2); }
 .facts dd { margin: 0; word-break: break-all; }
 
-.timeline { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--surface-3); margin-left: 6px; }
-.timeline li { display: grid; gap: 2px; padding: 8px 0 8px 18px; position: relative; font-size: 13px; }
-.timeline li::before { content: ""; position: absolute; left: -4px; top: 13px; width: 7px; height: 7px; border-radius: 50%; background: var(--surface-3); }
-.timeline li.level-error::before { background: var(--bad-bar); }
+.error-facts { margin: 0; padding: 4px 0; }
+.error-facts div { display: grid; grid-template-columns: 90px 1fr; gap: 12px; padding: 8px 16px; font-size: 14px; }
+.error-facts dt { color: var(--text-2); }
+.error-facts dd { margin: 0; word-break: break-word; }
+.field { color: var(--text-3); font-family: var(--mono); font-size: 12px; margin-left: 6px; }
+
+.timeline { list-style: none; margin: 0; padding: 0; border-left: 2px solid var(--surface-3); margin-left: 6px; }
+.timeline li { display: grid; gap: 3px; padding: 10px 0 10px 20px; position: relative; font-size: 15px; }
+.timeline li::before { content: ""; position: absolute; left: -6px; top: 16px; width: 10px; height: 10px; border-radius: 50%; background: var(--surface-3); }
+.timeline li.level-error::before { background: var(--bad-bar); box-shadow: 0 0 0 3px rgba(255, 59, 48, 0.2); }
+.timeline li.level-error .tl-event { color: var(--bad); }
 .timeline li.level-warn::before { background: #ff9500; }
-.timeline time { color: var(--text-3); font-family: var(--mono); font-size: 11px; }
-.tl-main { display: grid; gap: 2px; }
-.tl-main small { color: var(--text-2); font-size: 12px; word-break: break-word; }
-.tl-main small.muted { color: var(--text-3); }
+.timeline time { color: var(--text-3); font-family: var(--mono); font-size: 12px; }
+.tl-main { display: grid; gap: 3px; }
+.tl-main small { color: var(--text-2); font-size: 14px; word-break: break-word; }
+.tl-main small.muted { color: var(--text-3); font-size: 13px; }
+.tl-main .field { margin: 0 6px 0 0; }
 
 .pager { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; font-size: 13px; color: var(--text-2); }
 .pager-links { display: flex; gap: 16px; }

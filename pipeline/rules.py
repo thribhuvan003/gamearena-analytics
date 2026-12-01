@@ -1,10 +1,13 @@
-# rules.py: the pure rules (no database): field names, error categories, and one connection's summary. Used by pipeline/__main__.py; tested by tests/test_rules.py.
+# rules.py: the pure rules (no database): field names, error categories, one connection's summary, and when each of its errors happened. Used by pipeline/__main__.py; tested by tests/test_rules.py.
 
 import json
 import re
 
+VERSION = "9"                                                # bump when a rule below changes: the pipeline then rebuilds every session once (store.plan)
 SUCCESS = "pipeline.connect.success"
-SERVER_ONLY = "Client sent nothing (server events only)"     # breakdown group when the app logged no event; backend/queries.ts uses the same text
+FIRST_FRAME = "media.first_decode"                           # the client decoded its first video frame
+DISCONNECTED = "client_disconnected"                         # the server recorded the connection closing (it can reconnect and close again)
+OTHER = "Other application errors"
 
 WEBRTC = re.compile(r"\b(webrtc|ice|stun|turn)\b", re.IGNORECASE)
 WEBSOCKET = re.compile(r"\bwebsocket\b", re.IGNORECASE)
@@ -34,10 +37,10 @@ def category(payload_category, text):                        # WebRTC (ICE/STUN/
         return "WebSocket"
     if payload_category == "media" or DECODING.search(text):
         return "Media / decoding"
-    return "Other application errors"
+    return OTHER
 
 
-def summarize_connection(events):                            # One connection's row and its error signatures, from all its events (dicts, any order). Called by pipeline/__main__.py process_batch
+def summarize_connection(events):                            # One connection's row (first frame, disconnects, success, errors) and its error signatures by period, from all its events (dicts, any order). Called by pipeline/__main__.py process_batch
     ordered = sorted(events, key=lambda e: (e["recorded_at"], e["id"]))
     for e in ordered:
         e["event"] = event_name(e["payload_event"], e["event_type"])
@@ -46,7 +49,13 @@ def summarize_connection(events):                            # One connection's 
         e["category"] = category(e["payload_category"], e["text"])
 
     successes = [e for e in ordered if e["event"] == SUCCESS]
-    errors = [e for e in ordered if e["level"] == "error"]
+    frame = next((i for i, e in enumerate(ordered) if e["event"] == FIRST_FRAME), None)
+    ends = [i for i, e in enumerate(ordered) if e["event"] == DISCONNECTED]
+    end = ends[-1] if ends else None
+    errors = []
+    for i, e in enumerate(ordered):
+        if e["level"] == "error":
+            errors.append({**e, "period": period(i, frame, end)})
     row = {
         "first_at": ordered[0]["recorded_at"],
         "last_at": ordered[-1]["recorded_at"],
@@ -54,24 +63,27 @@ def summarize_connection(events):                            # One connection's 
         "connected": bool(successes),
         "success_at": successes[0]["recorded_at"] if successes else None,
         "has_error": bool(errors),
-        "decided": None if successes else deciding_event(ordered, errors),
+        "first_frame_at": ordered[frame]["recorded_at"] if frame is not None else None,
+        "disconnected_at": ordered[end]["recorded_at"] if end is not None else None,
+        "disconnects": len(ends),
     }
     return row, error_signatures(errors)
 
 
-def deciding_event(ordered, errors):                         # The event that places a not-connected connection in the breakdown: (group, event, code, text, level). Called by summarize_connection
-    app = [e for e in ordered if e["source"] != "system"]
-    pick = (errors or app or ordered)[-1]                    # ordered by (recorded_at, id), so the last is the latest; same tie-break as the SQL
-    group = SERVER_ONLY if not errors and not app else pick["category"]
-    return group, pick["event"], pick["code"], pick["text"], pick["level"]
+def period(i, frame, end):                                   # When the event at position i happened: after_disconnect (after the final disconnect, whoever sent it), else no_video (no first frame at all), else before_frame or after_frame. Called by summarize_connection
+    if end is not None and i > end:
+        return "after_disconnect"
+    if frame is None:
+        return "no_video"
+    return "before_frame" if i < frame else "after_frame"
 
 
-def error_signatures(errors):                                # Each (event, code, text) once with category, count, first and last time. Called by summarize_connection
+def error_signatures(errors):                                # Each (period, event, code, text) once with category, count, first and last time. Called by summarize_connection
     signatures = {}
     for e in errors:
-        key = json.dumps([e["event"], e["code"], e["text"]])
+        key = json.dumps([e["period"], e["event"], e["code"], e["text"]])
         if key not in signatures:
-            signatures[key] = {"signature": key, "category": e["category"], "event": e["event"], "code": e["code"], "text": e["text"],
+            signatures[key] = {"signature": key, "period": e["period"], "category": e["category"], "event": e["event"], "code": e["code"], "text": e["text"],
                                "events": 0, "first_at": e["recorded_at"], "last_at": e["recorded_at"]}
         signatures[key]["events"] += 1
         signatures[key]["last_at"] = e["recorded_at"]

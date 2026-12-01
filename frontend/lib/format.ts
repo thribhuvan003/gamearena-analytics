@@ -1,6 +1,6 @@
 // format.ts: turns database values into screen text. Used by every component.
 
-import type { Cohort, Signature } from "@backend/queries";
+import type { Cohort, Period, Signature } from "@backend/queries";
 
 export function formatNumber(value: string | number): string {   // "6501" -> "6,501". Called wherever a count is shown
   return Number(value).toLocaleString("en-US");
@@ -10,15 +10,11 @@ export function share(part: string, whole: string): number {   // part / whole a
   return Number(whole) === 0 ? 0 : (100 * Number(part)) / Number(whole);
 }
 
-export function formatTime(value: Date): string {   // A timestamp -> "2026-10-17 08:27:31 UTC". Called by components/Sheet.tsx and ConnectionView.tsx
-  return value.toISOString().slice(0, 19).replace("T", " ") + " UTC";
-}
-
 export function formatClock(value: Date): string {   // A timestamp -> "2026-10-17 08:27:31.123" (UTC, milliseconds), for the timeline. Called by components/ConnectionView.tsx
   return value.toISOString().slice(0, 23).replace("T", " ");
 }
 
-export function shortId(id: string): string {   // A UUID's first 8 characters, for lists. Called by components/Sheet.tsx and ConnectionView.tsx
+export function shortId(id: string): string {   // A UUID's first 8 characters, for lists. Called by components/Sheet.tsx
   return id.slice(0, 8);
 }
 
@@ -26,20 +22,23 @@ export function signatureTitle(signature: Signature): string {   // "ice.candida
   return signature.code === null ? signature.event : `${signature.event} — ${signature.code}`;
 }
 
+// When an error happened, in plain words (backend/queries.ts PERIODS).
+export const PERIOD_LABELS: Record<Period, string> = {
+  before_frame: "Before the first video frame",
+  after_frame: "After the first video frame, up to the final disconnect",
+  no_video: "No video frame recorded, up to the final disconnect",
+  after_disconnect: "After the final disconnect",
+};
+
 const OUTCOME_SUFFIX = { all: "", connected: " · Connected", not_connected: " · Didn't connect" } as const;
 
-export function cohortTitle(cohort: Cohort): string {   // The sheet title for a drill-down, e.g. "WebRTC · Didn't connect". Called by components/Sheet.tsx
+export function cohortTitle(cohort: Cohort): string {   // The sheet title for a drill-down, e.g. "Errors after the final disconnect · webrtc.connection.state". Called by components/Sheet.tsx
   const base = cohort.kind === "all" ? "Client connections"
-    : cohort.kind === "errors" ? "Client connections with errors"
-    : cohort.kind === "decided_group" ? cohort.group
-    : cohort.kind === "decided" ? decidedTitle(cohort.key)
+    : cohort.kind === "frame" ? (cohort.recorded ? "First video frame recorded" : "First video frame not recorded")
+    : cohort.kind === "disconnects" ? (cohort.which === "several" ? "Disconnected more than once" : "No disconnect recorded")
+    : cohort.kind === "period" ? `Errors ${PERIOD_LABELS[cohort.period].toLowerCase()}${cohort.signature ? ` · ${signatureTitle(cohort.signature)}` : ""}`
     : cohort.kind === "category" ? cohort.category
     : cohort.kind === "group" ? `${JSON.parse(cohort.key)[0]} · ${JSON.parse(cohort.key)[1]}`
     : signatureTitle(cohort.signature);
   return base + OUTCOME_SUFFIX[cohort.outcome];
-}
-
-export function decidedTitle(key: string): string {   // A breakdown row key -> "WebRTC · ice.candidate.error — 701", for the sheet title. Called by cohortTitle
-  const [group, event, code] = JSON.parse(key) as (string | null)[];
-  return `${group} · ${event}${code !== null ? ` — ${code}` : ""}`;
 }

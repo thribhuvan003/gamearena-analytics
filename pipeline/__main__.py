@@ -75,10 +75,7 @@ def process_batch(conn, snapshots, run_id):                  # Reads these sessi
     connections = []
     for (session_id, connection_id), events in by_connection.items():
         row, errors = rules.summarize_connection(events)
-        decided = row.pop("decided") or (None,) * 5
-        row.update(session_id=session_id, connection_id=connection_id,
-                   decided_group=decided[0], decided_event=decided[1], decided_code=decided[2], decided_text=decided[3], decided_level=decided[4])
-        connections.append((row, errors))
+        connections.append(({**row, "session_id": session_id, "connection_id": connection_id}, errors))
     store.save_batch(conn, snapshots, connections, [rules.unlinked_error(event) for event in unlinked], run_id)
 
 

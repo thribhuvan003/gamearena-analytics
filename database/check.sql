@@ -25,9 +25,11 @@ SELECT
     (SELECT count(*) FROM raw r JOIN client_connections d
         ON d.session_id = r.session_id AND d.connection_id = r.connection_id
         WHERE d.connected <> r.connected OR d.has_error <> r.has_error OR d.events <> r.events) AS wrong,
-    (SELECT count(*) FROM client_connections d WHERE NOT d.connected AND d.decided_group IS NULL) AS not_connected_without_group;
+    (SELECT count(*) FROM client_connections d WHERE d.disconnects IS NULL OR (d.disconnects = 0) <> (d.disconnected_at IS NULL)) AS disconnect_mismatch,
+    (SELECT count(*) FROM client_connections d WHERE d.first_frame_at IS NOT NULL AND NOT d.connected) AS first_frame_without_success,
+    (SELECT count(*) FROM client_connections d WHERE d.connected AND d.first_frame_at IS NULL) AS success_without_first_frame;
 
--- 2. Error signatures: missing, extra and incorrect occurrence counts.
+-- 2. Error signatures: per (connection, event, code, text), the derived rows summed over their periods match raw; every period is a known one.
 WITH raw AS (
     SELECT session_id, connection_id,
            coalesce(payload->>'event', event_type::STRING) AS event,
@@ -38,27 +40,32 @@ WITH raw AS (
     WHERE level = 'error' AND connection_role = 'client'
       AND connection_id IS NOT NULL AND recorded_at <= now()
     GROUP BY session_id, connection_id, 3, 4, 5
+),
+derived AS (
+    SELECT session_id, connection_id, event, code, text, sum(events)::INT8 AS events
+    FROM client_errors GROUP BY session_id, connection_id, event, code, text
 )
 SELECT
     (SELECT count(*) FROM raw) AS raw_signatures,
-    (SELECT count(*) FROM client_errors) AS derived_signatures,
+    (SELECT count(*) FROM derived) AS derived_signatures,
     (SELECT count(*) FROM raw r WHERE NOT EXISTS (
-        SELECT 1 FROM client_errors d
+        SELECT 1 FROM derived d
         WHERE d.session_id = r.session_id AND d.connection_id = r.connection_id
           AND d.event = r.event AND d.code IS NOT DISTINCT FROM r.code
           AND d.text IS NOT DISTINCT FROM r.text
     )) AS missing,
-    (SELECT count(*) FROM client_errors d WHERE NOT EXISTS (
+    (SELECT count(*) FROM derived d WHERE NOT EXISTS (
         SELECT 1 FROM raw r
         WHERE r.session_id = d.session_id AND r.connection_id = d.connection_id
           AND r.event = d.event AND r.code IS NOT DISTINCT FROM d.code
           AND r.text IS NOT DISTINCT FROM d.text
     )) AS extra,
-    (SELECT count(*) FROM raw r JOIN client_errors d
+    (SELECT count(*) FROM raw r JOIN derived d
         ON d.session_id = r.session_id AND d.connection_id = r.connection_id
        AND d.event = r.event AND d.code IS NOT DISTINCT FROM r.code
        AND d.text IS NOT DISTINCT FROM r.text
-        WHERE d.events <> r.events) AS wrong_events;
+        WHERE d.events <> r.events) AS wrong_events,
+    (SELECT count(*) FROM client_errors WHERE period IS NULL OR period NOT IN ('before_frame', 'after_frame', 'no_video', 'after_disconnect')) AS bad_period;
 
 -- 3. Client-role errors without a connection ID.
 WITH raw AS (

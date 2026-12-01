@@ -86,12 +86,23 @@ The local defaults use an insecure local cluster. Use restricted credentials and
 
 ## Definitions
 
-- **Client connection**: one `(session_id, connection_id)` with `connection_role = 'client'`. The date filter picks connections by their first event (UTC day); each connection's whole history is used.
-- **Connected**: the connection recorded `pipeline.connect.success`. **Didn't connect**: it never did. No errors never means connected.
+- **Client connection**: one `(session_id, connection_id)` with `connection_role = 'client'` (events from the client, the server and the host can all belong to it; `source` says who sent each). The date filter picks connections by their first event (UTC day); each connection's whole history is used.
+- **Only what was recorded, no verdicts.** The pipeline reads each connection's events in time order, once, and stores facts; it never ranks errors or decides how a connection "went".
+- **First video frame**: the connection's first `media.first_decode` (the client decoded a frame). On the current data it matches `pipeline.connect.success` on every connection; `just check` reports any that disagree.
+- **Final disconnect**: the connection's last `client_disconnected` (the server recording it closed). A connection can disconnect and reconnect before that (`disconnects` > 1); some record none.
+- **When each error happened** (`period`, `pipeline/rules.py`), the same rule for every sender (client, server or host):
+  - after the final disconnect: `after_disconnect`, shown apart, never mixed into the others;
+  - else, with no first video frame: `no_video`;
+  - else before or after the first frame: `before_frame` / `after_frame`.
+
+  Each error event is in exactly one period; a connection can have errors in several, so the period counts can overlap and say so. Every error keeps its own event, code and text, e.g. a pipeline drop's "Session has ended" (400) stays apart from a 500.
+- **The cards**: Total (first video frame recorded / not recorded), connections with errors by period, and disconnects (more than once / none recorded). Every number opens its errors as recorded (event, code, text), then the connections.
+- **Not used yet**: streaming statistics (`session_telemetry_stats`, e.g. FPS). Some connections without a first video frame have them.
+- **Connected** (`pipeline.connect.success`) is still kept per connection and used by the "Client errors" section's Connected / Didn't connect columns.
 - **Error**: `level = 'error'` on a connection. Signature = event (`payload.event`, else `event_type`), code (`payload.errorCode`, else `payload.code`), text (`payload.errorText`, else `payload.reason`, else `payload.state`), in the original wording; missing fields stay blank.
-- **Category** (presentation only): WebRTC (ICE, STUN and TURN included), WebSocket, Media / decoding, or Other application errors, from the payload's own `category` and text, never the event name alone (`pipeline/rules.py`).
-- Inside each category, errors are grouped by **event**; a group opens to its code + reason rows. Category, group and overall totals count distinct connections; they are never sums of the rows under them. Total = Connected + Didn't connect on every row.
-- **Didn't connect breakdown**: each not-connected connection once, under the category of its last error; if it logged none, of its last event sent by the app; if the app sent nothing, under "Client sent nothing (server events only)". Rows add up to the card. Each row is labelled error / warn / info. This is what was recorded, not a cause.
+- **Category** (presentation only, "Client errors" section): WebRTC (ICE, STUN and TURN included), WebSocket, Media / decoding, or Other application errors, from the payload's own `category` and text, never the event name alone.
+- Inside each category, errors are grouped by **event**; a group opens to its code + reason rows. Category, group and overall totals count distinct connections; they are never sums of the rows under them.
+- Changing a rule in `pipeline/rules.py` means bumping `VERSION` there; the pipeline then rebuilds every session once by itself.
 - Client errors with **no connection ID** are kept in `unlinked_errors`, shown as a note and never counted.
 
 ## Project structure
@@ -112,7 +123,7 @@ backend/
   verify.ts            independent recount from raw telemetry, drill-downs included
 frontend/            Next.js dashboard
   app/                 page, layout, styles
-  components/          summary cards, error categories, side sheet, connection timeline
+  components/          fact cards, error categories, side sheet, connection timeline
   lib/                 URL state (links.ts), screen text (format.ts)
 justfile             every command
 ```

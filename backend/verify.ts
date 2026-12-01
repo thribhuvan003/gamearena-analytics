@@ -1,10 +1,10 @@
-// verify.ts (npm run verify): recomputes every dashboard number from the RAW telemetry (raw rows + plain JS sets, not the pipeline) and checks it against backend/queries.ts (the pipeline's tables),
-// including every drill-down paged to the end. Prints the numbers and signatures; exits 1 on any mismatch.
+// verify.ts (npm run verify): recomputes every dashboard number from the RAW telemetry (raw rows + plain JS, not the pipeline) and checks it against backend/queries.ts (the pipeline's tables),
+// including every drill-down paged to the end. Prints the numbers; exits 1 on any mismatch.
 
 import pg from "pg";
 import {
-  CATEGORIES, SERVER_ONLY, closePool, countCohort, getCategories, getBreakdown, getGroups, getOverview, getSignatures, getUnlinkedErrors, listCohort, PAGE_SIZE,
-  type Cohort, type Range,
+  CATEGORIES, PERIODS, closePool, countCohort, getCategories, getGroups, getOverview, getPeriodErrors, getPeriods, getSignatures, getUnlinkedErrors, listCohort, PAGE_SIZE,
+  type Cohort, type Period, type Range,
 } from "./queries.ts";
 
 // Its own connection to the SOURCE database (the raw telemetry), so nothing here goes through the pipeline or its tables.
@@ -14,6 +14,11 @@ const [SOURCE_DATABASE, ...tableParts] = EVENTS_TABLE.split(".");
 const SOURCE_TABLE = tableParts.join(".");
 const db = new pg.Client({ host: process.env.ANALYTICS_DB_HOST ?? "127.0.0.1", port: Number(process.env.ANALYTICS_DB_PORT ?? 26257), database: SOURCE_DATABASE, user: process.env.ANALYTICS_DB_USER ?? "root" });
 let failures = 0;
+
+type Ev = { id: string; level: string; us: string; eid: string; payload: Record<string, unknown> | null; event_type: string };
+const str = (v: unknown) => (v === undefined || v === null ? null : String(v));   // A payload value as text, or null when missing (as ->> returns it)
+const nameOf = (e: Ev) => str(e.payload?.event) ?? e.event_type;                 // payload.event, else event_type
+const later = (x: Ev, y: Ev) => BigInt(x.us) > BigInt(y.us) || (x.us === y.us && x.eid > y.eid);   // True when x comes after y (microseconds, then id)
 
 function check(label: string, actual: unknown, expected: unknown) {   // Records one comparison; prints only mismatches. Called by every check below
   if (String(actual) !== String(expected)) {
@@ -30,7 +35,22 @@ function categoryOf(category: string | null, text: string | null): string {   //
   return "Other application errors";
 }
 
-async function independent(range: Range) {   // Builds every cohort's set of connection IDs from raw rows in JS. Called by verifyRange
+type Facts = { frame: boolean; disconnects: number; errors: { period: Period; key: string }[] };   // one connection: first frame recorded, how many disconnects, each error event's period and [event, code, text]
+
+function factsOf(all: Ev[]): Facts {   // One connection's first frame, disconnects and error periods restated in JS from its raw events (time order, same rule as pipeline/rules.py period). Called by independent
+  const ordered = [...all].sort((a, b) => (later(a, b) ? 1 : later(b, a) ? -1 : 0));
+  const frame = ordered.findIndex((e) => nameOf(e) === "media.first_decode");
+  const end = ordered.map(nameOf).lastIndexOf("client_disconnected");
+  const errors = ordered.flatMap((e, i) => {
+    if (e.level !== "error") return [];
+    const period: Period = end >= 0 && i > end ? "after_disconnect" : frame < 0 ? "no_video" : i < frame ? "before_frame" : "after_frame";
+    const p = e.payload ?? {};
+    return [{ period, key: JSON.stringify([nameOf(e), str(p.errorCode) ?? str(p.code), str(p.errorText) ?? str(p.reason) ?? str(p.state)]) }];
+  });
+  return { frame: frame >= 0, disconnects: ordered.filter((e) => nameOf(e) === "client_disconnected").length, errors };
+}
+
+async function independent(range: Range) {   // Builds every number's set of connection IDs from raw rows in JS. Called by verifyRange
   const { rows: conns } = await db.query<{ id: string; first: Date }>(`
     SELECT session_id::STRING || '/' || connection_id::STRING AS id, min(recorded_at) AS first
     FROM ${SOURCE_TABLE} WHERE connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now() GROUP BY session_id, connection_id`);
@@ -46,11 +66,9 @@ async function independent(range: Range) {   // Builds every cohort's set of con
   const { rows: errs } = await db.query<{ id: string; payload: Record<string, unknown> | null; event_type: string }>(`
     SELECT session_id::STRING || '/' || connection_id::STRING AS id, payload, event_type::STRING AS event_type
     FROM ${SOURCE_TABLE} WHERE level = 'error' AND connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now()`);
-  const str = (v: unknown) => (v === undefined || v === null ? null : String(v));   // A payload value as text, or null when missing (as ->> returns it)
   const signatures = new Map<string, { event: string; code: string | null; text: string | null; category: string; ids: Set<string>; events: number }>();
   const categories = new Map<string, Set<string>>();
   const groups = new Map<string, Set<string>>();   // [category, event] -> connections
-  const withErrors = new Set<string>();
   for (const e of errs) {
     if (!scope.has(e.id)) continue;
     const p = e.payload ?? {};
@@ -68,39 +86,23 @@ async function independent(range: Range) {   // Builds every cohort's set of con
     categories.set(category, (categories.get(category) ?? new Set()).add(e.id));
     const groupKey = JSON.stringify([category, event]);
     groups.set(groupKey, (groups.get(groupKey) ?? new Set()).add(e.id));
-    withErrors.add(e.id);
   }
 
   const { rows: unlinked } = await db.query<{ events: string; sessions: string }>(`
     SELECT count(*) AS events, count(DISTINCT session_id) AS sessions FROM ${SOURCE_TABLE}
     WHERE level = 'error' AND connection_role = 'client' AND connection_id IS NULL
       AND recorded_at <= now() AND ($1::DATE IS NULL OR recorded_at >= $1::DATE::TIMESTAMPTZ) AND ($2::DATE IS NULL OR recorded_at < ($2::DATE + 1)::TIMESTAMPTZ)`, [range.from, range.to]);
-  // Didn't connect: each connection's deciding event from raw rows in JS: its last error, else its last app-sent event, else its last server event.
-  // recorded_at as whole microseconds: a JS Date keeps only milliseconds, and events 40 µs apart must not tie.
-  const notConnected = [...scope].filter((id) => !connected.has(id));
-  const { rows: evs } = await db.query<{ id: string; source: string; level: string; us: string; eid: string; payload: Record<string, unknown> | null; event_type: string }>(`
-    SELECT session_id::STRING || '/' || connection_id::STRING AS id, source::STRING AS source, level::STRING AS level,
+
+  // Every connection's facts from its raw events in JS.
+  const { rows: evs } = await db.query<Ev>(`
+    SELECT session_id::STRING || '/' || connection_id::STRING AS id, level::STRING AS level,
            (extract(epoch FROM recorded_at) * 1000000)::DECIMAL::INT8::STRING AS us, id::STRING AS eid, payload, event_type::STRING AS event_type
-    FROM ${SOURCE_TABLE} WHERE connection_role = 'client' AND connection_id = ANY($1::UUID[]) AND recorded_at <= now()`, [notConnected.map((id) => id.split("/")[1])]);
-  const later = (x: (typeof evs)[number], y: (typeof evs)[number]) => BigInt(x.us) > BigInt(y.us) || (x.us === y.us && x.eid > y.eid);   // True when x comes after y (time, then id)
-  const perConn = new Map<string, (typeof evs)[number][]>();
-  for (const e of evs) perConn.set(e.id, [...(perConn.get(e.id) ?? []), e]);
-  const decided = new Map<string, Set<string>>();         // [group, event, code, text, level] -> connections
-  const decidedGroups = new Map<string, Set<string>>();   // group -> connections
-  for (const id of notConnected) {
-    const all = perConn.get(id) ?? [];
-    const errors = all.filter((e) => e.level === "error");
-    const app = all.filter((e) => e.source !== "system");
-    const pool = errors.length > 0 ? errors : app.length > 0 ? app : all;
-    const pick = pool.reduce((best, e) => (later(e, best) ? e : best));
-    const p = pick.payload ?? {};
-    const text = str(p.errorText) ?? str(p.reason) ?? str(p.state);
-    const group = errors.length === 0 && app.length === 0 ? SERVER_ONLY : categoryOf(str(p.category), text);
-    const key = JSON.stringify([group, str(p.event) ?? pick.event_type, str(p.errorCode) ?? str(p.code), text, pick.level]);
-    decided.set(key, (decided.get(key) ?? new Set()).add(id));
-    decidedGroups.set(group, (decidedGroups.get(group) ?? new Set()).add(id));
-  }
-  return { scope, connected, withErrors, signatures, categories, groups, notConnected: new Set(notConnected), decided, decidedGroups, unlinked: unlinked[0] };
+    FROM ${SOURCE_TABLE} WHERE connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now()`);
+  const perConn = new Map<string, Ev[]>();
+  for (const e of evs) if (scope.has(e.id)) perConn.set(e.id, [...(perConn.get(e.id) ?? []), e]);
+  const facts = new Map<string, Facts>();
+  for (const [id, all] of perConn) facts.set(id, factsOf(all));
+  return { scope, connected, signatures, categories, groups, facts, unlinked: unlinked[0] };
 }
 
 function split(ids: Set<string>, connected: Set<string>, outcome: Cohort["outcome"]): Set<string> {   // The connected / didn't connect part of a set. Called by verifyRange
@@ -126,21 +128,46 @@ async function verifyRange(range: Range) {   // Every number on the page for one
   console.log(`\n=== Range ${range.from ?? "start"} to ${range.to ?? "end"}`);
   const ind = await independent(range);
   const [overview, signatures, categories, unlinked] = await Promise.all([getOverview(range), getSignatures(range), getCategories(range), getUnlinkedErrors(range)]);
-  const notConnected = split(ind.scope, ind.connected, "not_connected");
 
-  // Summary cards
   check("total", overview.total, ind.scope.size);
   check("connected", overview.connected, ind.connected.size);
-  check("didn't connect", overview.not_connected, notConnected.size);
-  check("with errors", overview.with_errors, ind.withErrors.size);
-  check("errors connected", overview.errors_connected, split(ind.withErrors, ind.connected, "connected").size);
-  check("errors didn't connect", overview.errors_not_connected, split(ind.withErrors, ind.connected, "not_connected").size);
-  check("total = connected + didn't connect", Number(overview.connected) + Number(overview.not_connected), overview.total);
-  check("errors = connected + didn't connect", Number(overview.errors_connected) + Number(overview.errors_not_connected), overview.with_errors);
-  console.log(`Summary: total ${overview.total} · connected ${overview.connected} · didn't connect ${overview.not_connected} · with errors ${overview.with_errors} (connected ${overview.errors_connected}, didn't connect ${overview.errors_not_connected})`);
   check("unlinked events", unlinked.events, ind.unlinked.events);
   check("unlinked sessions", unlinked.sessions, ind.unlinked.sessions);
-  console.log(`Not counted (no connection ID): ${unlinked.events} error events in ${unlinked.sessions} sessions`);
+
+  // The cards: first frame recorded or not, disconnects, and every number's drill-down
+  const ids = (keep: (f: Facts) => boolean) => new Set([...ind.facts].filter(([, f]) => keep(f)).map(([id]) => id));   // connections whose facts pass a test
+  const withFrame = ids((f) => f.frame);
+  const several = ids((f) => f.disconnects > 1);
+  const none = ids((f) => f.disconnects === 0);
+  check("first video frame recorded", overview.first_frame, withFrame.size);
+  check("first video frame not recorded", overview.no_first_frame, ind.scope.size - withFrame.size);
+  check("disconnected more than once", overview.several_disconnects, several.size);
+  check("no disconnect recorded", overview.no_disconnect, none.size);
+  await drillDown(range, { kind: "frame", recorded: true, outcome: "all" }, withFrame, "first frame recorded");
+  await drillDown(range, { kind: "frame", recorded: false, outcome: "all" }, ids((f) => !f.frame), "first frame not recorded");
+  await drillDown(range, { kind: "disconnects", which: "several", outcome: "all" }, several, "disconnected more than once");
+  await drillDown(range, { kind: "disconnects", which: "none", outcome: "all" }, none, "no disconnect recorded");
+
+  // Errors by period: connections and error events per period, every (event, code, text) row in it, and every drill-down
+  const periods = await getPeriods(range);
+  for (const period of PERIODS) {
+    const inPeriod = ids((f) => f.errors.some((e) => e.period === period));
+    const row = periods.find((p) => p.period === period);
+    check(`${period} connections`, row?.connections ?? 0, inPeriod.size);
+    check(`${period} error events`, row?.events ?? 0, [...ind.facts.values()].reduce((n, f) => n + f.errors.filter((e) => e.period === period).length, 0));
+    await drillDown(range, { kind: "period", period, outcome: "all" }, inPeriod, `${period} all`);
+    const bySignature = new Map<string, Set<string>>();
+    for (const [id, f] of ind.facts) for (const e of f.errors) if (e.period === period) bySignature.set(e.key, (bySignature.get(e.key) ?? new Set()).add(id));
+    const rows = await getPeriodErrors(range, period);
+    check(`${period} rows`, rows.length, bySignature.size);
+    for (const [key, sigIds] of bySignature) {
+      const [event, code, text] = JSON.parse(key) as [string, string | null, string | null];
+      const shown = rows.find((r) => r.event === event && r.code === code && r.text === text);
+      check(`${period} ${key} connections`, shown?.connections ?? 0, sigIds.size);
+      await drillDown(range, { kind: "period", period, signature: { event, code, text }, outcome: "all" }, sigIds, `${period} ${key}`);
+    }
+    console.log(`  [${period}] ${inPeriod.size} connections, ${bySignature.size} different errors`);
+  }
 
   // Categories: distinct connections, never the sum of children
   for (const name of CATEGORIES) {
@@ -149,8 +176,6 @@ async function verifyRange(range: Range) {   // Every number on the page for one
     check(`${name} total`, row?.total ?? 0, ids.size);
     check(`${name} connected`, row?.connected ?? 0, split(ids, ind.connected, "connected").size);
     check(`${name} didn't connect`, row?.not_connected ?? 0, split(ids, ind.connected, "not_connected").size);
-    const childSum = signatures.filter((s) => s.category === name).reduce((sum, s) => sum + Number(s.total), 0);
-    if (ids.size > 0) console.log(`${name}: ${row?.total} distinct (${row?.connected} connected, ${row?.not_connected} didn't) · sum of its signatures would be ${childSum}`);
   }
   check("category count", categories.length, ind.categories.size);
 
@@ -164,46 +189,21 @@ async function verifyRange(range: Range) {   // Every number on the page for one
     check(`${label} total`, row.total, sig.ids.size);
     check(`${label} connected`, row.connected, split(sig.ids, ind.connected, "connected").size);
     check(`${label} didn't connect`, row.not_connected, split(sig.ids, ind.connected, "not_connected").size);
-    console.log(`  [${sig.category}] ${sig.event} | ${sig.code ?? "-"} | ${sig.text ?? "-"} → total ${row.total}, connected ${row.connected}, didn't connect ${row.not_connected} (${sig.events} events)`);
   }
 
   // Event groups (e.g. pipeline.connect.failure): distinct connections across their code/text rows, never the sum
   const groups = await getGroups(range);
   check("group count", groups.length, ind.groups.size);
-  for (const [key, ids] of ind.groups) {
-    const [category, event] = JSON.parse(key);
+  for (const [groupKey, ids] of ind.groups) {
+    const [category, event] = JSON.parse(groupKey);
     const row = groups.find((g) => g.category === category && g.event === event);
-    check(`group ${key} total`, row?.total ?? 0, ids.size);
-    check(`group ${key} connected`, row?.connected ?? 0, split(ids, ind.connected, "connected").size);
-    check(`group ${key} didn't connect`, row?.not_connected ?? 0, split(ids, ind.connected, "not_connected").size);
-    const texts = [...ind.signatures.values()].filter((sig) => sig.category === category && sig.event === event);
-    console.log(`  [group] ${key} → total ${row?.total}, connected ${row?.connected}, didn't connect ${row?.not_connected} · ${texts.length} texts, their sum ${texts.reduce((n, t) => n + t.ids.size, 0)}`);
-    for (const outcome of ["all", "connected", "not_connected"] as const) await drillDown(range, { kind: "group", key, outcome }, split(ids, ind.connected, outcome), `group ${key} ${outcome}`);
+    check(`group ${groupKey} total`, row?.total ?? 0, ids.size);
+    for (const outcome of ["all", "connected", "not_connected"] as const) await drillDown(range, { kind: "group", key: groupKey, outcome }, split(ids, ind.connected, outcome), `group ${groupKey} ${outcome}`);
   }
 
-  // Didn't-connect breakdown: every connection in exactly one row; rows and categories add up to the card
-  const breakdown = await getBreakdown(range);
-  const norm = (key: string) => JSON.stringify(JSON.parse(key));   // the database prints JSON with spaces; compare values, not spacing
-  check("breakdown: rows add up to didn't connect", breakdown.reduce((sum, row) => sum + Number(row.total), 0), overview.not_connected);
-  check("breakdown: row count", breakdown.length, ind.decided.size);
-  for (const [key, ids] of ind.decided) {
-    const row = breakdown.find((r) => norm(r.key) === key);
-    check(`breakdown row ${key}`, row?.total ?? 0, ids.size);
-    if (row) await drillDown(range, { kind: "decided", key: row.key, outcome: "not_connected" }, ids, `breakdown row ${key}`);
-  }
-  for (const [group, ids] of ind.decidedGroups) {
-    const total = breakdown.find((r) => r.grp === group)?.group_total ?? 0;
-    check(`breakdown ${group} total`, total, ids.size);
-    console.log(`  [didn't connect] ${group}: ${total}`);
-    await drillDown(range, { kind: "decided_group", group, outcome: "not_connected" }, ids, `breakdown ${group}`);
-  }
-  console.log(`Didn't connect ${overview.not_connected} = ${[...ind.decidedGroups].map(([g, ids]) => `${g} ${ids.size}`).join(" + ")}`);
-
-  // Drill-downs: every clickable number
-  const outcomes: Cohort["outcome"][] = ["all", "connected", "not_connected"];
-  for (const outcome of outcomes) {
-    await drillDown(range, { kind: "all", outcome }, split(ind.scope, ind.connected, outcome), `summary ${outcome}`);
-    await drillDown(range, { kind: "errors", outcome }, split(ind.withErrors, ind.connected, outcome), `errors ${outcome}`);
+  // Drill-downs: the total, every category and every signature, all three outcomes
+  for (const outcome of ["all", "connected", "not_connected"] as const) {
+    await drillDown(range, { kind: "all", outcome }, split(ind.scope, ind.connected, outcome), `total ${outcome}`);
     for (const name of CATEGORIES) {
       if (ind.categories.has(name)) await drillDown(range, { kind: "category", category: name, outcome }, split(ind.categories.get(name)!, ind.connected, outcome), `${name} ${outcome}`);
     }
@@ -211,7 +211,7 @@ async function verifyRange(range: Range) {   // Every number on the page for one
       await drillDown(range, { kind: "signature", signature: { event: sig.event, code: sig.code, text: sig.text }, outcome }, split(sig.ids, ind.connected, outcome), `${sig.event} ${sig.text ?? ""} ${outcome}`);
     }
   }
-  console.log("Drill-downs checked: every summary, category and signature number, all three outcomes, paged to the end.");
+  console.log(`Total ${overview.total} · every card number, period row, category, group and signature checked, drill-downs paged to the end.`);
 }
 
 async function main() {   // Runs the checks for all data and for one sub-range, then exits with the result. Called when the script starts

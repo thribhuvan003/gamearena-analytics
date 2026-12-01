@@ -27,7 +27,7 @@ SELECT session_id, source_events, source_last_at
 FROM pipeline_sessions
 WHERE session_id = ANY(%(ids)s::UUID[])
 """
-# Every client-role event of these sessions (session index), with only the payload fields the rules use.
+# Every client-role event of these sessions (session index), with only the fields the rules use.
 EVENTS_SQL = f"""
 SELECT id, session_id, connection_id, source::STRING, level::STRING, recorded_at, event_type::STRING,
        payload->>'event', payload->>'category', payload->>'errorCode', payload->>'code',
