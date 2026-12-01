@@ -58,7 +58,7 @@ export type DecidedRow = { key: string; grp: string; total: string; group_total:
 export type ConnectionRow = { session_id: string; connection_id: string; first_at: Date; connected: boolean };
 export type ConnectionDetail = ConnectionRow & { last_at: Date; events: string; success_at: Date | null };
 export type ConnectionErrorRow = Signature & { category: Category; code_field: string | null; text_field: string | null; payload_category: string | null };
-export type EventRow = { recorded_at: Date; source: string; level: string; event: string; code: string | null; error_text: string | null; reason: string | null; state: string | null; phase: string | null; stage: string | null };
+export type EventRow = { recorded_at: Date; source: string; level: string; event: string; code: string | null; error_text: string | null; reason: string | null; state: string | null; message: string | null; phase: string | null; stage: string | null };
 
 // ---------- Shared SQL pieces ----------
 
@@ -231,12 +231,13 @@ export async function getConnectionErrors(sessionId: string, connectionId: strin
 
 export const EVENT_PAGE_SIZE = 100;
 
-export async function getConnectionEvents(sessionId: string, connectionId: string, page: number): Promise<EventRow[]> {   // One page of a connection's full raw timeline, oldest first. Called by frontend ConnectionView.tsx
+export async function getConnectionEvents(sessionId: string, connectionId: string, page: number): Promise<EventRow[]> {   // One page of a connection's full raw timeline, oldest first; message only when it says more than the event name (e.g. ws_error's close reason). Called by frontend ConnectionView.tsx
   return query<EventRow>(`
     SELECT e.recorded_at, e.source::STRING AS source, e.level::STRING AS level,
            coalesce(e.payload->>'event', e.event_type::STRING) AS event,
            coalesce(e.payload->>'errorCode', e.payload->>'code') AS code,
            e.payload->>'errorText' AS error_text, e.payload->>'reason' AS reason, e.payload->>'state' AS state,
+           nullif(e.message, coalesce(e.payload->>'event', e.event_type::STRING)) AS message,
            e.payload->>'phase' AS phase, e.payload->>'stage' AS stage
     FROM ${EVENTS_TABLE} e
     WHERE e.session_id = $1 AND e.connection_id = $2 AND e.connection_role = 'client' AND e.recorded_at <= now()

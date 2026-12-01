@@ -1,4 +1,4 @@
-// ConnectionView.tsx: one client connection: outcome, its errors (labelled, with the payload field each value came from), and its full event timeline (paged). Used by Sheet.tsx.
+// ConnectionView.tsx: one client connection: outcome, its errors (labelled, with the payload field each value came from), and its full event timeline (paged, with payload text fields and the message column). Used by Sheet.tsx.
 
 import Pager from "./Pager";
 import { formatClock, formatNumber, formatTime } from "@/lib/format";
@@ -55,6 +55,7 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
             <span className="tl-main">
               <span className="mono tl-event">{row.event}{row.code !== null && ` — ${row.code}`}</span>
               {TEXT_FIELDS.map(([key, label]) => row[key] !== null && <small key={key}><span className="field">payload.{label}</span>{row[key]}</small>)}
+              {row.message !== null && <small><span className="field">message</span>{row.message}</small>}
               <small className="muted">{row.level} · sent by {row.source}{row.phase && ` · phase ${row.phase}`}{row.stage && ` · stage ${row.stage}`}</small>
             </span>
           </li>
