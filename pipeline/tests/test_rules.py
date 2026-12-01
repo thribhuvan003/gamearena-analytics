@@ -58,8 +58,10 @@ class ConnectionTest(unittest.TestCase):
         ])
         self.assertTrue(row["connected"])
         self.assertTrue(row["has_error"])
-        self.assertIsNone(row["decided"])
+        self.assertEqual(row["decided"][:2], ("Other application errors", "pipeline.connection.dropped"))   # connected with errors: its last error
         self.assertEqual(len(errors), 2)
+        row, _ = rules.summarize_connection([event(1, rules.SUCCESS)])
+        self.assertIsNone(row["decided"])                    # connected without errors is in no breakdown
 
     def test_no_error_is_not_connected(self):                # absence of errors never means connected
         row, errors = rules.summarize_connection([event(1, "ice.gathering.complete", category="ice")])

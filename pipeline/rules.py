@@ -3,7 +3,7 @@
 import json
 import re
 
-VERSION = "2"                                                # bump when a rule below changes: the pipeline then rebuilds every session once (store.plan)
+VERSION = "3"                                                # bump when a rule below changes: the pipeline then rebuilds every session once (store.plan)
 SUCCESS = "pipeline.connect.success"
 DISCONNECTED = "client_disconnected"                         # the server's record that the connection closed
 OTHER = "Other application errors"
@@ -65,12 +65,12 @@ def summarize_connection(events):                            # One connection's 
         "connected": bool(successes),
         "success_at": successes[0]["recorded_at"] if successes else None,
         "has_error": bool(errors),
-        "decided": None if successes else deciding_event(ordered, errors),
+        "decided": deciding_event(ordered, errors) if errors or not successes else None,   # not connected, or connected with errors (then its last error)
     }
     return row, error_signatures(errors)
 
 
-def deciding_event(ordered, errors):                         # The event that places a not-connected connection in the breakdown: (group, event, code, text, level, stage). Called by summarize_connection
+def deciding_event(ordered, errors):                         # The event that places a connection in a breakdown (a connection with errors: its last error): (group, event, code, text, level, stage). Called by summarize_connection
     if errors:                                               # 1. its last error, wherever it is
         pick = errors[-1]                                    # ordered by (recorded_at, id), so the last is the latest; same tie-break as the SQL
         return pick["category"], pick["event"], pick["code"], pick["text"], pick["level"], pick["stage"]

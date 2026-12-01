@@ -180,11 +180,13 @@ export async function getCategories(range: Range): Promise<CategoryRow[]> {   //
     GROUP BY x.category`, [range.from, range.to]);
 }
 
-export async function getBreakdown(range: Range, logged?: Logged): Promise<DecidedRow[]> {   // Didn't-connect connections (all, or one side of the split), each once, by its deciding event, with each group's total and the row's median first-to-last-event seconds. Called by frontend Sheet.tsx (breakdown)
+export async function getBreakdown(range: Range, logged?: Logged, outcome: Outcome = "not_connected"): Promise<DecidedRow[]> {   // Connections each once by their deciding event (didn't connect: all or one side of the split; with errors: any outcome, by last error), with each group's total and the row's median first-to-last-event seconds. Called by frontend Sheet.tsx (breakdown)
+  const where = outcome === "connected" ? "c.connected" : outcome === "not_connected" ? "NOT c.connected" : "TRUE";
+  if (outcome !== "not_connected" && logged !== "error") throw new Error("only connections with errors have a breakdown when connected");
   return query<DecidedRow>(`
     SELECT k AS key, k::JSONB->>0 AS grp, count(*) AS total, (sum(count(*)) OVER (PARTITION BY k::JSONB->>0))::INT8 AS group_total,
            round(percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)::DECIMAL, 1)::STRING AS median_seconds
-    FROM (SELECT ${DECIDING}::STRING AS k, extract(epoch FROM c.last_at - c.first_at) AS seconds FROM ${CONNS} WHERE NOT c.connected${LOGGED(logged)}) t
+    FROM (SELECT ${DECIDING}::STRING AS k, extract(epoch FROM c.last_at - c.first_at) AS seconds FROM ${CONNS} WHERE ${where}${LOGGED(logged)}) t
     GROUP BY k
     ORDER BY group_total DESC, grp, total DESC, key`, [range.from, range.to]);
 }

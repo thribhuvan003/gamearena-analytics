@@ -25,7 +25,8 @@ SELECT
     (SELECT count(*) FROM raw r JOIN client_connections d
         ON d.session_id = r.session_id AND d.connection_id = r.connection_id
         WHERE d.connected <> r.connected OR d.has_error <> r.has_error OR d.events <> r.events) AS wrong,
-    (SELECT count(*) FROM client_connections d WHERE NOT d.connected AND d.decided_group IS NULL) AS not_connected_without_group;
+    (SELECT count(*) FROM client_connections d WHERE NOT d.connected AND d.decided_group IS NULL) AS not_connected_without_group,
+    (SELECT count(*) FROM client_connections d WHERE d.has_error AND (d.decided_group IS NULL OR d.decided_level <> 'error')) AS error_without_last_error;
 
 -- 2. Error signatures: missing, extra and incorrect occurrence counts.
 WITH raw AS (

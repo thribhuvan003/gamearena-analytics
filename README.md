@@ -92,6 +92,7 @@ The local defaults use an insecure local cluster. Use restricted credentials and
 - **Category** (presentation only): WebRTC (ICE, STUN and TURN included), WebSocket, Media / decoding, or Other application errors, from the payload's own `category` and text, never the event name alone (`pipeline/rules.py`).
 - Inside each category, errors are grouped by **event**; a group opens to its code + reason rows. Category, group and overall totals count distinct connections; they are never sums of the rows under them. Total = Connected + Didn't connect on every row.
 - **Didn't connect** is split on the card: **logged an error** (at least one `level = 'error'` event) + **no error logged** (warnings and info only) = Didn't connect.
+- **With errors**, **Connected despite errors** and **Didn't connect, with errors** each open a breakdown with every connection once, under its **last error** (category, then event, code, text and stage), so the rows add up to the card. Every number opens its connections.
 - **Didn't connect breakdown** (all, or one side of the split): each not-connected connection once, by its deciding event:
   1. its last error;
   2. else its last warning before its last `client_disconnected` (e.g. the server's `ws_error`, whose text is its `message` with IP:port shown as `<addr>`);

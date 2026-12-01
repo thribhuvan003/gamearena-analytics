@@ -43,8 +43,9 @@ async function independent(range: Range) {   // Builds every cohort's set of con
     WHERE connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now() AND coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success'`);
   const connected = new Set(wins.map((w) => w.id).filter((id) => scope.has(id)));
 
-  const { rows: errs } = await db.query<{ id: string; payload: Record<string, unknown> | null; event_type: string }>(`
-    SELECT session_id::STRING || '/' || connection_id::STRING AS id, payload, event_type::STRING AS event_type
+  const { rows: errs } = await db.query<{ id: string; payload: Record<string, unknown> | null; event_type: string; us: string; eid: string }>(`
+    SELECT session_id::STRING || '/' || connection_id::STRING AS id, payload, event_type::STRING AS event_type,
+           (extract(epoch FROM recorded_at) * 1000000)::DECIMAL::INT8::STRING AS us, id::STRING AS eid
     FROM ${SOURCE_TABLE} WHERE level = 'error' AND connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now()`);
   const str = (v: unknown) => (v === undefined || v === null ? null : String(v));   // A payload value as text, or null when missing (as ->> returns it)
   const signatures = new Map<string, { event: string; code: string | null; text: string | null; category: string; ids: Set<string>; events: number }>();
@@ -114,7 +115,19 @@ async function independent(range: Range) {   // Builds every cohort's set of con
     decided.set(key, (decided.get(key) ?? new Set()).add(id));
     decidedGroups.set(group, (decidedGroups.get(group) ?? new Set()).add(id));
   }
-  return { scope, connected, withErrors, signatures, categories, groups, notConnected: new Set(notConnected), decided, decidedGroups, seconds, unlinked: unlinked[0] };
+  // Every connection with errors, under its last error (time, then id): the breakdown behind With errors / Connected despite errors / Didn't connect, with errors.
+  const lastError = new Map<string, (typeof errs)[number]>();
+  for (const e of errs) {
+    const best = lastError.get(e.id);
+    if (scope.has(e.id) && (!best || BigInt(e.us) > BigInt(best.us) || (e.us === best.us && e.eid > best.eid))) lastError.set(e.id, e);
+  }
+  const errorKeys = new Map<string, string>();   // connection -> [category, event, code, text, "error", stage]
+  for (const [id, e] of lastError) {
+    const p = e.payload ?? {};
+    const text = str(p.errorText) ?? str(p.reason) ?? str(p.state);
+    errorKeys.set(id, JSON.stringify([categoryOf(str(p.category), text), str(p.event) ?? e.event_type, str(p.errorCode) ?? str(p.code), text, "error", str(p.stage)]));
+  }
+  return { scope, connected, withErrors, signatures, categories, groups, notConnected: new Set(notConnected), decided, decidedGroups, seconds, errorKeys, unlinked: unlinked[0] };
 }
 
 function split(ids: Set<string>, connected: Set<string>, outcome: Cohort["outcome"]): Set<string> {   // The connected / didn't connect part of a set. Called by verifyRange
@@ -221,27 +234,49 @@ async function verifyRange(range: Range) {   // Every number on the page for one
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   };
-  for (const logged of ["error", "none"] as const) {
-    const side = new Set([...notConnected].filter((id) => ind.withErrors.has(id) === (logged === "error")));
-    const rows = await getBreakdown(range, logged);
-    check(`split ${logged}: rows add up`, rows.reduce((sum, row) => sum + Number(row.total), 0), side.size);
-    const sideGroups = new Map<string, Set<string>>();
-    for (const [key, ids] of ind.decided) {
-      const mine = new Set([...ids].filter((id) => side.has(id)));
-      if (mine.size === 0) continue;
+  // With errors (all / connected / didn't connect): each connection once under its last error; rows and groups add up to the card and open to exactly their connections
+  for (const outcome of ["all", "connected", "not_connected"] as const) {
+    const side = split(ind.withErrors, ind.connected, outcome);
+    const rows = await getBreakdown(range, "error", outcome);
+    check(`with errors ${outcome}: rows add up`, rows.reduce((sum, row) => sum + Number(row.total), 0), side.size);
+    const byKey = new Map<string, Set<string>>();
+    for (const id of side) byKey.set(ind.errorKeys.get(id)!, (byKey.get(ind.errorKeys.get(id)!) ?? new Set()).add(id));
+    check(`with errors ${outcome}: row count`, rows.length, byKey.size);
+    const byGroup = new Map<string, Set<string>>();
+    for (const [key, ids] of byKey) {
       const row = rows.find((r) => norm(r.key) === key);
-      check(`split ${logged} row ${key}`, row?.total ?? 0, mine.size);
-      check(`split ${logged} row ${key} median`, Math.abs(Number(row?.median_seconds) - median([...mine].map((id) => ind.seconds.get(id)!))) < 0.051, true);
+      check(`with errors ${outcome} row ${key}`, row?.total ?? 0, ids.size);
+      if (row) await drillDown(range, { kind: "decided", key: row.key, outcome }, ids, `with errors ${outcome} row ${key}`);
       const group = JSON.parse(key)[0] as string;
-      sideGroups.set(group, new Set([...(sideGroups.get(group) ?? []), ...mine]));
+      byGroup.set(group, new Set([...(byGroup.get(group) ?? []), ...ids]));
     }
-    for (const [group, ids] of sideGroups) {
-      check(`split ${logged} ${group} total`, rows.find((r) => r.grp === group)?.group_total ?? 0, ids.size);
-      await drillDown(range, { kind: "decided_group", group, logged, outcome: "not_connected" }, ids, `split ${logged} ${group}`);
+    for (const [group, ids] of byGroup) {
+      check(`with errors ${outcome} ${group} total`, rows.find((r) => r.grp === group)?.group_total ?? 0, ids.size);
+      await drillDown(range, { kind: "decided_group", group, logged: "error", outcome }, ids, `with errors ${outcome} ${group}`);
     }
-    await drillDown(range, { kind: logged === "error" ? "errors" : "no_errors", outcome: "not_connected" }, side, `split ${logged} all`);
-    console.log(`  [split] ${logged === "error" ? "logged an error" : "no error logged"} ${side.size} = ${[...sideGroups].map(([g, ids]) => `${g} ${ids.size}`).join(" + ")}`);
+    console.log(`  [with errors] ${outcome} ${side.size} = ${[...byGroup].map(([g, ids]) => `${g} ${ids.size}`).join(" + ")}`);
   }
+
+  // Didn't connect, no error logged: its breakdown adds up to the card line, every row and its median match, and each group opens to exactly its connections
+  const quiet = new Set([...notConnected].filter((id) => !ind.withErrors.has(id)));
+  const quietRows = await getBreakdown(range, "none");
+  check("no error logged: rows add up", quietRows.reduce((sum, row) => sum + Number(row.total), 0), quiet.size);
+  const quietGroups = new Map<string, Set<string>>();
+  for (const [key, ids] of ind.decided) {
+    const mine = new Set([...ids].filter((id) => quiet.has(id)));
+    if (mine.size === 0) continue;
+    const row = quietRows.find((r) => norm(r.key) === key);
+    check(`no error logged row ${key}`, row?.total ?? 0, mine.size);
+    check(`no error logged row ${key} median`, Math.abs(Number(row?.median_seconds) - median([...mine].map((id) => ind.seconds.get(id)!))) < 0.051, true);
+    const group = JSON.parse(key)[0] as string;
+    quietGroups.set(group, new Set([...(quietGroups.get(group) ?? []), ...mine]));
+  }
+  for (const [group, ids] of quietGroups) {
+    check(`no error logged ${group} total`, quietRows.find((r) => r.grp === group)?.group_total ?? 0, ids.size);
+    await drillDown(range, { kind: "decided_group", group, logged: "none", outcome: "not_connected" }, ids, `no error logged ${group}`);
+  }
+  await drillDown(range, { kind: "no_errors", outcome: "not_connected" }, quiet, "no error logged, all");
+  console.log(`  [no error logged] ${quiet.size} = ${[...quietGroups].map(([g, ids]) => `${g} ${ids.size}`).join(" + ")}`);
 
   // Drill-downs: every clickable number
   const outcomes: Cohort["outcome"][] = ["all", "connected", "not_connected"];

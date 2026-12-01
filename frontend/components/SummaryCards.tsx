@@ -18,7 +18,7 @@ export default async function SummaryCards({ range }: { range: Range }) {   // R
           <strong className="card-value">{formatNumber(o.not_connected)}</strong>
         </Link>
         <div className="split-legend">
-          <Link href={href(range, { list: "breakdown", logged: "error" })} scroll={false} className="legend bad">
+          <Link href={href(range, { list: "breakdown", logged: "error", out: "not_connected" })} scroll={false} className="legend bad">
             <span>Logged an error</span><strong>{formatNumber(o.errors_not_connected)}</strong>
           </Link>
           <Link href={href(range, { list: "breakdown", logged: "none" })} scroll={false} className="legend quiet">
@@ -27,16 +27,16 @@ export default async function SummaryCards({ range }: { range: Range }) {   // R
         </div>
       </div>
       <div className="card summary-card errors-card">
-        <Link href={href(range, cohortView({ kind: "errors", outcome: "all" }))} scroll={false} className="card-link">
+        <Link href={href(range, { list: "breakdown", logged: "error" })} scroll={false} className="card-link">
           <span className="card-label">With errors</span>
           <strong className="card-value">{formatNumber(o.with_errors)}</strong>
         </Link>
         <SplitBar connected={o.errors_connected} notConnected={o.errors_not_connected} total={o.with_errors} />
         <div className="split-legend">
-          <Link href={href(range, cohortView({ kind: "errors", outcome: "connected" }))} scroll={false} className="legend ok">
+          <Link href={href(range, { list: "breakdown", logged: "error", out: "connected" })} scroll={false} className="legend ok">
             <span>Connected despite errors</span><strong>{formatNumber(o.errors_connected)}</strong>
           </Link>
-          <Link href={href(range, cohortView({ kind: "errors", outcome: "not_connected" }))} scroll={false} className="legend bad">
+          <Link href={href(range, { list: "breakdown", logged: "error", out: "not_connected" })} scroll={false} className="legend bad">
             <span>Didn&apos;t connect, with errors</span><strong>{formatNumber(o.errors_not_connected)}</strong>
           </Link>
         </div>
