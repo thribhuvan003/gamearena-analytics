@@ -1,5 +1,6 @@
 // page.tsx: the dashboard at /: header with date filter, summary cards, client error categories, and the side sheet when the URL opens one.
 
+import AutoRefresh from "@/components/AutoRefresh";
 import ErrorCategories from "@/components/ErrorCategories";
 import DateFilter from "@/components/DateFilter";
 import Sheet from "@/components/Sheet";
@@ -18,6 +19,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
 
   return (
     <main>
+      <AutoRefresh />
       <header className="page-head">
         <div>
           <h1>Client Connections</h1>

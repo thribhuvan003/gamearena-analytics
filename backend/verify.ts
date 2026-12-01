@@ -8,7 +8,11 @@ import {
 } from "./queries.ts";
 
 // Its own connection to the SOURCE database (the raw telemetry), so nothing here goes through the pipeline or its tables.
-const db = new pg.Client({ host: process.env.DB_HOST ?? "127.0.0.1", port: Number(process.env.DB_PORT ?? 26257), database: process.env.SOURCE_DB_NAME ?? "gamearena_analytics", user: process.env.DB_USER ?? "root" });
+const EVENTS_TABLE = process.env.ANALYTICS_EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
+if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}$/.test(EVENTS_TABLE)) throw new Error("ANALYTICS_EVENTS_TABLE must be database.schema.table");
+const [SOURCE_DATABASE, ...tableParts] = EVENTS_TABLE.split(".");
+const SOURCE_TABLE = tableParts.join(".");
+const db = new pg.Client({ host: process.env.ANALYTICS_DB_HOST ?? "127.0.0.1", port: Number(process.env.ANALYTICS_DB_PORT ?? 26257), database: SOURCE_DATABASE, user: process.env.ANALYTICS_DB_USER ?? "root" });
 let failures = 0;
 
 function check(label: string, actual: unknown, expected: unknown) {   // Records one comparison; prints only mismatches. Called by every check below
@@ -29,19 +33,19 @@ function categoryOf(category: string | null, text: string | null): string {   //
 async function independent(range: Range) {   // Builds every cohort's set of connection IDs from raw rows in JS. Called by verifyRange
   const { rows: conns } = await db.query<{ id: string; first: Date }>(`
     SELECT session_id::STRING || '/' || connection_id::STRING AS id, min(recorded_at) AS first
-    FROM session_telemetry_events WHERE connection_role = 'client' AND connection_id IS NOT NULL GROUP BY session_id, connection_id`);
+    FROM ${SOURCE_TABLE} WHERE connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now() GROUP BY session_id, connection_id`);
   const from = range.from ? Date.parse(range.from + "T00:00:00Z") : -Infinity;
   const to = range.to ? Date.parse(range.to + "T00:00:00Z") + 86_400_000 : Infinity;
   const scope = new Set(conns.filter((c) => c.first.getTime() >= from && c.first.getTime() < to).map((c) => c.id));
 
   const { rows: wins } = await db.query<{ id: string }>(`
-    SELECT DISTINCT session_id::STRING || '/' || connection_id::STRING AS id FROM session_telemetry_events
-    WHERE connection_id IS NOT NULL AND payload->>'event' = 'pipeline.connect.success'`);
+    SELECT DISTINCT session_id::STRING || '/' || connection_id::STRING AS id FROM ${SOURCE_TABLE}
+    WHERE connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now() AND coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success'`);
   const connected = new Set(wins.map((w) => w.id).filter((id) => scope.has(id)));
 
   const { rows: errs } = await db.query<{ id: string; payload: Record<string, unknown> | null; event_type: string }>(`
     SELECT session_id::STRING || '/' || connection_id::STRING AS id, payload, event_type::STRING AS event_type
-    FROM session_telemetry_events WHERE level = 'error' AND connection_role = 'client' AND connection_id IS NOT NULL`);
+    FROM ${SOURCE_TABLE} WHERE level = 'error' AND connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now()`);
   const str = (v: unknown) => (v === undefined || v === null ? null : String(v));   // A payload value as text, or null when missing (as ->> returns it)
   const signatures = new Map<string, { event: string; code: string | null; text: string | null; category: string; ids: Set<string>; events: number }>();
   const categories = new Map<string, Set<string>>();
@@ -68,16 +72,16 @@ async function independent(range: Range) {   // Builds every cohort's set of con
   }
 
   const { rows: unlinked } = await db.query<{ events: string; sessions: string }>(`
-    SELECT count(*) AS events, count(DISTINCT session_id) AS sessions FROM session_telemetry_events
+    SELECT count(*) AS events, count(DISTINCT session_id) AS sessions FROM ${SOURCE_TABLE}
     WHERE level = 'error' AND connection_role = 'client' AND connection_id IS NULL
-      AND ($1::DATE IS NULL OR recorded_at >= $1::DATE::TIMESTAMPTZ) AND ($2::DATE IS NULL OR recorded_at < ($2::DATE + 1)::TIMESTAMPTZ)`, [range.from, range.to]);
+      AND recorded_at <= now() AND ($1::DATE IS NULL OR recorded_at >= $1::DATE::TIMESTAMPTZ) AND ($2::DATE IS NULL OR recorded_at < ($2::DATE + 1)::TIMESTAMPTZ)`, [range.from, range.to]);
   // Didn't connect: each connection's deciding event from raw rows in JS: its last error, else its last app-sent event, else its last server event.
   // recorded_at as whole microseconds: a JS Date keeps only milliseconds, and events 40 µs apart must not tie.
   const notConnected = [...scope].filter((id) => !connected.has(id));
   const { rows: evs } = await db.query<{ id: string; source: string; level: string; us: string; eid: string; payload: Record<string, unknown> | null; event_type: string }>(`
     SELECT session_id::STRING || '/' || connection_id::STRING AS id, source::STRING AS source, level::STRING AS level,
            (extract(epoch FROM recorded_at) * 1000000)::DECIMAL::INT8::STRING AS us, id::STRING AS eid, payload, event_type::STRING AS event_type
-    FROM session_telemetry_events WHERE connection_role = 'client' AND connection_id = ANY($1::UUID[])`, [notConnected.map((id) => id.split("/")[1])]);
+    FROM ${SOURCE_TABLE} WHERE connection_role = 'client' AND connection_id = ANY($1::UUID[]) AND recorded_at <= now()`, [notConnected.map((id) => id.split("/")[1])]);
   const later = (x: (typeof evs)[number], y: (typeof evs)[number]) => BigInt(x.us) > BigInt(y.us) || (x.us === y.us && x.eid > y.eid);   // True when x comes after y (time, then id)
   const perConn = new Map<string, (typeof evs)[number][]>();
   for (const e of evs) perConn.set(e.id, [...(perConn.get(e.id) ?? []), e]);

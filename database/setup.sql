@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS client_errors (
     events INT8 NOT NULL,
     first_at TIMESTAMPTZ NOT NULL,
     last_at TIMESTAMPTZ NOT NULL,
+    run_id UUID NULL,
     PRIMARY KEY (session_id, connection_id, signature),
     INDEX client_errors_category (category, event)
 );
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS unlinked_errors (
     event STRING NOT NULL,
     code STRING NULL,
     text STRING NULL,
+    run_id UUID NULL,
     INDEX unlinked_errors_recorded_at (recorded_at),
     INDEX unlinked_errors_session (session_id)
 );
@@ -71,5 +73,17 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     sessions INT8 NOT NULL DEFAULT 0,
     -- The newest raw event when the round started; the next round re-reads from here minus LATE_EVENTS_MINUTES.
     processed_until TIMESTAMPTZ NULL,
+    source_table STRING NULL,
     error STRING NULL
+);
+
+ALTER TABLE client_errors ADD COLUMN IF NOT EXISTS run_id UUID NULL;
+ALTER TABLE unlinked_errors ADD COLUMN IF NOT EXISTS run_id UUID NULL;
+ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS source_table STRING NULL;
+
+CREATE TABLE IF NOT EXISTS pipeline_sessions (
+    session_id UUID PRIMARY KEY,
+    source_events INT8 NOT NULL,
+    source_last_at TIMESTAMPTZ NOT NULL,
+    run_id UUID NULL
 );

@@ -6,20 +6,15 @@ import time
 
 import psycopg
 
-from pipeline import config
-from pipeline import db
-from pipeline import read
-from pipeline import rules
-from pipeline import status
-from pipeline import store
+from pipeline import config, db, read, rules, status, store
 
 
 def main():                                                  # Reads the command (run or status). Called when you type python -m pipeline
     parser = argparse.ArgumentParser(prog="python -m pipeline", description="Build the client-connection tables from GameArena telemetry.")
     commands = parser.add_subparsers(dest="command", required=True)
-    run_parser = commands.add_parser("run", help="process sessions with new events")
+    run_parser = commands.add_parser("run", help="process new or changed sessions")
     run_parser.add_argument("--once", action="store_true", help="one round, then exit")
-    run_parser.add_argument("--all", action="store_true", help="process every session again (full rebuild), then exit")
+    run_parser.add_argument("--all", action="store_true", help="rebuild every session, then exit")
     commands.add_parser("status", help="show table counts and the last runs; changes nothing")
     args = parser.parse_args()
     run_command(args) if args.command == "run" else status_command()
@@ -45,35 +40,37 @@ def run_command(args):                                       # Runs one round, o
         print("Stopped. Finished batches are kept; an unfinished batch was not saved.")
 
 
-def run_one_round(conn, force_full=False):                   # Processes every session with new events (all on a full rebuild) batch by batch and records the run. Called by run_command
+def run_one_round(conn, force_full=False):                   # Processes new or changed sessions (all on a full rebuild) batch by batch and records the run; writes nothing when nothing changed. Called by run_command
     since, full = store.plan(conn, force_full)
     until = read.newest_event(conn)
-    session_ids = read.changed_sessions(conn, since)
-    if not session_ids:
-        print("No new events")
+    snapshots = read.changed_sessions(conn, since, force_full=full)
+    if not snapshots and not full:
+        print("No new or changed sessions")
         return 0
-
     run_id = store.start_run(conn, full, until)
     conn.commit()
     done = 0
     try:
-        for start in range(0, len(session_ids), config.BATCH_SIZE):
-            batch = session_ids[start:start + config.BATCH_SIZE]
+        for start in range(0, len(snapshots), config.BATCH_SIZE):
+            batch = snapshots[start:start + config.BATCH_SIZE]
             process_batch(conn, batch, run_id)
             conn.commit()
             done += len(batch)
+        if full:
+            store.finish_full_rebuild(conn, run_id)
+        store.finish_run(conn, run_id, "ok", done)
+        conn.commit()
     except BaseException as error:
         conn.rollback()
         store.finish_run(conn, run_id, "failed", done, f"{type(error).__name__}: {error}")
         conn.commit()
         raise
-    store.finish_run(conn, run_id, "ok", done)
-    conn.commit()
     print(f"Done: {done} sessions{' (full rebuild)' if full else ''}")
     return done
 
 
-def process_batch(conn, session_ids, run_id):                # Reads these sessions' client events, summarizes each connection and saves the rows. Called by run_one_round
+def process_batch(conn, snapshots, run_id):                  # Reads these sessions' client events, summarizes each connection and saves the rows. Called by run_one_round
+    session_ids = [row[0] for row in snapshots]
     by_connection, unlinked = read.client_events(conn, session_ids)
     connections = []
     for (session_id, connection_id), events in by_connection.items():
@@ -81,8 +78,8 @@ def process_batch(conn, session_ids, run_id):                # Reads these sessi
         decided = row.pop("decided") or (None,) * 5
         row.update(session_id=session_id, connection_id=connection_id,
                    decided_group=decided[0], decided_event=decided[1], decided_code=decided[2], decided_text=decided[3], decided_level=decided[4])
-        connections.append((row, [{**error, "session_id": session_id, "connection_id": connection_id} for error in errors]))
-    store.save_batch(conn, session_ids, connections, [rules.unlinked_error(e) for e in unlinked], run_id)
+        connections.append((row, errors))
+    store.save_batch(conn, snapshots, connections, [rules.unlinked_error(event) for event in unlinked], run_id)
 
 
 def status_command():                                        # Prints table counts and recent runs. Called by main

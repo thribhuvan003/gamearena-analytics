@@ -1,40 +1,100 @@
--- check.sql (just check): compares the derived tables with the raw telemetry; every missing / wrong / extra count must be 0.
--- Reads the default source gamearena_analytics.public.session_telemetry_events; change the name here if EVENTS_TABLE differs.
+-- check.sql: compare derived rows with raw telemetry. Update the source table below if EVENTS_TABLE changes.
+-- Run while connected to gamearena_derived; the source table is read only.
 
--- 1. Client connections: one derived row per raw (session_id, connection_id), with the same outcome, error flag and event count.
+-- 1. Client connections: missing, extra and incorrect summaries.
 WITH raw AS (
     SELECT session_id, connection_id,
            bool_or(coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success') AS connected,
            bool_or(level = 'error') AS has_error,
-           count(*) AS events
+           count(*)::INT8 AS events
     FROM gamearena_analytics.public.session_telemetry_events
-    WHERE connection_role = 'client' AND connection_id IS NOT NULL
+    WHERE connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now()
     GROUP BY session_id, connection_id
 )
-SELECT (SELECT count(*) FROM raw) AS raw_connections,
-       (SELECT count(*) FROM client_connections) AS derived_connections,
-       (SELECT count(*) FROM raw r WHERE NOT EXISTS (
-            SELECT 1 FROM client_connections d WHERE d.session_id = r.session_id AND d.connection_id = r.connection_id)) AS missing,
-       (SELECT count(*) FROM raw r JOIN client_connections d ON d.session_id = r.session_id AND d.connection_id = r.connection_id
-         WHERE d.connected <> r.connected OR d.has_error <> r.has_error OR d.events <> r.events) AS wrong,
-       (SELECT count(*) FROM client_connections d WHERE NOT d.connected AND d.decided_group IS NULL) AS not_connected_without_group;
+SELECT
+    (SELECT count(*) FROM raw) AS raw_connections,
+    (SELECT count(*) FROM client_connections) AS derived_connections,
+    (SELECT count(*) FROM raw r WHERE NOT EXISTS (
+        SELECT 1 FROM client_connections d
+        WHERE d.session_id = r.session_id AND d.connection_id = r.connection_id
+    )) AS missing,
+    (SELECT count(*) FROM client_connections d WHERE NOT EXISTS (
+        SELECT 1 FROM raw r
+        WHERE r.session_id = d.session_id AND r.connection_id = d.connection_id
+    )) AS extra,
+    (SELECT count(*) FROM raw r JOIN client_connections d
+        ON d.session_id = r.session_id AND d.connection_id = r.connection_id
+        WHERE d.connected <> r.connected OR d.has_error <> r.has_error OR d.events <> r.events) AS wrong,
+    (SELECT count(*) FROM client_connections d WHERE NOT d.connected AND d.decided_group IS NULL) AS not_connected_without_group;
 
--- 2. Error signatures: one derived row per raw (connection, event, code, text), and none extra.
+-- 2. Error signatures: missing, extra and incorrect occurrence counts.
 WITH raw AS (
-    SELECT DISTINCT session_id, connection_id,
+    SELECT session_id, connection_id,
+           coalesce(payload->>'event', event_type::STRING) AS event,
+           coalesce(payload->>'errorCode', payload->>'code') AS code,
+           coalesce(payload->>'errorText', payload->>'reason', payload->>'state') AS text,
+           count(*)::INT8 AS events
+    FROM gamearena_analytics.public.session_telemetry_events
+    WHERE level = 'error' AND connection_role = 'client'
+      AND connection_id IS NOT NULL AND recorded_at <= now()
+    GROUP BY session_id, connection_id, 3, 4, 5
+)
+SELECT
+    (SELECT count(*) FROM raw) AS raw_signatures,
+    (SELECT count(*) FROM client_errors) AS derived_signatures,
+    (SELECT count(*) FROM raw r WHERE NOT EXISTS (
+        SELECT 1 FROM client_errors d
+        WHERE d.session_id = r.session_id AND d.connection_id = r.connection_id
+          AND d.event = r.event AND d.code IS NOT DISTINCT FROM r.code
+          AND d.text IS NOT DISTINCT FROM r.text
+    )) AS missing,
+    (SELECT count(*) FROM client_errors d WHERE NOT EXISTS (
+        SELECT 1 FROM raw r
+        WHERE r.session_id = d.session_id AND r.connection_id = d.connection_id
+          AND r.event = d.event AND r.code IS NOT DISTINCT FROM d.code
+          AND r.text IS NOT DISTINCT FROM d.text
+    )) AS extra,
+    (SELECT count(*) FROM raw r JOIN client_errors d
+        ON d.session_id = r.session_id AND d.connection_id = r.connection_id
+       AND d.event = r.event AND d.code IS NOT DISTINCT FROM r.code
+       AND d.text IS NOT DISTINCT FROM r.text
+        WHERE d.events <> r.events) AS wrong_events;
+
+-- 3. Client-role errors without a connection ID.
+WITH raw AS (
+    SELECT id, session_id, recorded_at,
            coalesce(payload->>'event', event_type::STRING) AS event,
            coalesce(payload->>'errorCode', payload->>'code') AS code,
            coalesce(payload->>'errorText', payload->>'reason', payload->>'state') AS text
     FROM gamearena_analytics.public.session_telemetry_events
-    WHERE level = 'error' AND connection_role = 'client' AND connection_id IS NOT NULL
+    WHERE level = 'error' AND connection_role = 'client'
+      AND connection_id IS NULL AND recorded_at <= now()
 )
-SELECT (SELECT count(*) FROM raw) AS raw_error_rows,
-       (SELECT count(*) FROM client_errors) AS derived_error_rows,
-       (SELECT count(*) FROM raw r WHERE NOT EXISTS (
-            SELECT 1 FROM client_errors d WHERE d.session_id = r.session_id AND d.connection_id = r.connection_id
-              AND d.event = r.event AND d.code IS NOT DISTINCT FROM r.code AND d.text IS NOT DISTINCT FROM r.text)) AS missing_error_rows;
+SELECT
+    (SELECT count(*) FROM raw) AS raw_unlinked,
+    (SELECT count(*) FROM unlinked_errors) AS derived_unlinked,
+    (SELECT count(*) FROM raw r WHERE NOT EXISTS (
+        SELECT 1 FROM unlinked_errors d WHERE d.id = r.id
+    )) AS missing,
+    (SELECT count(*) FROM unlinked_errors d WHERE NOT EXISTS (
+        SELECT 1 FROM raw r WHERE r.id = d.id
+    )) AS extra;
 
--- 3. Client-role errors with no connection ID: same number of events.
-SELECT (SELECT count(*) FROM gamearena_analytics.public.session_telemetry_events
-         WHERE level = 'error' AND connection_role = 'client' AND connection_id IS NULL) AS raw_unlinked,
-       (SELECT count(*) FROM unlinked_errors) AS derived_unlinked;
+-- 4. Session snapshots used to skip unchanged sessions.
+WITH raw AS (
+    SELECT session_id, count(*)::INT8 AS source_events, max(recorded_at) AS source_last_at
+    FROM gamearena_analytics.public.session_telemetry_events
+    WHERE recorded_at <= now() AND session_id IS NOT NULL AND connection_role = 'client'
+    GROUP BY session_id
+)
+SELECT
+    (SELECT count(*) FROM raw) AS raw_sessions,
+    (SELECT count(*) FROM pipeline_sessions) AS processed_sessions,
+    (SELECT count(*) FROM raw r WHERE NOT EXISTS (
+        SELECT 1 FROM pipeline_sessions p WHERE p.session_id = r.session_id
+    )) AS missing,
+    (SELECT count(*) FROM pipeline_sessions p WHERE NOT EXISTS (
+        SELECT 1 FROM raw r WHERE r.session_id = p.session_id
+    )) AS extra,
+    (SELECT count(*) FROM raw r JOIN pipeline_sessions p ON p.session_id = r.session_id
+        WHERE p.source_events <> r.source_events OR p.source_last_at <> r.source_last_at) AS changed;

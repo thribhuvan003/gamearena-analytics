@@ -4,23 +4,26 @@ set windows-shell := ["cmd.exe", "/C"]
 
 python := if os_family() == "windows" { "python" } else { "python3" }
 
+# The derived database (same setting and default as pipeline/config.py); the SQL runs inside the local cockroachdb container.
+database := env_var_or_default("ANALYTICS_DB_NAME", "gamearena_derived")
 sql := "docker exec -i cockroachdb ./cockroach sql --insecure --format=table"
-db := sql + " -d gamearena_derived"
+db := sql + " -d " + database
 
 # List the commands
 default:
     @just --list
 
-# Create the derived database and its tables if missing (safe to run again)
+# Create the derived database and its tables if missing (safe to run again); refuses the source database
 setup:
-    {{sql}} -e "CREATE DATABASE IF NOT EXISTS gamearena_derived"
+    {{python}} -c "import pipeline.config"
+    {{sql}} -e "CREATE DATABASE IF NOT EXISTS {{database}}"
     {{db}} < database/setup.sql
 
-# Process sessions with new events once
+# Process new or changed sessions once
 run:
     {{python}} -m pipeline run --once
 
-# Run the pipeline continuously (a round every WAIT_SECONDS) until Ctrl+C
+# Run the pipeline continuously (a round every ANALYTICS_WAIT_SECONDS) until Ctrl+C
 live:
     {{python}} -m pipeline run
 
@@ -32,11 +35,11 @@ rebuild:
 status:
     {{python}} -m pipeline status
 
-# Compare the derived tables with the raw telemetry (every missing / wrong count must be 0)
+# Compare the derived tables with the raw telemetry (every missing / extra / wrong count must be 0)
 check:
     {{db}} < database/check.sql
 
-# Unit tests for the pipeline rules (no database needed)
+# Unit tests for the pipeline (no database needed)
 test:
     {{python}} -m unittest discover -s pipeline/tests -t .
 
