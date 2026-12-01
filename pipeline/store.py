@@ -1,14 +1,21 @@
-# store.py: writes the derived tables (database/setup.sql) and the run history. Used by pipeline/__main__.py.
-
+# store.py: writes changed sessions to the derived tables and records pipeline runs.
 from datetime import timedelta
 
 from pipeline import config
 
-# Runs still marked running were stopped hard (only one pipeline runs at a time).
 CLOSE_STALE_RUNS_SQL = "UPDATE pipeline_runs SET status = 'failed', finished_at = now(), error = 'Stopped before finishing' WHERE status = 'running'"
-START_RUN_SQL = "INSERT INTO pipeline_runs (status, full_rebuild, processed_until) VALUES ('running', %(full)s, %(until)s) RETURNING run_id"
+LATEST_OK_SQL = "SELECT processed_until, source_table FROM pipeline_runs WHERE status = 'ok' ORDER BY started_at DESC LIMIT 1"
+LATEST_RUN_SQL = "SELECT status, full_rebuild, source_table FROM pipeline_runs ORDER BY started_at DESC LIMIT 1"
+LAST_FULL_SQL = "SELECT max(started_at) FROM pipeline_runs WHERE status = 'ok' AND full_rebuild AND source_table = %(source)s"
+START_RUN_SQL = """
+INSERT INTO pipeline_runs (status, full_rebuild, processed_until, source_table)
+VALUES ('running', %(full)s, %(until)s, %(source)s) RETURNING run_id
+"""
 FINISH_RUN_SQL = "UPDATE pipeline_runs SET status = %(status)s, finished_at = now(), sessions = %(sessions)s, error = %(error)s WHERE run_id = %(run_id)s"
-LAST_OK_SQL = "SELECT max(processed_until), max(started_at) FILTER (WHERE full_rebuild) FROM pipeline_runs WHERE status = 'ok'"
+
+DELETE_CONNECTIONS_SQL = "DELETE FROM client_connections WHERE session_id = ANY(%(ids)s::UUID[])"
+DELETE_ERRORS_SQL = "DELETE FROM client_errors WHERE session_id = ANY(%(ids)s::UUID[])"
+DELETE_UNLINKED_SQL = "DELETE FROM unlinked_errors WHERE session_id = ANY(%(ids)s::UUID[])"
 
 UPSERT_CONNECTION_SQL = """
 UPSERT INTO client_connections (session_id, connection_id, first_at, last_at, events, connected, success_at, has_error,
@@ -17,41 +24,84 @@ VALUES (%(session_id)s, %(connection_id)s, %(first_at)s, %(last_at)s, %(events)s
         %(decided_group)s, %(decided_event)s, %(decided_code)s, %(decided_text)s, %(decided_level)s, %(run_id)s)
 """
 INSERT_ERROR_SQL = """
-INSERT INTO client_errors (session_id, connection_id, signature, category, event, code, text, events, first_at, last_at)
-VALUES (%(session_id)s, %(connection_id)s, %(signature)s, %(category)s, %(event)s, %(code)s, %(text)s, %(events)s, %(first_at)s, %(last_at)s)
+INSERT INTO client_errors (session_id, connection_id, signature, category, event, code, text, events, first_at, last_at, run_id)
+VALUES (%(session_id)s, %(connection_id)s, %(signature)s, %(category)s, %(event)s, %(code)s, %(text)s, %(events)s, %(first_at)s, %(last_at)s, %(run_id)s)
 """
 INSERT_UNLINKED_SQL = """
-INSERT INTO unlinked_errors (id, session_id, recorded_at, event, code, text)
-VALUES (%(id)s, %(session_id)s, %(recorded_at)s, %(event)s, %(code)s, %(text)s)
+INSERT INTO unlinked_errors (id, session_id, recorded_at, event, code, text, run_id)
+VALUES (%(id)s, %(session_id)s, %(recorded_at)s, %(event)s, %(code)s, %(text)s, %(run_id)s)
+"""
+UPSERT_SESSION_SQL = """
+UPSERT INTO pipeline_sessions (session_id, source_events, source_last_at, run_id)
+VALUES (%(session_id)s, %(source_events)s, %(source_last_at)s, %(run_id)s)
 """
 
 
-def start_run(conn, full, until):                            # Closes runs left running and adds a 'running' row; returns its run_id. Called by run_one_round
+def start_run(conn, full, until):
     conn.execute(CLOSE_STALE_RUNS_SQL)
-    return conn.execute(START_RUN_SQL, {"full": full, "until": until}).fetchone()[0]
+    return conn.execute(START_RUN_SQL, {
+        "full": full, "until": until, "source": config.EVENTS_TABLE
+    }).fetchone()[0]
 
 
-def finish_run(conn, run_id, status, sessions, error=None):  # Marks a run ok or failed with how many sessions it processed. Called by run_one_round
-    conn.execute(FINISH_RUN_SQL, {"run_id": run_id, "status": status, "sessions": sessions, "error": error})
+def finish_run(conn, run_id, status, sessions, error=None):
+    conn.execute(FINISH_RUN_SQL, {
+        "run_id": run_id, "status": status, "sessions": sessions, "error": error
+    })
 
 
-def plan(conn, force_full):                                  # (since, full): where this round starts reading, and whether it is a full rebuild. Called by run_one_round
-    processed_until, last_full = conn.execute(LAST_OK_SQL).fetchone()
-    if force_full or processed_until is None:
+def plan(conn, force_full):
+    conn.execute(CLOSE_STALE_RUNS_SQL)
+    conn.commit()
+    latest_run = conn.execute(LATEST_RUN_SQL).fetchone()
+    if latest_run and latest_run[1] and latest_run[2] == config.EVENTS_TABLE and latest_run[0] != "ok":
         return None, True
+    latest_ok = conn.execute(LATEST_OK_SQL).fetchone()
+    if force_full or latest_ok is None or latest_ok[1] != config.EVENTS_TABLE:
+        return None, True
+    processed_until = latest_ok[0]
+    last_full = conn.execute(LAST_FULL_SQL, {"source": config.EVENTS_TABLE}).fetchone()[0]
     if config.REBUILD_HOURS > 0 and last_full is not None:
         age = conn.execute("SELECT now() - %(t)s::TIMESTAMPTZ", {"t": last_full}).fetchone()[0]
         if age >= timedelta(hours=config.REBUILD_HOURS):
             return None, True
-    return processed_until - timedelta(minutes=config.LATE_EVENTS_MINUTES), False
+    since = processed_until - timedelta(minutes=config.LATE_EVENTS_MINUTES) if processed_until else None
+    return since, False
 
 
-def save_batch(conn, session_ids, connections, unlinked, run_id):   # Replaces these sessions' derived rows: connections upserted, errors and unlinked errors rewritten. Called by process_batch
-    conn.execute("DELETE FROM client_errors WHERE session_id = ANY(%(ids)s::UUID[])", {"ids": session_ids})
-    conn.execute("DELETE FROM unlinked_errors WHERE session_id = ANY(%(ids)s::UUID[])", {"ids": session_ids})
+def save_batch(conn, snapshots, connections, unlinked, run_id):
+    session_ids = [row[0] for row in snapshots]
+    if not session_ids:
+        return
+    params = {"ids": session_ids}
+    conn.execute(DELETE_CONNECTIONS_SQL, params)
+    conn.execute(DELETE_ERRORS_SQL, params)
+    conn.execute(DELETE_UNLINKED_SQL, params)
     rows = [{**row, "run_id": run_id} for row, _ in connections]
-    errors = [error for _, errors in connections for error in errors]
+    errors = [
+        {**error, "session_id": row["session_id"], "connection_id": row["connection_id"], "run_id": run_id}
+        for row, items in connections
+        for error in items
+    ]
+    unlinked_rows = [{**row, "run_id": run_id} for row in unlinked]
+    session_rows = [
+        {"session_id": session_id, "source_events": event_count, "source_last_at": last_event_at, "run_id": run_id}
+        for session_id, event_count, last_event_at in snapshots
+    ]
     with conn.cursor() as cursor:
-        for sql, params in ((UPSERT_CONNECTION_SQL, rows), (INSERT_ERROR_SQL, errors), (INSERT_UNLINKED_SQL, unlinked)):
-            if params:
-                cursor.executemany(sql, params)
+        for sql, values in (
+            (UPSERT_CONNECTION_SQL, rows),
+            (INSERT_ERROR_SQL, errors),
+            (INSERT_UNLINKED_SQL, unlinked_rows),
+            (UPSERT_SESSION_SQL, session_rows),
+        ):
+            if values:
+                cursor.executemany(sql, values)
+
+
+def finish_full_rebuild(conn, run_id):
+    for table in ("client_connections", "client_errors", "unlinked_errors", "pipeline_sessions"):
+        conn.execute(
+            f"DELETE FROM {table} WHERE run_id IS DISTINCT FROM %(run_id)s",
+            {"run_id": run_id},
+        )

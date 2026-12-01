@@ -223,7 +223,7 @@ export async function getConnectionEvents(sessionId: string, connectionId: strin
            coalesce(e.payload->>'errorText', e.payload->>'reason', e.payload->>'state') AS text,
            e.payload->>'phase' AS phase, e.payload->>'stage' AS stage
     FROM ${EVENTS_TABLE} e
-    WHERE e.session_id = $1 AND e.connection_id = $2 AND e.connection_role = 'client'
+    WHERE e.session_id = $1 AND e.connection_id = $2 AND e.connection_role = 'client' AND e.recorded_at <= now()
     ORDER BY e.recorded_at, e.id
     LIMIT ${EVENT_PAGE_SIZE} OFFSET $3`, [sessionId, connectionId, page * EVENT_PAGE_SIZE]);
 }

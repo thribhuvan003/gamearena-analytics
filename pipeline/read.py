@@ -1,41 +1,60 @@
-# read.py: reads raw telemetry (only reads, never changes it). Used by pipeline/__main__.py.
-
+# read.py: reads raw telemetry and finds sessions whose source data changed.
 from pipeline import config
 
-# The newest raw event; future-dated events are left out so one wrong clock can't push the next round's start ahead.
-NEWEST_EVENT_SQL = f"SELECT max(recorded_at) FROM {config.EVENTS_TABLE} WHERE recorded_at <= now()"
+NEWEST_EVENT_SQL = f"SELECT max(recorded_at) FROM {config.EVENTS_TABLE} WHERE connection_role = 'client' AND recorded_at <= now()"
 
-# Sessions with events after a time (recorded_at index), oldest activity first; since NULL = every session (full rebuild).
-SESSIONS_SQL = f"""
-SELECT session_id
-FROM {config.EVENTS_TABLE}
-WHERE (%(since)s::TIMESTAMPTZ IS NULL OR recorded_at > %(since)s::TIMESTAMPTZ) AND recorded_at <= now()
-GROUP BY session_id
-ORDER BY max(recorded_at)
+SESSION_SNAPSHOTS_SQL = f"""
+WITH candidates AS (
+    SELECT DISTINCT session_id
+    FROM {config.EVENTS_TABLE}
+    WHERE (%(since)s::TIMESTAMPTZ IS NULL OR recorded_at >= %(since)s::TIMESTAMPTZ)
+      AND recorded_at <= now() AND session_id IS NOT NULL AND connection_role = 'client'
+)
+SELECT e.session_id, count(*)::INT8, max(e.recorded_at)
+FROM {config.EVENTS_TABLE} AS e
+JOIN candidates AS c ON c.session_id = e.session_id
+WHERE e.recorded_at <= now() AND e.connection_role = 'client'
+GROUP BY e.session_id
+ORDER BY max(e.recorded_at)
 """
-
-# Every client-role event of these sessions (session index), with only the payload fields the rules use.
+PREVIOUS_SESSIONS_SQL = """
+SELECT session_id, source_events, source_last_at
+FROM pipeline_sessions
+WHERE session_id = ANY(%(ids)s::UUID[])
+"""
 EVENTS_SQL = f"""
 SELECT id, session_id, connection_id, source::STRING, level::STRING, recorded_at, event_type::STRING,
        payload->>'event', payload->>'category', payload->>'errorCode', payload->>'code',
        payload->>'errorText', payload->>'reason', payload->>'state'
 FROM {config.EVENTS_TABLE}
-WHERE session_id = ANY(%(ids)s::UUID[]) AND connection_role = 'client'
+WHERE session_id = ANY(%(ids)s::UUID[]) AND connection_role = 'client' AND recorded_at <= now()
 """
-
 COLUMNS = ("id", "session_id", "connection_id", "source", "level", "recorded_at", "event_type",
            "payload_event", "payload_category", "error_code", "code_value", "error_text", "reason", "state")
 
 
-def newest_event(conn):                                      # Time of the newest raw event (None if there are none). Called by run_one_round
+def newest_event(conn):
     return conn.execute(NEWEST_EVENT_SQL).fetchone()[0]
 
 
-def changed_sessions(conn, since):                           # Sessions with events after since (all sessions when since is None). Called by run_one_round
-    return [row[0] for row in conn.execute(SESSIONS_SQL, {"since": since}).fetchall()]
+def snapshot_changed(event_count, last_event_at, previous):
+    return previous is None or previous != (event_count, last_event_at)
 
 
-def client_events(conn, session_ids):                        # These sessions' client-role events as dicts: by connection, plus the ones with no connection ID. Called by process_batch
+def changed_sessions(conn, since, force_full=False):
+    snapshots = conn.execute(SESSION_SNAPSHOTS_SQL, {"since": since}).fetchall()
+    if force_full or not snapshots:
+        return snapshots
+    ids = [row[0] for row in snapshots]
+    previous = {
+        session_id: (event_count, last_event_at)
+        for session_id, event_count, last_event_at
+        in conn.execute(PREVIOUS_SESSIONS_SQL, {"ids": ids}).fetchall()
+    }
+    return [row for row in snapshots if snapshot_changed(row[1], row[2], previous.get(row[0]))]
+
+
+def client_events(conn, session_ids):
     by_connection, unlinked = {}, []
     for values in conn.execute(EVENTS_SQL, {"ids": session_ids}).fetchall():
         event = dict(zip(COLUMNS, values))
