@@ -17,7 +17,7 @@ def event(us, event=None, level="info", source="client", category=None, code=Non
             "error_text": error_text, "reason": reason, "state": state, "message": message, "stage": stage}
 
 
-def server(us, event_type, level="info", message=None):     # One server-sent event (source system, no payload), e.g. client_disconnected or ws_error. Called by the deciding tests
+def server(us, event_type, level="info", message=None):     # One server-sent event (source system, no payload), e.g. client_disconnected or ws_error. Called by the flow tests
     return event(us, None, level, source="system", event_type=event_type, message=message)
 
 
@@ -58,10 +58,7 @@ class ConnectionTest(unittest.TestCase):
         ])
         self.assertTrue(row["connected"])
         self.assertTrue(row["has_error"])
-        self.assertEqual(row["decided"][:2], ("Other application errors", "pipeline.connection.dropped"))   # connected with errors: its last error
         self.assertEqual(len(errors), 2)
-        row, _ = rules.summarize_connection([event(1, rules.SUCCESS)])
-        self.assertIsNone(row["decided"])                    # connected without errors is in no breakdown
 
     def test_no_error_is_not_connected(self):                # absence of errors never means connected
         row, errors = rules.summarize_connection([event(1, "ice.gathering.complete", category="ice")])
@@ -76,52 +73,95 @@ class ConnectionTest(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertEqual(errors[0]["events"], 2)
 
-    def test_deciding_last_error_first(self):                # not connected: the last error decides, even if info events come after it
-        row, _ = rules.summarize_connection([
-            event(1, "webrtc.connection.state", "error", category="webrtc", state="failed"),
-            event(2, "ice.gathering.complete", category="ice"),
-        ])
-        self.assertEqual(row["decided"], ("WebRTC", "webrtc.connection.state", None, "failed", "error", None))
 
-    def test_deciding_warning_with_message(self):            # no error: the last warning decides; ws_error's message is its text, with IP:port as <addr>
+class FlowTest(unittest.TestCase):
+    def test_how_far_it_got(self):                           # server only / client spoke / ICE gathered / first video frame
+        row, _ = rules.summarize_connection([server(0, "client_connected"), server(1, "client_disconnected")])
+        self.assertEqual((row["reached"], row["issue"], row["video_end"]), ("server", rules.NOTHING, None))
+        row, _ = rules.summarize_connection([server(0, "client_connected"), event(1, "ws.connect", category="ws")])
+        self.assertEqual(row["reached"], "client")
+        row, _ = rules.summarize_connection([event(1, "ice.gathering.complete", category="ice", stage="Scream"), server(2, "client_disconnected")])
+        self.assertEqual(row["reached"], "ice")
+        row, _ = rules.summarize_connection([event(1, rules.FIRST_FRAME), event(2, rules.SUCCESS), server(3, "client_disconnected")])
+        self.assertEqual((row["reached"], row["video_end"], row["issue"]), ("video", "no_issues", rules.NOTHING))
+        self.assertEqual(row["first_frame_at"], T0 + timedelta(microseconds=1))
+        self.assertEqual(row["disconnected_at"], T0 + timedelta(microseconds=3))
+
+    def test_host_events_are_not_the_client(self):           # host events never count as the client speaking
+        row, _ = rules.summarize_connection([server(0, "client_connected"), event(1, "ws.connect", source="host", category="ws")])
+        self.assertEqual(row["reached"], "server")
+
+    def test_after_the_disconnect_does_not_count(self):      # the real a23621b0 shape: video, two ICE candidate errors, disconnect, then host failures
         row, _ = rules.summarize_connection([
             server(0, "client_connected"),
-            event(1, "ice.gathering.complete", category="ice", stage="Scream"),
+            event(1, rules.FIRST_FRAME, stage="Input"),
+            event(2, rules.SUCCESS, stage="Input"),
+            event(3, "ice.candidate.error", "error", category="ice", error_code="701", error_text="STUN binding request timed out.", stage="Video"),
+            event(4, "ice.candidate.error", "error", category="ice", error_code="701", error_text="STUN binding request timed out.", stage="Video"),
+            server(5, "client_disconnected"),
+            server(6, "ws_error", "warn", "client websocket read failed: use of closed network connection"),
+            event(7, "webrtc.connection.state", "error", source="host", category="webrtc", state="failed", stage="Video"),
+            event(8, "pipeline.connection.dropped", "error", source="host", category="pipeline", code="500", reason="WebRTC connection failed"),
+        ])
+        self.assertEqual((row["reached"], row["video_end"]), ("video", "issues"))
+        self.assertEqual((row["issue"], row["issue_event"], row["issue_code"], row["issue_text"], row["issue_stage"]),
+                         ("ICE candidate errors", "ice.candidate.error", "701", "STUN binding request timed out.", "Video"))
+
+    def test_client_carries_on_after_the_server_disconnect(self):   # the real 5b270971 shape: the server's WebSocket closed, then the client decoded its first frame
+        row, _ = rules.summarize_connection([
+            server(0, "client_connected"),
+            event(1, "ice.gathering.complete", category="ice"),
+            server(2, "client_disconnected"),
+            server(3, "ws_error", "warn", "client websocket read failed: use of closed network connection"),
+            event(4, rules.FIRST_FRAME),
+            event(5, rules.SUCCESS),
+        ])
+        self.assertEqual((row["reached"], row["video_end"], row["issue"]), ("video", "no_issues", rules.NOTHING))
+
+    def test_before_video_does_not_count_after_it(self):     # with video, only what happened after the first frame is its issue
+        row, _ = rules.summarize_connection([
+            event(1, "ice.candidate.error", "error", category="ice", error_code="701"),
+            event(2, rules.FIRST_FRAME),
+            server(3, "client_disconnected"),
+        ])
+        self.assertEqual((row["video_end"], row["issue"]), ("no_issues", rules.NOTHING))
+
+    def test_failure_recorded_after_video(self):             # a failed state after the first frame: a failure was recorded after video (not a cause)
+        row, _ = rules.summarize_connection([
+            event(1, rules.FIRST_FRAME),
+            event(2, "ws.reconnect.attempt", "warn", category="ws"),
+            event(3, "webrtc.connection.state", "error", category="webrtc", state="failed", stage="Video"),
+            event(4, "pipeline.connection.dropped", "error", category="pipeline", code="400", reason="Session has ended", stage="Session"),
+            server(5, "client_disconnected"),
+        ])
+        self.assertEqual((row["video_end"], row["issue"], row["issue_text"]), ("failure_recorded", "WebRTC/ICE failed", "failed"))
+
+    def test_most_serious_wins(self):                        # ICE failed outranks ICE candidate errors even when the candidate error is later
+        row, _ = rules.summarize_connection([
+            event(1, "ice.gathering.complete", category="ice"),
+            event(2, "ice.connection.state", "error", category="ice", state="failed"),
+            event(3, "ice.candidate.error", "error", category="ice", error_code="701"),
+        ])
+        self.assertEqual((row["reached"], row["issue"]), ("ice", "WebRTC/ICE failed"))
+
+    def test_unknown_error_is_other_error(self):             # a new error type is never lost
+        row, _ = rules.summarize_connection([event(1, "something.new.broke", "error", reason="new")])
+        self.assertEqual((row["issue"], row["issue_event"], row["issue_text"]), ("Other error", "something.new.broke", "new"))
+
+    def test_ws_error_message(self):                         # the server's ws_error: its message is the text, IP:port shown as <addr>
+        row, _ = rules.summarize_connection([
+            event(1, "ice.gathering.complete", category="ice"),
             server(2, "ws_error", "warn", "client websocket read failed: read tcp4 10.1.4.11:8080->10.1.4.5:54674: i/o timeout"),
             server(3, "client_disconnected"),
         ])
-        self.assertEqual(row["decided"], ("WebSocket", "ws_error", None, "client websocket read failed: read tcp4 <addr>-><addr>: i/o timeout", "warn", None))
+        self.assertEqual((row["issue"], row["issue_text"]), ("WebSocket error (server)", "client websocket read failed: read tcp4 <addr>-><addr>: i/o timeout"))
 
-    def test_after_disconnect_does_not_decide(self):         # a warning or client event logged after client_disconnected is ignored; the client's last event before it decides
+    def test_microsecond_order(self):                        # events 40 µs apart are not a tie (a real case in the data): the later warning is the issue
         row, _ = rules.summarize_connection([
-            server(0, "client_connected"),
-            event(1, "ice.gathering.complete", category="ice", stage="Scream"),
-            server(2, "client_disconnected"),
-            server(3, "ws_error", "warn", "client websocket read failed: use of closed network connection"),
-            event(4, "ws.connect", category="ws", stage="Session"),
+            event(304818, "ws.disconnect", "warn", category="ws", eid=uuid.UUID(int=1)),
+            event(304778, "ws.reconnect.attempt", "warn", category="ws", eid=uuid.UUID(int=2)),
         ])
-        self.assertEqual(row["decided"], ("WebRTC", "ice.gathering.complete", None, None, "info", "Scream"))
-
-    def test_host_events_are_not_the_client(self):           # only host and server events before the disconnect: the no-app-events group
-        row, _ = rules.summarize_connection([
-            server(0, "client_connected"),
-            event(1, "ws.connect", source="host", category="ws", stage="Session"),
-            server(2, "client_disconnected"),
-        ])
-        self.assertEqual(row["decided"][:2], (rules.SERVER_ONLY, "client_disconnected"))
-
-    def test_uncategorized_without_error(self):              # a client event that fits no category, with no error, is Uncategorized (errors keep Other application errors)
-        row, _ = rules.summarize_connection([event(1, "pipeline.stage", category="pipeline", stage="Video"), server(2, "client_disconnected")])
-        self.assertEqual(row["decided"][:2], (rules.UNCATEGORIZED, "pipeline.stage"))
-        row, _ = rules.summarize_connection([event(1, "pipeline.connect.failure", "error", category="pipeline", reason="Session has ended")])
-        self.assertEqual(row["decided"][0], "Other application errors")
-
-    def test_microsecond_order(self):                        # events 40 µs apart are not a tie (a real case in the data)
-        row, _ = rules.summarize_connection([
-            event(304818, "ws.disconnect", "warn", source="host", category="ws", eid=uuid.UUID(int=1)),
-            event(304778, "ws.reconnect.attempt", "warn", source="host", category="ws", eid=uuid.UUID(int=2)),
-        ])
-        self.assertEqual(row["decided"][1], "ws.disconnect")
+        self.assertEqual(row["issue_event"], "ws.disconnect")
 
 
 if __name__ == "__main__":

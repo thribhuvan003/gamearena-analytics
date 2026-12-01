@@ -86,20 +86,18 @@ The local defaults use an insecure local cluster. Use restricted credentials and
 
 ## Definitions
 
-- **Client connection**: one `(session_id, connection_id)` with `connection_role = 'client'`. The date filter picks connections by their first event (UTC day); each connection's whole history is used.
-- **Connected**: the connection recorded `pipeline.connect.success`. **Didn't connect**: it never did. No errors never means connected.
+- **Client connection**: one `(session_id, connection_id)` with `connection_role = 'client'` (events from the client, the server and the host can all belong to it; `source` says who sent each). The date filter picks connections by their first event (UTC day); each connection's whole history is used.
+- **The connection flow** (`pipeline/rules.py` `connection_flow`). The pipeline reads each connection's events in time order, once, and stores what happened:
+  - **How far it got** (`reached`): `server` (the client sent nothing), `client` (the client spoke, ICE never gathered), `ice` (ICE gathered, no video frame), or `video` (the client decoded its first video frame, `media.first_decode`). Each connection is in exactly one.
+  - **Video started** means a decoded frame, not just `pipeline.connect.success` (which follows it about 28 ms later on the same connections). `just check` reports any connection where the two disagree.
+  - **After the first frame** (`video_end`): `no_issues` (no error or warning), `issues` (warnings or errors, no failure recorded), or `failure_recorded` (WebRTC/ICE state `failed`, a pipeline failure or drop, or reconnect gave up). This is what was recorded, not a cause; a pipeline drop keeps its own reason, e.g. "Session has ended".
+  - **Issue**: the most serious thing it logged (before any video, or after the first frame when it had video), from one ranked list. Highest first: WebRTC/ICE failed, pipeline failure or drop, reconnect gave up, decode error, ICE candidate errors, any other error, the server's `ws_error` (its message, IP:port shown as `<addr>`), warnings only, nothing logged. It is stored with that event's code, text and stage. A new error type lands in "Other error", never lost.
+  - **Final disconnect**: `client_disconnected` is the server losing the WebSocket; the client (and its video) can carry on. After the final one, the client's own events still count, and server and host events are ignored as aftermath (they still show in the timeline).
+- **The cards**: Total = Video started + No video. Video started = No error or warning after + Warnings or errors, no failure + Failure recorded after video. No video = Client sent nothing + Client spoke, ICE never gathered + ICE gathered, no video frame. Every number opens its issues (each connection once, so they add up), and every issue and row opens its connections.
+- **Connected** (`pipeline.connect.success`) is still kept per connection and used by the "Client errors" section's Connected / Didn't connect columns.
 - **Error**: `level = 'error'` on a connection. Signature = event (`payload.event`, else `event_type`), code (`payload.errorCode`, else `payload.code`), text (`payload.errorText`, else `payload.reason`, else `payload.state`), in the original wording; missing fields stay blank.
-- **Category** (presentation only): WebRTC (ICE, STUN and TURN included), WebSocket, Media / decoding, or Other application errors, from the payload's own `category` and text, never the event name alone (`pipeline/rules.py`).
-- Inside each category, errors are grouped by **event**; a group opens to its code + reason rows. Category, group and overall totals count distinct connections; they are never sums of the rows under them. Total = Connected + Didn't connect on every row.
-- **Didn't connect** is split on the card: **logged an error** (at least one `level = 'error'` event) + **no error logged** (warnings and info only) = Didn't connect.
-- **With errors**, **Connected despite errors** and **Didn't connect, with errors** each open a breakdown with every connection once, under its **last error** (category, then event, code, text and stage), so the rows add up to the card. Every number opens its connections.
-- **Didn't connect breakdown** (all, or one side of the split): each not-connected connection once, by its deciding event:
-  1. its last error;
-  2. else its last warning before its last `client_disconnected` (e.g. the server's `ws_error`, whose text is its `message` with IP:port shown as `<addr>`);
-  3. else the last event the client (`source = client`) sent before that disconnect;
-  4. else "Connected → disconnected, no app events".
-
-  Events logged after the disconnect, and `host` events, never decide (they still show in the connection's timeline). The row's group is the category of that event; a no-error event that fits no category is **Uncategorized**. Rows show event, code, stage and text, are labelled error / warn / info, and add up to the card. A row with no text and 100+ connections also shows its median seconds from first to last event. This is what was recorded, not a cause.
+- **Category** (presentation only, "Client errors" section): WebRTC (ICE, STUN and TURN included), WebSocket, Media / decoding, or Other application errors, from the payload's own `category` and text, never the event name alone.
+- Inside each category, errors are grouped by **event**; a group opens to its code + reason rows. Category, group and overall totals count distinct connections; they are never sums of the rows under them.
 - Changing a rule in `pipeline/rules.py` means bumping `VERSION` there; the pipeline then rebuilds every session once by itself.
 - Client errors with **no connection ID** are kept in `unlinked_errors`, shown as a note and never counted.
 
@@ -121,7 +119,7 @@ backend/
   verify.ts            independent recount from raw telemetry, drill-downs included
 frontend/            Next.js dashboard
   app/                 page, layout, styles
-  components/          summary cards, error categories, side sheet, connection timeline
+  components/          flow cards, error categories, side sheet, connection timeline
   lib/                 URL state (links.ts), screen text (format.ts)
 justfile             every command
 ```

@@ -60,6 +60,14 @@ a.card-link:hover, .card-link:hover { background: var(--surface-2); }
 .legend:hover { background: var(--surface-2); }
 .legend.ok span::before, .legend.bad span::before, .legend.quiet span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
 .legend.quiet span::before { background: var(--text-3); }
+.legend.warn span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; background: #ff9500; }
+.summary.flow { grid-template-columns: 1fr 1.3fr 1.3fr; }
+.part-title { font-size: 13px; font-weight: 600; color: var(--text-2); margin: 14px 2px 8px; }
+.times { font-family: var(--font); font-size: 12px; font-weight: 600; color: var(--bad); margin-left: 6px; }
+.timeline li.milestone::before { width: 12px; height: 12px; left: -7px; background: var(--ok-bar); box-shadow: 0 0 0 3px rgba(52, 199, 89, 0.2); }
+.timeline li.milestone.level-info .tl-event { font-weight: 600; }
+.timeline li.aftermath { opacity: 0.55; }
+.mark { margin-left: 8px; font-family: var(--font); font-size: 11px; font-weight: 600; color: var(--ok); text-transform: uppercase; letter-spacing: 0.02em; }
 .legend.ok span::before { background: var(--ok-bar); }
 .legend.bad span::before { background: var(--bad-bar); }
 

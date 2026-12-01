@@ -25,8 +25,11 @@ SELECT
     (SELECT count(*) FROM raw r JOIN client_connections d
         ON d.session_id = r.session_id AND d.connection_id = r.connection_id
         WHERE d.connected <> r.connected OR d.has_error <> r.has_error OR d.events <> r.events) AS wrong,
-    (SELECT count(*) FROM client_connections d WHERE NOT d.connected AND d.decided_group IS NULL) AS not_connected_without_group,
-    (SELECT count(*) FROM client_connections d WHERE d.has_error AND (d.decided_group IS NULL OR d.decided_level <> 'error')) AS error_without_last_error;
+    (SELECT count(*) FROM client_connections d WHERE d.reached IS NULL OR d.issue IS NULL) AS without_flow,
+    (SELECT count(*) FROM client_connections d WHERE (d.reached = 'video') <> (d.first_frame_at IS NOT NULL)
+                                                  OR (d.reached = 'video') <> (d.video_end IS NOT NULL)) AS flow_mismatch,
+    (SELECT count(*) FROM client_connections d WHERE d.first_frame_at IS NOT NULL AND NOT d.connected) AS first_frame_without_success,
+    (SELECT count(*) FROM client_connections d WHERE d.connected AND d.first_frame_at IS NULL) AS success_without_first_frame;
 
 -- 2. Error signatures: missing, extra and incorrect occurrence counts.
 WITH raw AS (

@@ -1,19 +1,33 @@
-# rules.py: the pure rules (no database): field names, error categories, and one connection's summary. Used by pipeline/__main__.py; tested by tests/test_rules.py.
+# rules.py: the pure rules (no database): field names, error categories, and one connection's summary and flow. Used by pipeline/__main__.py; tested by tests/test_rules.py.
 
 import json
 import re
 
-VERSION = "3"                                                # bump when a rule below changes: the pipeline then rebuilds every session once (store.plan)
+VERSION = "8"                                                # bump when a rule below changes: the pipeline then rebuilds every session once (store.plan)
 SUCCESS = "pipeline.connect.success"
+FIRST_FRAME = "media.first_decode"                           # the first video frame the client decoded: video is on screen
+ICE_GATHERED = "ice.gathering.complete"
 DISCONNECTED = "client_disconnected"                         # the server's record that the connection closed
 OTHER = "Other application errors"
-UNCATEGORIZED = "Uncategorized"                              # breakdown group for a not-connected connection with no error whose last signal fits no category
-SERVER_ONLY = "Connected → disconnected, no app events"      # breakdown group when only server or host events came before the disconnect; backend/queries.ts uses the same text
 
 WEBRTC = re.compile(r"\b(webrtc|ice|stun|turn)\b", re.IGNORECASE)
 WEBSOCKET = re.compile(r"\bwebsocket\b", re.IGNORECASE)
 DECODING = re.compile(r"decod", re.IGNORECASE)
 ADDRESS = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}:\d+")         # an IPv4:port inside a message, e.g. read tcp4 10.1.4.11:8080->10.1.4.5:54674
+
+# The most serious thing a connection logged, most serious first; the first that matches is its issue. Anything else at error level is "Other error", so new error types never disappear.
+ISSUES = [
+    ("WebRTC/ICE failed", lambda e: e["event"] in ("webrtc.connection.state", "ice.connection.state") and e["state"] == "failed"),
+    ("Pipeline failure or drop", lambda e: e["event"] in ("pipeline.connect.failure", "pipeline.connection.dropped")),
+    ("Reconnect gave up", lambda e: e["event"] == "ws.reconnect.exhausted"),
+    ("Decode error", lambda e: e["event"] == "media.decode.error"),
+    ("ICE candidate errors", lambda e: e["event"] == "ice.candidate.error"),
+    ("Other error", lambda e: e["level"] == "error"),
+    ("WebSocket error (server)", lambda e: e["event"] == "ws_error"),
+    ("Warnings only", lambda e: e["level"] == "warn"),
+]
+NOTHING = "Nothing logged"
+FAILURES = {"WebRTC/ICE failed", "Pipeline failure or drop", "Reconnect gave up"}   # after the first frame, these make video_end = 'failure_recorded' (what was recorded, not a cause)
 
 
 def event_name(payload_event, event_type):                   # payload.event, falling back to event_type. Called by summarize_connection and unlinked_error
@@ -42,13 +56,13 @@ def category(payload_category, text):                        # WebRTC (ICE/STUN/
     return OTHER
 
 
-def message_text(message, event):                            # The message column when it says more than the event name (e.g. ws_error's close reason), with IP:port as <addr> so repeats group together; else None. Called by deciding_event
+def message_text(message, event):                            # The message column when it says more than the event name (e.g. ws_error's close reason), with IP:port as <addr> so repeats group together; else None. Called by issue_of
     if message is None or message == event:
         return None
     return ADDRESS.sub("<addr>", message)
 
 
-def summarize_connection(events):                            # One connection's row and its error signatures, from all its events (dicts, any order). Called by pipeline/__main__.py process_batch
+def summarize_connection(events):                            # One connection's row (outcome, errors, flow) and its error signatures, from all its events (dicts, any order). Called by pipeline/__main__.py process_batch
     ordered = sorted(events, key=lambda e: (e["recorded_at"], e["id"]))
     for e in ordered:
         e["event"] = event_name(e["payload_event"], e["event_type"])
@@ -65,22 +79,39 @@ def summarize_connection(events):                            # One connection's 
         "connected": bool(successes),
         "success_at": successes[0]["recorded_at"] if successes else None,
         "has_error": bool(errors),
-        "decided": deciding_event(ordered, errors) if errors or not successes else None,   # not connected, or connected with errors (then its last error)
+        **connection_flow(ordered),
     }
     return row, error_signatures(errors)
 
 
-def deciding_event(ordered, errors):                         # The event that places a connection in a breakdown (a connection with errors: its last error): (group, event, code, text, level, stage). Called by summarize_connection
-    if errors:                                               # 1. its last error, wherever it is
-        pick = errors[-1]                                    # ordered by (recorded_at, id), so the last is the latest; same tie-break as the SQL
-        return pick["category"], pick["event"], pick["code"], pick["text"], pick["level"], pick["stage"]
+def connection_flow(ordered):                                # How far the connection got, how its video ended, and the most serious thing it logged. Called by summarize_connection
     ends = [i for i, e in enumerate(ordered) if e["event"] == DISCONNECTED]
-    before = ordered[:ends[-1]] if ends else ordered         # events logged after the server recorded the disconnect don't decide
-    signals = [e for e in before if e["level"] == "warn"] or [e for e in before if e["source"] == "client"]   # 2. last warning, else 3. last event the client sent
-    pick = signals[-1] if signals else (ordered[ends[-1]] if ends else ordered[-1])   # 4. only server (or host) events before the disconnect: the disconnect itself
-    text = pick["text"] if pick["text"] is not None else message_text(pick["message"], pick["event"])
-    group = SERVER_ONLY if not signals else category(pick["payload_category"], text)
-    return (UNCATEGORIZED if group == OTHER else group), pick["event"], pick["code"], text, pick["level"], pick["stage"]
+    end = ends[-1] if ends else len(ordered)                 # the server's final disconnect is its WebSocket closing; the client (and its video) can carry on
+    lived = [e for i, e in enumerate(ordered) if i < end or e["source"] == "client"]   # after it, only the client's own events count; server and host events are aftermath (still in the timeline)
+    frame = next((i for i, e in enumerate(lived) if e["event"] == FIRST_FRAME), None)
+    if frame is not None:
+        reached = "video"
+    elif any(e["event"] == ICE_GATHERED and e["source"] == "client" for e in lived):
+        reached = "ice"
+    elif any(e["source"] == "client" for e in lived):
+        reached = "client"
+    else:
+        reached = "server"
+    looked_at = lived[frame + 1:] if frame is not None else lived   # with video: only what happened after the first frame
+    issue = issue_of(looked_at)
+    video_end = None if frame is None else "failure_recorded" if issue["issue"] in FAILURES else "no_issues" if issue["issue"] == NOTHING else "issues"
+    return {"reached": reached, "first_frame_at": lived[frame]["recorded_at"] if frame is not None else None, "video_end": video_end, **issue,
+            "disconnected_at": ordered[end]["recorded_at"] if ends else None}
+
+
+def issue_of(events):                                        # The highest-ranked issue among these events, with its last occurrence's event, code, text and stage. Called by connection_flow
+    for name, matches in ISSUES:
+        found = [e for e in events if matches(e)]
+        if found:
+            e = found[-1]
+            text = e["text"] if e["text"] is not None else message_text(e["message"], e["event"])
+            return {"issue": name, "issue_event": e["event"], "issue_code": e["code"], "issue_text": text, "issue_stage": e["stage"]}
+    return {"issue": NOTHING, "issue_event": None, "issue_code": None, "issue_text": None, "issue_stage": None}
 
 
 def error_signatures(errors):                                # Each (event, code, text) once with category, count, first and last time. Called by summarize_connection

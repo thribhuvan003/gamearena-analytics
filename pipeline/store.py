@@ -23,9 +23,9 @@ DELETE_UNLINKED_SQL = "DELETE FROM unlinked_errors WHERE session_id = ANY(%(ids)
 
 UPSERT_CONNECTION_SQL = """
 UPSERT INTO client_connections (session_id, connection_id, first_at, last_at, events, connected, success_at, has_error,
-                                decided_group, decided_event, decided_code, decided_text, decided_level, decided_stage, run_id)
+                                reached, first_frame_at, video_end, issue, issue_event, issue_code, issue_text, issue_stage, disconnected_at, run_id)
 VALUES (%(session_id)s, %(connection_id)s, %(first_at)s, %(last_at)s, %(events)s, %(connected)s, %(success_at)s, %(has_error)s,
-        %(decided_group)s, %(decided_event)s, %(decided_code)s, %(decided_text)s, %(decided_level)s, %(decided_stage)s, %(run_id)s)
+        %(reached)s, %(first_frame_at)s, %(video_end)s, %(issue)s, %(issue_event)s, %(issue_code)s, %(issue_text)s, %(issue_stage)s, %(disconnected_at)s, %(run_id)s)
 """
 INSERT_ERROR_SQL = """
 INSERT INTO client_errors (session_id, connection_id, signature, category, event, code, text, events, first_at, last_at, run_id)
