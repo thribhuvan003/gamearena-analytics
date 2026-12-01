@@ -1,4 +1,4 @@
-// SummaryCards.tsx: the four headline cards (total, connected, didn't connect, with errors). Used by app/page.tsx; each number opens its drill-down.
+// SummaryCards.tsx: the four headline cards (total, connected, didn't connect split into logged an error / no error logged, with errors). Used by app/page.tsx; each number opens its drill-down.
 
 import Link from "next/link";
 import SplitBar from "./SplitBar";
@@ -12,7 +12,20 @@ export default async function SummaryCards({ range }: { range: Range }) {   // R
     <section className="summary" aria-label="Client connection summary">
       <Card range={range} to={cohortView({ kind: "all", outcome: "all" })} label="Total client connections" value={o.total} />
       <Card range={range} to={cohortView({ kind: "all", outcome: "connected" })} label="Successful" value={o.connected} tone="ok" />
-      <Card range={range} to={{ list: "breakdown" }} label="Didn't connect" value={o.not_connected} tone="bad" />
+      <div className="card summary-card errors-card">
+        <Link href={href(range, { list: "breakdown" })} scroll={false} className="card-link">
+          <span className="card-label"><i className="dot bad" aria-hidden="true" />Didn&apos;t connect</span>
+          <strong className="card-value">{formatNumber(o.not_connected)}</strong>
+        </Link>
+        <div className="split-legend">
+          <Link href={href(range, { list: "breakdown", logged: "error" })} scroll={false} className="legend bad">
+            <span>Logged an error</span><strong>{formatNumber(o.errors_not_connected)}</strong>
+          </Link>
+          <Link href={href(range, { list: "breakdown", logged: "none" })} scroll={false} className="legend quiet">
+            <span>No error logged</span><strong>{formatNumber(o.no_errors_not_connected)}</strong>
+          </Link>
+        </div>
+      </div>
       <div className="card summary-card errors-card">
         <Link href={href(range, cohortView({ kind: "errors", outcome: "all" }))} scroll={false} className="card-link">
           <span className="card-label">With errors</span>
@@ -32,7 +45,7 @@ export default async function SummaryCards({ range }: { range: Range }) {   // R
   );
 }
 
-function Card({ range, to, label, value, tone }: { range: Range; to: View; label: string; value: string; tone?: "ok" | "bad" }) {   // One headline number as a link to its connections (Didn't connect: to its breakdown first). Called by SummaryCards
+function Card({ range, to, label, value, tone }: { range: Range; to: View; label: string; value: string; tone?: "ok" | "bad" }) {   // One headline number as a link to its connections. Called by SummaryCards
   return (
     <Link href={href(range, to)} scroll={false} className="card summary-card card-link">
       <span className="card-label">{tone && <i className={`dot ${tone}`} aria-hidden="true" />}{label}</span>

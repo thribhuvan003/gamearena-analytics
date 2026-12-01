@@ -37,24 +37,27 @@ export type Outcome = "all" | "connected" | "not_connected";
 export type Signature = { event: string; code: string | null; text: string | null };   // One error as recorded: event, code, original text/reason/state
 export const CATEGORIES = ["WebRTC", "WebSocket", "Media / decoding", "Other application errors"] as const;   // same names as pipeline/rules.py
 export type Category = (typeof CATEGORIES)[number];
-export const SERVER_ONLY = "Client sent nothing (server events only)";   // breakdown group written by pipeline/rules.py when the app logged no event
+export const SERVER_ONLY = "Connected → disconnected, no app events";   // breakdown group written by pipeline/rules.py when only server or host events came before the disconnect
+export const UNCATEGORIZED = "Uncategorized";   // breakdown group written by pipeline/rules.py for a no-error connection whose last signal fits no category
+export type Logged = "error" | "none";          // didn't-connect split: logged at least one error-level event, or none
 
 // What a card counts; the same object picks its drill-down rows.
 export type Cohort =
   | { kind: "all"; outcome: Outcome }
   | { kind: "errors"; outcome: Outcome }
-  | { kind: "decided_group"; group: string; outcome: Outcome }   // didn't-connect breakdown: one category (or SERVER_ONLY)
-  | { kind: "decided"; key: string; outcome: Outcome }          // didn't-connect breakdown: one row, JSON [category, event, code, text, level]
+  | { kind: "no_errors"; outcome: Outcome }                     // connections that logged no error-level event
+  | { kind: "decided_group"; group: string; logged?: Logged; outcome: Outcome }   // didn't-connect breakdown: one group, optionally only one side of the split
+  | { kind: "decided"; key: string; outcome: Outcome }          // didn't-connect breakdown: one row, JSON [group, event, code, text, level, stage]
   | { kind: "category"; category: Category; outcome: Outcome }
   | { kind: "signature"; signature: Signature; outcome: Outcome }
   | { kind: "group"; key: string; outcome: Outcome };            // key = JSON [category, event]: one event's codes and texts together
 
 export type Counts = { total: string; connected: string; not_connected: string };   // Counts come back from CockroachDB as text
-export type Overview = Counts & { with_errors: string; errors_connected: string; errors_not_connected: string };
+export type Overview = Counts & { with_errors: string; errors_connected: string; errors_not_connected: string; no_errors_not_connected: string };
 export type SignatureRow = Signature & Counts & { category: Category };
 export type GroupRow = Counts & { category: Category; event: string };
 export type CategoryRow = Counts & { category: Category };
-export type DecidedRow = { key: string; grp: string; total: string; group_total: string };
+export type DecidedRow = { key: string; grp: string; total: string; group_total: string; median_seconds: string };
 export type ConnectionRow = { session_id: string; connection_id: string; first_at: Date; connected: boolean };
 export type ConnectionDetail = ConnectionRow & { last_at: Date; events: string; success_at: Date | null };
 export type ConnectionErrorRow = Signature & { category: Category; code_field: string | null; text_field: string | null; payload_category: string | null };
@@ -68,15 +71,18 @@ const IN_RANGE = (column: string) =>
 
 // Every client connection whose first event is in the range (alias c); its outcome and breakdown fields were worked out by the pipeline from its whole history.
 const CONNS = `(
-  SELECT session_id, connection_id, first_at, connected, has_error, decided_group, decided_event, decided_code, decided_text, decided_level
+  SELECT session_id, connection_id, first_at, last_at, connected, has_error, decided_group, decided_event, decided_code, decided_text, decided_level, decided_stage
   FROM client_connections
   WHERE ${IN_RANGE("first_at")}) c`;
 
 // Each (connection, error signature) once (alias x); the pipeline already collapsed repeats.
 const CLIENT_ERRORS = `(SELECT session_id, connection_id, event, code, text, category FROM client_errors) x`;
 
-// The event that places connection c in the didn't-connect breakdown, as JSON [category, event, code, text, level] (pipeline/rules.py deciding_event).
-const DECIDING = `jsonb_build_array(c.decided_group, c.decided_event, c.decided_code, c.decided_text, c.decided_level)`;
+// The event that places connection c in the didn't-connect breakdown, as JSON [group, event, code, text, level, stage] (pipeline/rules.py deciding_event).
+const DECIDING = `jsonb_build_array(c.decided_group, c.decided_event, c.decided_code, c.decided_text, c.decided_level, c.decided_stage)`;
+
+// Only one side of the didn't-connect split on alias c, or nothing.
+const LOGGED = (logged: Logged | undefined) => (logged === "error" ? " AND c.has_error" : logged === "none" ? " AND NOT c.has_error" : "");
 
 // ---------- Cohorts: one condition per card, for its count and its list ----------
 
@@ -87,7 +93,8 @@ function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   /
   if (cohort.outcome === "connected") parts.push("c.connected");
   if (cohort.outcome === "not_connected") parts.push("NOT c.connected");
   if (cohort.kind === "errors") parts.push("c.has_error");
-  if (cohort.kind === "decided_group") parts.push(`c.decided_group = ${next(cohort.group)}`);
+  if (cohort.kind === "no_errors") parts.push("NOT c.has_error");
+  if (cohort.kind === "decided_group") parts.push(`c.decided_group = ${next(cohort.group)}${LOGGED(cohort.logged)}`);
   if (cohort.kind === "decided") parts.push(`${DECIDING} = ${next(cohort.key)}::JSONB`);
   if (cohort.kind === "category" || cohort.kind === "signature" || cohort.kind === "group") {
     let match: string;
@@ -131,7 +138,8 @@ export async function getOverview(range: Range): Promise<Overview> {   // The fo
            count(CASE WHEN NOT c.connected THEN 1 END) AS not_connected,
            count(CASE WHEN c.has_error THEN 1 END) AS with_errors,
            count(CASE WHEN c.has_error AND c.connected THEN 1 END) AS errors_connected,
-           count(CASE WHEN c.has_error AND NOT c.connected THEN 1 END) AS errors_not_connected
+           count(CASE WHEN c.has_error AND NOT c.connected THEN 1 END) AS errors_not_connected,
+           count(CASE WHEN NOT c.has_error AND NOT c.connected THEN 1 END) AS no_errors_not_connected
     FROM ${CONNS}`, [range.from, range.to]);
   return rows[0];
 }
@@ -172,10 +180,11 @@ export async function getCategories(range: Range): Promise<CategoryRow[]> {   //
     GROUP BY x.category`, [range.from, range.to]);
 }
 
-export async function getBreakdown(range: Range): Promise<DecidedRow[]> {   // Didn't-connect connections, each once, by its deciding event, with each category's total. Called by frontend Sheet.tsx (breakdown)
+export async function getBreakdown(range: Range, logged?: Logged): Promise<DecidedRow[]> {   // Didn't-connect connections (all, or one side of the split), each once, by its deciding event, with each group's total and the row's median first-to-last-event seconds. Called by frontend Sheet.tsx (breakdown)
   return query<DecidedRow>(`
-    SELECT k AS key, k::JSONB->>0 AS grp, count(*) AS total, (sum(count(*)) OVER (PARTITION BY k::JSONB->>0))::INT8 AS group_total
-    FROM (SELECT ${DECIDING}::STRING AS k FROM ${CONNS} WHERE NOT c.connected) t
+    SELECT k AS key, k::JSONB->>0 AS grp, count(*) AS total, (sum(count(*)) OVER (PARTITION BY k::JSONB->>0))::INT8 AS group_total,
+           round(percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)::DECIMAL, 1)::STRING AS median_seconds
+    FROM (SELECT ${DECIDING}::STRING AS k, extract(epoch FROM c.last_at - c.first_at) AS seconds FROM ${CONNS} WHERE NOT c.connected${LOGGED(logged)}) t
     GROUP BY k
     ORDER BY group_total DESC, grp, total DESC, key`, [range.from, range.to]);
 }

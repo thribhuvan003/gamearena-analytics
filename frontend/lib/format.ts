@@ -27,11 +27,13 @@ export function signatureTitle(signature: Signature): string {   // "ice.candida
 }
 
 const OUTCOME_SUFFIX = { all: "", connected: " · Connected", not_connected: " · Didn't connect" } as const;
+const LOGGED_SUFFIX = { error: " · logged an error", none: " · no error logged" } as const;
 
 export function cohortTitle(cohort: Cohort): string {   // The sheet title for a drill-down, e.g. "WebRTC · Didn't connect". Called by components/Sheet.tsx
   const base = cohort.kind === "all" ? "Client connections"
     : cohort.kind === "errors" ? "Client connections with errors"
-    : cohort.kind === "decided_group" ? cohort.group
+    : cohort.kind === "no_errors" ? "Client connections with no error logged"
+    : cohort.kind === "decided_group" ? cohort.group + (cohort.logged ? LOGGED_SUFFIX[cohort.logged] : "")
     : cohort.kind === "decided" ? decidedTitle(cohort.key)
     : cohort.kind === "category" ? cohort.category
     : cohort.kind === "group" ? `${JSON.parse(cohort.key)[0]} · ${JSON.parse(cohort.key)[1]}`
@@ -39,7 +41,7 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
   return base + OUTCOME_SUFFIX[cohort.outcome];
 }
 
-export function decidedTitle(key: string): string {   // A breakdown row key -> "WebRTC · ice.candidate.error — 701", for the sheet title. Called by cohortTitle
-  const [group, event, code] = JSON.parse(key) as (string | null)[];
-  return `${group} · ${event}${code !== null ? ` — ${code}` : ""}`;
+export function decidedTitle(key: string): string {   // A breakdown row key -> "WebRTC · ice.gathering.complete · Scream" (code and stage when present), for the sheet title. Called by cohortTitle
+  const [group, event, code, , , stage] = JSON.parse(key) as (string | null)[];
+  return `${group} · ${event}${code !== null ? ` — ${code}` : ""}${stage ? ` · ${stage}` : ""}`;
 }

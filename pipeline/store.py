@@ -2,17 +2,17 @@
 
 from datetime import timedelta
 
-from pipeline import config
+from pipeline import config, rules
 
 # Runs still marked running were stopped hard (only one pipeline runs at a time).
 CLOSE_STALE_RUNS_SQL = "UPDATE pipeline_runs SET status = 'failed', finished_at = now(), error = 'Stopped before finishing' WHERE status = 'running'"
-# Where the last good round stopped, the latest round's outcome, and the last good full rebuild of this source.
-LATEST_OK_SQL = "SELECT processed_until, source_table FROM pipeline_runs WHERE status = 'ok' ORDER BY started_at DESC LIMIT 1"
+# Where the last good round stopped (with its source and rules version), the latest round's outcome, and the last good full rebuild of this source.
+LATEST_OK_SQL = "SELECT processed_until, source_table, rules_version FROM pipeline_runs WHERE status = 'ok' ORDER BY started_at DESC LIMIT 1"
 LATEST_RUN_SQL = "SELECT status, full_rebuild, source_table FROM pipeline_runs ORDER BY started_at DESC LIMIT 1"
 LAST_FULL_SQL = "SELECT max(started_at) FROM pipeline_runs WHERE status = 'ok' AND full_rebuild AND source_table = %(source)s"
 START_RUN_SQL = """
-INSERT INTO pipeline_runs (status, full_rebuild, processed_until, source_table)
-VALUES ('running', %(full)s, %(until)s, %(source)s) RETURNING run_id
+INSERT INTO pipeline_runs (status, full_rebuild, processed_until, source_table, rules_version)
+VALUES ('running', %(full)s, %(until)s, %(source)s, %(rules)s) RETURNING run_id
 """
 FINISH_RUN_SQL = "UPDATE pipeline_runs SET status = %(status)s, finished_at = now(), sessions = %(sessions)s, error = %(error)s WHERE run_id = %(run_id)s"
 
@@ -23,9 +23,9 @@ DELETE_UNLINKED_SQL = "DELETE FROM unlinked_errors WHERE session_id = ANY(%(ids)
 
 UPSERT_CONNECTION_SQL = """
 UPSERT INTO client_connections (session_id, connection_id, first_at, last_at, events, connected, success_at, has_error,
-                                decided_group, decided_event, decided_code, decided_text, decided_level, run_id)
+                                decided_group, decided_event, decided_code, decided_text, decided_level, decided_stage, run_id)
 VALUES (%(session_id)s, %(connection_id)s, %(first_at)s, %(last_at)s, %(events)s, %(connected)s, %(success_at)s, %(has_error)s,
-        %(decided_group)s, %(decided_event)s, %(decided_code)s, %(decided_text)s, %(decided_level)s, %(run_id)s)
+        %(decided_group)s, %(decided_event)s, %(decided_code)s, %(decided_text)s, %(decided_level)s, %(decided_stage)s, %(run_id)s)
 """
 INSERT_ERROR_SQL = """
 INSERT INTO client_errors (session_id, connection_id, signature, category, event, code, text, events, first_at, last_at, run_id)
@@ -42,7 +42,7 @@ VALUES (%(session_id)s, %(source_events)s, %(source_last_at)s, %(run_id)s)
 
 
 def start_run(conn, full, until):                            # Adds a 'running' row and returns its run_id (plan already closed stale runs). Called by run_one_round
-    return conn.execute(START_RUN_SQL, {"full": full, "until": until, "source": config.EVENTS_TABLE}).fetchone()[0]
+    return conn.execute(START_RUN_SQL, {"full": full, "until": until, "source": config.EVENTS_TABLE, "rules": rules.VERSION}).fetchone()[0]
 
 
 def finish_run(conn, run_id, status, sessions, error=None):  # Marks a run ok or failed with how many sessions it processed. Called by run_one_round
@@ -56,8 +56,8 @@ def plan(conn, force_full):                                  # Closes stale runs
     if latest_run and latest_run[1] and latest_run[2] == config.EVENTS_TABLE and latest_run[0] != "ok":
         return None, True                                    # an unfinished full rebuild of this source starts again
     latest_ok = conn.execute(LATEST_OK_SQL).fetchone()
-    if force_full or latest_ok is None or latest_ok[1] != config.EVENTS_TABLE:
-        return None, True                                    # first run, --all, or a new source
+    if force_full or latest_ok is None or latest_ok[1] != config.EVENTS_TABLE or latest_ok[2] != rules.VERSION:
+        return None, True                                    # first run, --all, a new source, or changed rules
     processed_until = latest_ok[0]
     last_full = conn.execute(LAST_FULL_SQL, {"source": config.EVENTS_TABLE}).fetchone()[0]
     if config.REBUILD_HOURS > 0 and last_full is not None:

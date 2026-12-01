@@ -7,11 +7,21 @@ import ConnectionView from "./ConnectionView";
 import Pager from "./Pager";
 import { cohortTitle, formatNumber, formatTime, shortId } from "@/lib/format";
 import { cohortView, href, hrefString, isUuid, toCohort, type View } from "@/lib/links";
-import { countCohort, getBreakdown, getOverview, listCohort, PAGE_SIZE, type Range } from "@backend/queries";
+import { countCohort, getBreakdown, getOverview, listCohort, PAGE_SIZE, type Logged, type Range } from "@backend/queries";
+
+// A breakdown row shows its median first-to-last-event time only when it has no message or text to explain it and enough connections for a median to mean something.
+const MEDIAN_MIN = 100;
+
+// The didn't-connect breakdown for all, or one side of the split: title, which total, which list, and how rows are picked.
+const BREAKDOWN = {
+  all: { title: "Didn't connect", list: "all", hint: "under the category of its last error; if it logged none, of its last warning or last client event before the disconnect" },
+  error: { title: "Didn't connect · logged an error", list: "errors", hint: "under the category of its last error-level event" },
+  none: { title: "Didn't connect · no error logged", list: "no_errors", hint: "by its last warning before the disconnect (ws_error with its message), else the last event the client sent before it, else under no app events" },
+} as const;
 
 export default async function Sheet({ range, view }: { range: Range; view: View }) {   // Picks the connection or the list and frames it with title, back and close. Called by app/page.tsx when the URL opens the sheet
   const listView: View = { list: view.list, out: view.out, cat: view.cat, ev: view.ev, code: view.code, text: view.text, key: view.key, grp: view.grp, from: view.from, page: view.page };
-  const step = view.conn ? connectionStep(range, view, listView) : view.list === "breakdown" ? await breakdownStep(range) : await listStep(range, view);
+  const step = view.conn ? connectionStep(range, view, listView) : view.list === "breakdown" ? await breakdownStep(range, view.logged) : await listStep(range, view);
   return (
     <>
       <CloseOnEscape href={hrefString(range)} />
@@ -39,21 +49,23 @@ function connectionStep(range: Range, view: View, listView: View): Step {   // O
   };
 }
 
-async function breakdownStep(range: Range): Promise<Step> {   // "Didn't connect" with each connection once, under the category of its last error (else its last logged event); opens to the events. Called by Sheet for ?list=breakdown
-  const [overview, rows] = await Promise.all([getOverview(range), getBreakdown(range)]);
+async function breakdownStep(range: Range, logged: Logged | undefined): Promise<Step> {   // "Didn't connect" (all, or one side of the split) with each connection once under its deciding event; opens to the events. Called by Sheet for ?list=breakdown
+  const [overview, rows] = await Promise.all([getOverview(range), getBreakdown(range, logged)]);
   const groups = [...new Set(rows.map((row) => row.grp))];
-  const from = { from: "breakdown" as const };
+  const from = { from: "breakdown" as const, logged };
+  const shown = BREAKDOWN[logged ?? "all"];
+  const total = logged === "error" ? overview.errors_not_connected : logged === "none" ? overview.no_errors_not_connected : overview.not_connected;
 
   return {
-    title: "Didn't connect",
+    title: shown.title,
     body: (
       <div className="sheet-body">
         <div className="sheet-total">
-          <strong>{formatNumber(overview.not_connected)}</strong>
-          <span>client connections with no pipeline.connect.success</span>
-          <Link href={href(range, { ...cohortView({ kind: "all", outcome: "not_connected" }), ...from })} scroll={false} className="text-link">View all {formatNumber(overview.not_connected)} connections ›</Link>
+          <strong>{formatNumber(total)}</strong>
+          <span>client connections with no pipeline.connect.success{logged === "error" ? " that logged an error" : logged === "none" ? " and no error-level event (warnings and info only)" : ""}</span>
+          <Link href={href(range, { ...cohortView({ kind: shown.list, outcome: "not_connected" }), ...from })} scroll={false} className="text-link">View all {formatNumber(total)} connections ›</Link>
         </div>
-        <p className="hint">Each connection is counted once: under the category of its last error, or of its last logged event if it logged no error. These add up to {formatNumber(overview.not_connected)}. Open a category to see the events.</p>
+        <p className="hint">Each connection is counted once, {shown.hint}. These add up to {formatNumber(total)}. Open a group to see the events.</p>
         <ul className="rows breakdown">
           {groups.map((grp) => {
             const inside = rows.filter((row) => row.grp === grp);
@@ -62,17 +74,18 @@ async function breakdownStep(range: Range): Promise<Step> {   // "Didn't connect
                 <details>
                   <summary className="row">
                     <span className="row-main"><span className="breakdown-name"><span className="disclosure-arrow" aria-hidden="true">›</span>{grp}</span></span>
-                    <Link href={href(range, { ...cohortView({ kind: "decided_group", group: grp, outcome: "not_connected" }), ...from })} scroll={false} className="group-count">{formatNumber(inside[0].group_total)} ›</Link>
+                    <Link href={href(range, { ...cohortView({ kind: "decided_group", group: grp, logged, outcome: "not_connected" }), ...from })} scroll={false} className="group-count">{formatNumber(inside[0].group_total)} ›</Link>
                   </summary>
                   <ul className="texts">
                     {inside.map((row) => {
-                      const [, event, code, text, level] = JSON.parse(row.key) as (string | null)[];
+                      const [, event, code, text, level, stage] = JSON.parse(row.key) as (string | null)[];
                       return (
                         <li key={row.key}>
                           <Link href={href(range, { ...cohortView({ kind: "decided", key: row.key, outcome: "not_connected" }), ...from })} scroll={false} className="row">
                             <span className="row-main">
                               <span className="mono">{event}</span>
-                              <small>{code !== null && <span className="event-tag">code {code}</span>}{text ?? ""}</small>
+                              <small>{code !== null && <span className="event-tag">code {code}</span>}{stage !== null && <span className="event-tag">stage {stage}</span>}{text ?? ""}</small>
+                              {text === null && Number(row.total) >= MEDIAN_MIN && <small className="muted">median {row.median_seconds} s from first to last event</small>}
                             </span>
                             <span className={`lvl lvl-${level}`}>{level}</span>
                             <strong className="row-count">{formatNumber(row.total)}</strong>
@@ -101,7 +114,7 @@ async function listStep(range: Range, view: View): Promise<Step> {   // The coun
 
   return {
     title: cohortTitle(cohort),
-    back: view.from === "breakdown" ? href(range, { list: "breakdown" }) : undefined,
+    back: view.from === "breakdown" ? href(range, { list: "breakdown", logged: view.logged }) : undefined,
     body: (
       <div className="sheet-body">
         <div className="sheet-total">

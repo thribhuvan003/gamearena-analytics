@@ -27,16 +27,16 @@ SELECT session_id, source_events, source_last_at
 FROM pipeline_sessions
 WHERE session_id = ANY(%(ids)s::UUID[])
 """
-# Every client-role event of these sessions (session index), with only the payload fields the rules use.
+# Every client-role event of these sessions (session index), with only the fields the rules use.
 EVENTS_SQL = f"""
 SELECT id, session_id, connection_id, source::STRING, level::STRING, recorded_at, event_type::STRING,
        payload->>'event', payload->>'category', payload->>'errorCode', payload->>'code',
-       payload->>'errorText', payload->>'reason', payload->>'state'
+       payload->>'errorText', payload->>'reason', payload->>'state', message, payload->>'stage'
 FROM {config.EVENTS_TABLE}
 WHERE session_id = ANY(%(ids)s::UUID[]) AND connection_role = 'client' AND recorded_at <= now()
 """
 COLUMNS = ("id", "session_id", "connection_id", "source", "level", "recorded_at", "event_type",
-           "payload_event", "payload_category", "error_code", "code_value", "error_text", "reason", "state")
+           "payload_event", "payload_category", "error_code", "code_value", "error_text", "reason", "state", "message", "stage")
 
 
 def newest_event(conn):                                      # Time of the newest client event (None if there are none). Called by run_one_round

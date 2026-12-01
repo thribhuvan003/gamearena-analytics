@@ -1,10 +1,11 @@
 // links.ts: the URL holds everything (dates, which drill-down is open, which connection). Used by app/page.tsx and every component that links.
 
-import { CATEGORIES, SERVER_ONLY, type Category, type Cohort, type Outcome, type Range } from "@backend/queries";
+import { CATEGORIES, SERVER_ONLY, UNCATEGORIZED, type Category, type Cohort, type Logged, type Outcome, type Range } from "@backend/queries";
 
 // What the side sheet shows: a drill-down (list + its filter + page) and/or one connection (sess + conn + epage). Empty = closed.
 export type View = {
-  list?: "all" | "errors" | "category" | "signature" | "group" | "decided_group" | "decided" | "breakdown";
+  list?: "all" | "errors" | "no_errors" | "category" | "signature" | "group" | "decided_group" | "decided" | "breakdown";
+  logged?: Logged;      // the breakdown (and its group lists) for one side of the didn't-connect split
   out?: Outcome;
   cat?: string;
   ev?: string;
@@ -19,7 +20,7 @@ export type View = {
   epage?: number;
 };
 
-const LISTS = ["all", "errors", "category", "signature", "group", "decided_group", "decided", "breakdown"] as const;
+const LISTS = ["all", "errors", "no_errors", "category", "signature", "group", "decided_group", "decided", "breakdown"] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -41,10 +42,12 @@ export function readView(params: Record<string, string | string[] | undefined>):
   const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
   const list = text("list");
   const out = text("out");
+  const logged = text("logged");
   return {
     list: LISTS.find((name) => name === list),
     out: out === "connected" || out === "not_connected" ? out : "all",
     cat: text("cat"), ev: text("ev"), code: text("code"), text: text("text"), key: text("key"), grp: text("grp"), from: text("from") === "breakdown" ? "breakdown" : undefined,
+    logged: logged === "error" || logged === "none" ? logged : undefined,
     page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
@@ -58,12 +61,12 @@ export function isGroupKey(key: string | undefined): key is string {   // True f
   }
 }
 
-const BREAKDOWN_GROUPS: readonly string[] = [...CATEGORIES, SERVER_ONLY];
+const BREAKDOWN_GROUPS: readonly string[] = [...CATEGORIES, UNCATEGORIZED, SERVER_ONLY];
 
-export function isDecidedKey(key: string | undefined): key is string {   // True for JSON [breakdown group, event, code, text, level] (a breakdown row key). Called by toCohort before the key reaches SQL
+export function isDecidedKey(key: string | undefined): key is string {   // True for JSON [breakdown group, event, code, text, level, stage] (a breakdown row key). Called by toCohort before the key reaches SQL
   try {
     const parsed: unknown = key === undefined ? null : JSON.parse(key);
-    return Array.isArray(parsed) && parsed.length === 5 && BREAKDOWN_GROUPS.includes(parsed[0]) && parsed.every((part) => part === null || typeof part === "string");
+    return Array.isArray(parsed) && parsed.length === 6 && BREAKDOWN_GROUPS.includes(parsed[0]) && parsed.every((part) => part === null || typeof part === "string");
   } catch {
     return false;
   }
@@ -71,8 +74,8 @@ export function isDecidedKey(key: string | undefined): key is string {   // True
 
 export function toCohort(view: View): Cohort | null {   // The cohort a drill-down URL asks for, or null if the URL is incomplete. Called by components/Sheet.tsx
   const outcome = view.out ?? "all";
-  if (view.list === "all" || view.list === "errors") return { kind: view.list, outcome };
-  if (view.list === "decided_group") return BREAKDOWN_GROUPS.includes(view.grp ?? "") ? { kind: "decided_group", group: view.grp!, outcome } : null;
+  if (view.list === "all" || view.list === "errors" || view.list === "no_errors") return { kind: view.list, outcome };
+  if (view.list === "decided_group") return BREAKDOWN_GROUPS.includes(view.grp ?? "") ? { kind: "decided_group", group: view.grp!, logged: view.logged, outcome } : null;
   if (view.list === "decided") return isDecidedKey(view.key) ? { kind: "decided", key: view.key, outcome } : null;
   if (view.list === "group") return isGroupKey(view.key) ? { kind: "group", key: view.key, outcome } : null;
   if (view.list === "category") return (CATEGORIES as readonly string[]).includes(view.cat ?? "") ? { kind: "category", category: view.cat as Category, outcome } : null;
@@ -84,7 +87,7 @@ export function cohortView(cohort: Cohort): View {   // The URL part that reopen
   const out = cohort.outcome === "all" ? undefined : cohort.outcome;
   if (cohort.kind === "category") return { list: "category", cat: cohort.category, out };
   if (cohort.kind === "decided" || cohort.kind === "group") return { list: cohort.kind, key: cohort.key, out };
-  if (cohort.kind === "decided_group") return { list: "decided_group", grp: cohort.group, out };
+  if (cohort.kind === "decided_group") return { list: "decided_group", grp: cohort.group, logged: cohort.logged, out };
   if (cohort.kind === "signature") return { list: "signature", ev: cohort.signature.event, code: cohort.signature.code ?? undefined, text: cohort.signature.text ?? undefined, out };
   return { list: cohort.kind, out };
 }

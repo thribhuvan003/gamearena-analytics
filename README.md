@@ -91,7 +91,15 @@ The local defaults use an insecure local cluster. Use restricted credentials and
 - **Error**: `level = 'error'` on a connection. Signature = event (`payload.event`, else `event_type`), code (`payload.errorCode`, else `payload.code`), text (`payload.errorText`, else `payload.reason`, else `payload.state`), in the original wording; missing fields stay blank.
 - **Category** (presentation only): WebRTC (ICE, STUN and TURN included), WebSocket, Media / decoding, or Other application errors, from the payload's own `category` and text, never the event name alone (`pipeline/rules.py`).
 - Inside each category, errors are grouped by **event**; a group opens to its code + reason rows. Category, group and overall totals count distinct connections; they are never sums of the rows under them. Total = Connected + Didn't connect on every row.
-- **Didn't connect breakdown**: each not-connected connection once, under the category of its last error; if it logged none, of its last event sent by the app; if the app sent nothing, under "Client sent nothing (server events only)". Rows add up to the card. Each row is labelled error / warn / info. This is what was recorded, not a cause.
+- **Didn't connect** is split on the card: **logged an error** (at least one `level = 'error'` event) + **no error logged** (warnings and info only) = Didn't connect.
+- **Didn't connect breakdown** (all, or one side of the split): each not-connected connection once, by its deciding event:
+  1. its last error;
+  2. else its last warning before its last `client_disconnected` (e.g. the server's `ws_error`, whose text is its `message` with IP:port shown as `<addr>`);
+  3. else the last event the client (`source = client`) sent before that disconnect;
+  4. else "Connected → disconnected, no app events".
+
+  Events logged after the disconnect, and `host` events, never decide (they still show in the connection's timeline). The row's group is the category of that event; a no-error event that fits no category is **Uncategorized**. Rows show event, code, stage and text, are labelled error / warn / info, and add up to the card. A row with no text and 100+ connections also shows its median seconds from first to last event. This is what was recorded, not a cause.
+- Changing a rule in `pipeline/rules.py` means bumping `VERSION` there; the pipeline then rebuilds every session once by itself.
 - Client errors with **no connection ID** are kept in `unlinked_errors`, shown as a note and never counted.
 
 ## Project structure

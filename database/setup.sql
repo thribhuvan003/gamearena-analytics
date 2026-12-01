@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS client_connections (
     decided_code STRING NULL,
     decided_text STRING NULL,
     decided_level STRING NULL,
+    decided_stage STRING NULL,
     -- The pipeline_runs row that wrote it.
     run_id UUID NULL,
     PRIMARY KEY (session_id, connection_id),
@@ -74,12 +75,15 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     -- The newest raw event when the round started; the next round re-reads from here minus LATE_EVENTS_MINUTES.
     processed_until TIMESTAMPTZ NULL,
     source_table STRING NULL,
+    rules_version STRING NULL,
     error STRING NULL
 );
 
 ALTER TABLE client_errors ADD COLUMN IF NOT EXISTS run_id UUID NULL;
 ALTER TABLE unlinked_errors ADD COLUMN IF NOT EXISTS run_id UUID NULL;
 ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS source_table STRING NULL;
+ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS rules_version STRING NULL;
+ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS decided_stage STRING NULL;
 
 CREATE TABLE IF NOT EXISTS pipeline_sessions (
     session_id UUID PRIMARY KEY,

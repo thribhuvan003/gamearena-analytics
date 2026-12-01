@@ -58,7 +58,8 @@ a.card-link:hover, .card-link:hover { background: var(--surface-2); }
 .legend { display: flex; justify-content: space-between; gap: 12px; padding: 7px 12px; border-radius: 10px; font-size: 13px; color: var(--text-2); }
 .legend strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .legend:hover { background: var(--surface-2); }
-.legend.ok span::before, .legend.bad span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
+.legend.ok span::before, .legend.bad span::before, .legend.quiet span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
+.legend.quiet span::before { background: var(--text-3); }
 .legend.ok span::before { background: var(--ok-bar); }
 .legend.bad span::before { background: var(--bad-bar); }
 
