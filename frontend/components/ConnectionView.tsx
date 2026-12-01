@@ -3,7 +3,7 @@
 import Pager from "./Pager";
 import { formatNumber, PERIOD_LABELS } from "@/lib/format";
 import type { href } from "@/lib/links";
-import { EVENT_PAGE_SIZE, getConnection, getConnectionErrors, getConnectionEvents, PERIODS } from "@backend/queries";
+import { EVENT_PAGE_SIZE, getConnection, getConnectionErrors, getConnectionEvents, getSessionEndEvents, PERIODS } from "@backend/queries";
 
 // The payload text fields shown on each timeline event, in the order the error text is picked from them.
 const TEXT_FIELDS = [["error_text", "errorText"], ["reason", "reason"], ["state", "state"]] as const;
@@ -17,6 +17,7 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
   if (!detail) return <p className="empty">No client events recorded for this connection.</p>;
   const occurrences = errors.reduce((sum, row) => sum + Number(row.times), 0);
   const disconnects = Number(detail.disconnects);
+  const sessionEnds = disconnects === 0 ? await getSessionEndEvents(sessionId) : [];
 
   return (
     <div className="sheet-body">
@@ -32,6 +33,14 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
         <div><dt>Warning-level occurrences</dt><dd>{detail.warnings === null ? "Rebuild required" : formatNumber(detail.warnings)}</dd></div>
         <div><dt>WebSocket disconnect events</dt><dd>{detail.ws_disconnects === null ? "Rebuild required" : formatNumber(detail.ws_disconnects)}</dd></div>
       </dl>
+      {disconnects === 0 && <section>
+        <h3 className="sheet-h3">Parent session end evidence</h3>
+        <p className="hint">A session end is separate from a system client disconnect.</p>
+        {sessionEnds.length === 0 ? <p>No system session_ended event recorded.</p> : sessionEnds.map(row => <details key={row.id}>
+          <summary>session_ended · {row.time_utc} UTC</summary>
+          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify({ id: row.id, message: row.message, payload: row.payload }, null, 2)}</pre>
+        </details>)}
+      </section>}
       <h3 className="sheet-h3">Error-level events <span className="muted">{formatNumber(occurrences)} occurrences · {errors.length} period/signature rows</span></h3>
       {PERIODS.map((period) => {
         const inPeriod = errors.filter((row) => row.period === period);

@@ -31,7 +31,7 @@ function FactCard({ range, label, value, to, note, lines }: { range: Range; labe
   return (
     <div className="card summary-card errors-card">
       {value !== undefined && to ? (
-        <Link href={href(range, to)} scroll={false} className="card-link">
+        <Link href={href(range, to)} prefetch={false} scroll={false} className="card-link">
           <span className="card-label">{label}</span>
           <strong className="card-value">{formatNumber(value)}</strong>
         </Link>
@@ -41,7 +41,7 @@ function FactCard({ range, label, value, to, note, lines }: { range: Range; labe
       {value !== undefined && note && <small className="muted">{note}</small>}
       <div className="split-legend">
         {lines.map((line) => (
-          <Link key={line.label} href={href(range, line.to)} scroll={false} className={`legend ${line.tone}`}>
+          <Link key={line.label} href={href(range, line.to)} prefetch={false} scroll={false} className={`legend ${line.tone}`}>
             <span>{line.label}</span><strong>{formatNumber(line.value)}</strong>
           </Link>
         ))}

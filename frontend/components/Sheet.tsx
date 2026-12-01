@@ -17,12 +17,12 @@ export default async function Sheet({ range, view }: { range: Range; view: View 
   return (
     <>
       <CloseOnEscape href={hrefString(range)} />
-      <Link href={href(range)} scroll={false} className="sheet-backdrop" aria-label="Close" />
+      <Link href={href(range)} prefetch={false} scroll={false} className="sheet-backdrop" aria-label="Close" />
       <aside className="sheet" role="dialog" aria-modal="true" aria-label={part.title}>
         <div className="sheet-head">
-          {part.back && <Link href={part.back} scroll={false} className="sheet-back">‹ Back</Link>}
+          {part.back && <Link href={part.back} prefetch={false} scroll={false} className="sheet-back">‹ Back</Link>}
           <h2>{part.title}</h2>
-          <Link href={href(range)} scroll={false} className="sheet-close" aria-label="Close">✕</Link>
+          <Link href={href(range)} prefetch={false} scroll={false} className="sheet-close" aria-label="Close">✕</Link>
         </div>
         {part.body}
       </aside>
@@ -52,13 +52,13 @@ async function periodPart(range: Range, period: Period): Promise<SheetPart> {   
         <div className="sheet-total">
           <strong>{formatNumber(total)}</strong>
           <span>client connections with at least one error in this period</span>
-          <Link href={href(range, { ...cohortView({ kind: "period", period, outcome: "all" }), ...origin })} scroll={false} className="text-link">View all {formatNumber(total)} connections ›</Link>
+          <Link href={href(range, { ...cohortView({ kind: "period", period, outcome: "all" }), ...origin })} prefetch={false} scroll={false} className="text-link">View all {formatNumber(total)} connections ›</Link>
         </div>
         <p className="hint">Each error as recorded: its event, code and text. A connection with two different errors is in both rows. This is what was recorded, not a cause.</p>
         <ul className="rows">
           {rows.map((row) => (
             <li key={JSON.stringify([row.category, row.event, row.code, row.text])}>
-              <Link href={href(range, { ...cohortView({ kind: "period", period, signature: row, outcome: "all" }), ...origin })} scroll={false} className="row">
+              <Link href={href(range, { ...cohortView({ kind: "period", period, signature: row, outcome: "all" }), ...origin })} prefetch={false} scroll={false} className="row">
                 <span className="row-main">
                   <span className="mono">{row.event}</span>
                   <small>{row.code !== null && <span className="event-tag">code {row.code}</span>}{row.text ?? ""}</small>
@@ -96,7 +96,7 @@ async function listPart(range: Range, view: View): Promise<SheetPart> {   // The
           <ul className="rows">
             {rows.map((row) => (
               <li key={`${row.session_id}/${row.connection_id}`}>
-                <Link href={href(range, { ...view, sess: row.session_id, conn: row.connection_id })} scroll={false} className="row">
+                <Link href={href(range, { ...view, sess: row.session_id, conn: row.connection_id })} prefetch={false} scroll={false} className="row">
                   <span className="row-main">
                     <span className="mono">{shortId(row.connection_id)}</span>
                     <small>{row.first_frame ? "First decode recorded" : "First decode not recorded"} · {formatNumber(row.disconnects)} {row.disconnects === "1" ? "system client disconnect event" : "system client disconnect events"}</small>

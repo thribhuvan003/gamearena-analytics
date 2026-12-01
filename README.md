@@ -31,7 +31,19 @@ just live       # terminal 1: the pipeline, a round every 30 s, full rebuild eve
 just dev        # terminal 2: the dashboard at http://127.0.0.1:3000
 ```
 
-`just verify` recounts every dashboard number straight from the raw telemetry (not through the pipeline) and checks each card, split, category, group and drill-down against it.
+`just verify` recounts every dashboard number straight from the raw telemetry (not through the pipeline) and checks each card, split, category, group and drill-down against it. It also checks date/filter URL round trips.
+
+### Existing native CockroachDB (no Docker)
+
+The `just setup` and `just check` recipes target the local container; they are not required to run the pipeline or dashboard. If you already have a native local CockroachDB instance, use its installed SQL client instead, with the same derived database and source table settings. For the default local insecure instance:
+
+```bash
+python -c "import pipeline.config"
+cockroach sql --insecure --host=127.0.0.1:26257 -e "CREATE DATABASE IF NOT EXISTS gamearena_derived"
+cockroach sql --insecure --host=127.0.0.1:26257 --database=gamearena_derived --file=database/setup.sql
+```
+
+Run `just test`, `just rebuild`, and `just verify` against the configured instance. To run the SQL check, use the same SQL client with `--file=database/check.sql`; change that file's source table if the source differs. On Windows use the full path to the installed `cockroach.exe` if it is not on PATH. Do not use these insecure defaults for a remote or production cluster.
 
 ## Commands
 
@@ -98,7 +110,7 @@ The local defaults use an insecure local cluster. Use restricted credentials and
   - else before or after the first decode: `before_frame` / `after_frame`. Without a system disconnect, there is no upper boundary. Reconnection activity before the last system disconnect can fall in these periods. Equal timestamps use event ID as a deterministic tie-breaker, not proof of physical ordering.
 
   Each error event is in exactly one period; a connection can have errors in several, so the period counts can overlap and say so. Every error keeps its own event, code and text, e.g. a pipeline drop's "Session has ended" (400) stays apart from a 500.
-- **The cards**: connections with telemetry (first decode recorded / not recorded), distinct connections with error-level events and their timing, and counts of system disconnect events. Connection detail shows warning occurrences, WebSocket disconnects, and raw JSON with sender, severity, message and timestamps. Raw detail can be newer than the derived summary.
+- **The cards**: connections with telemetry (first decode recorded / not recorded), distinct connections with error-level events and their timing, and counts of system disconnect events. Connection detail shows warning occurrences, WebSocket disconnects, and raw JSON with sender, severity, message and timestamps. For missing system client disconnects, it also shows any parent-session end events separately. Raw detail can be newer than the derived summary.
 - **Not used**: streaming statistics (`session_telemetry_stats`, e.g. FPS), or inferred viewer identities across connection IDs. Neither missing decode nor nearby joins establish a viewing outcome.
 - **Pipeline success recorded / not recorded**: a client-reported `pipeline.connect.success` anywhere in a connection's history; not an overall health verdict or a claim about an individual error's outcome.
 - **Error**: `level = 'error'` on a connection. Signature = event (`payload.event`, else `event_type`), code (`payload.errorCode`, else `payload.code`), text (`payload.errorText`, else `payload.reason`, else `payload.state`, else a meaningful `message` that is not just the event name), in the original wording; missing fields stay blank. Warning and error severities are never rewritten.

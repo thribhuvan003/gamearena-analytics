@@ -6,14 +6,6 @@ export function formatNumber(value: string | number): string {   // "6501" -> "6
   return Number(value).toLocaleString("en-US");
 }
 
-export function share(part: string, whole: string): number {   // part / whole as 0–100 for a bar width; 0 when whole is 0. Called by components/SplitBar.tsx
-  return Number(whole) === 0 ? 0 : (100 * Number(part)) / Number(whole);
-}
-
-export function formatClock(value: Date): string {   // A timestamp -> "2026-10-17 08:27:31.123" (UTC, milliseconds), for the timeline. Called by components/ConnectionView.tsx
-  return value.toISOString().slice(0, 23).replace("T", " ");
-}
-
 export function shortId(id: string): string {   // A UUID's first 8 characters, for lists. Called by components/Sheet.tsx
   return id.slice(0, 8);
 }

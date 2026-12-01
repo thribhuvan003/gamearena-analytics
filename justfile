@@ -15,7 +15,7 @@ default:
 
 # Create the derived database and its tables if missing (safe to run again); refuses the source database
 setup:
-    {{python}} -c "import pipeline.config"
+    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
     {{sql}} -e "CREATE DATABASE IF NOT EXISTS {{database}}"
     {{db}} < database/setup.sql
 
@@ -37,7 +37,7 @@ status:
 
 # Compare the derived tables with the raw telemetry (every missing / extra / wrong count must be 0)
 check:
-    {{python}} -c "import pipeline.config"
+    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker(check_source=True)"
     {{db}} < database/check.sql
 
 # Unit tests for the pipeline (no database needed)

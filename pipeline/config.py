@@ -32,3 +32,12 @@ if not re.fullmatch(r"[a-z_][a-z0-9_]*", DB_NAME):
     raise SystemExit("ANALYTICS_DB_NAME must be a lowercase SQL identifier")
 if DB_NAME in {EVENTS_TABLE.split(".")[0].lower(), "gamearena_analytics", "gamearena_source", "defaultdb", "system", "postgres"}:
     raise SystemExit(f"ANALYTICS_DB_NAME must be a separate derived database, got {DB_NAME!r}")
+
+
+def check_local_docker(check_source=False):                   # Refuses to run Docker SQL recipes against a different configured cluster. Called by just setup/check
+    if DB_HOST not in ("127.0.0.1", "localhost") or DB_PORT != 26257 or DB_USER != "root" or DB_SSLMODE != "disable":
+        raise SystemExit("Docker SQL recipes target the default local cluster; use the SQL client for your configured cluster.")
+    if check_source:
+        from pathlib import Path
+        if EVENTS_TABLE not in Path("database/check.sql").read_text():
+            raise SystemExit("Update the source table in database/check.sql before running the check.")

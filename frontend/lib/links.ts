@@ -1,6 +1,6 @@
 // links.ts: the URL holds everything (dates, which drill-down is open, which connection). Used by app/page.tsx and every component that links.
 
-import { CATEGORIES, PERIODS, type Category, type Cohort, type Outcome, type Period, type Range } from "@backend/queries";
+import { CATEGORIES, PERIODS, type Category, type Cohort, type Outcome, type Period, type Range } from "../../backend/queries.ts";
 
 // What the side sheet shows: one period's errors (list=period_errors), a list of connections (list + its filter + page), and/or one connection (sess + conn + epage). Empty = closed.
 export type View = {

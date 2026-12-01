@@ -7,7 +7,7 @@ import DateFilter from "@/components/DateFilter";
 import Sheet from "@/components/Sheet";
 import { formatNumber } from "@/lib/format";
 import { readRange, readView } from "@/lib/links";
-import { getDataDays, getUnlinkedErrors, getUnlinkedBreakdown } from "@backend/queries";
+import { getDataDays, getUnlinkedErrors, getUnlinkedBreakdown, getLatestRun } from "@backend/queries";
 
 export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
 
@@ -15,7 +15,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   const params = await searchParams;
   const range = readRange(params);
   const view = readView(params);
-  const [days, unlinked, unlinkedRows] = await Promise.all([getDataDays(), getUnlinkedErrors(range), getUnlinkedBreakdown(range)]);
+  const [days, unlinked, unlinkedRows, run] = await Promise.all([getDataDays(), getUnlinkedErrors(range), getUnlinkedBreakdown(range), getLatestRun()]);
 
   return (
     <main>
@@ -24,13 +24,16 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
         <div>
           <h1>Client Connections</h1>
           <p className="subtitle">
-            {range.from || range.to ? `${range.from ?? days.first} to ${range.to ?? days.last}` : `All data · ${days.first} to ${days.last}`} · UTC · connections selected by first event; whole connection history shown
+            {range.from || range.to ? `${range.from ?? days.first ?? "start"} to ${range.to ?? days.last ?? "end"}` : days.first && days.last ? `All data · ${days.first} to ${days.last}` : "No processed connections"} · UTC · connections selected by first event; whole connection history shown
           </p>
         </div>
         <DateFilter range={range} first={days.first} last={days.last} />
       </header>
 
-      <FactCards range={range} />
+      <p className="note" role={!run || run.status !== "ok" || !run.source_matches ? "status" : undefined}>
+        {!run ? "No pipeline run recorded." : !run.source_matches ? "The latest run used a different source. Rebuild before interpreting counts." : run.status !== "ok" ? `Latest pipeline run: ${run.status}. Counts may be incomplete; review only after a successful round.` : `Last completed round · recorded-time cutoff: ${run.cutoff ? run.cutoff + " UTC" : "none"}. Older late arrivals may not be processed until a rebuild.`}
+      </p>
+      {range.from && range.to && range.from > range.to ? <p className="empty">From date is later than To date. Choose a valid range.</p> : <FactCards range={range} />}
       <p className="note">First decode = client-reported media.first_decode. System disconnect = system-reported client_disconnected, not ws.disconnect. Last system disconnect is a recorded time boundary, not proof of termination. Errors after it are separate regardless of sender; without one, no upper time boundary is applied. Errors between earlier disconnects and reconnects can be included before the last disconnect. First decode and pipeline success are milestones, not proof of continuous video. Statistics are not used.</p>
 
       <h2 className="section-title">Errors associated with client connections</h2>

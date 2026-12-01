@@ -206,10 +206,27 @@ export async function getUnlinkedErrors(range: Range): Promise<{ events: string;
 }
 
 export async function getUnlinkedBreakdown(range: Range): Promise<{ source: string | null; event: string; code: string | null; text: string | null; events: string }[]> {   // Unlinked error occurrences by sender and original signature. Called by page.tsx
-  return query(`
+  return query<{ source: string | null; event: string; code: string | null; text: string | null; events: string }>(`
     SELECT source, event, code, text, count(*) AS events FROM unlinked_errors
     WHERE ${IN_RANGE("recorded_at")}
     GROUP BY source, event, code, text ORDER BY events DESC, source, event, code, text`, [range.from, range.to]);
+}
+
+export async function getLatestRun(): Promise<{ status: string; full_rebuild: boolean; source_matches: boolean; cutoff: string | null } | undefined> {   // Last run's state, to flag incomplete rebuilds. Called by page.tsx
+  const rows = await query<{ status: string; full_rebuild: boolean; source_matches: boolean; cutoff: string | null }>(`
+    SELECT status, full_rebuild, coalesce(source_table = $1, false) AS source_matches,
+           (processed_until AT TIME ZONE 'UTC')::STRING AS cutoff
+    FROM pipeline_runs ORDER BY started_at DESC, run_id DESC LIMIT 1`, [EVENTS_TABLE]);
+  return rows[0];
+}
+
+export async function getSessionEndEvents(sessionId: string): Promise<{ id: string; time_utc: string; payload: unknown; message: string | null }[]> {   // Parent-session end evidence, never substituted for client disconnect. Called by ConnectionView for missing system disconnect
+  return query<{ id: string; time_utc: string; payload: unknown; message: string | null }>(`
+    SELECT id::STRING AS id, (recorded_at AT TIME ZONE 'UTC')::STRING AS time_utc, payload, message
+    FROM ${EVENTS_TABLE}
+    WHERE session_id = $1 AND source = 'system' AND coalesce(payload->>'event', event_type::STRING) = 'session_ended'
+      AND recorded_at <= now()
+    ORDER BY recorded_at, id`, [sessionId]);
 }
 
 export async function getDataDays(): Promise<{ first: string | null; last: string | null }> {   // First and last day (UTC) any client connection started, for the date filter. Called by frontend page.tsx

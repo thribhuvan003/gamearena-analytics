@@ -6,6 +6,7 @@ import {
   CATEGORIES, PERIODS, closePool, getUnlinkedBreakdown, countCohort, getCategories, getGroups, getOverview, getPeriodErrors, getPeriods, getSignatures, getUnlinkedErrors, listCohort, PAGE_SIZE,
   type Category, type Cohort, type Period, type Range,
 } from "./queries.ts";
+import { cohortView, href, readRange, readView, toCohort } from "../frontend/lib/links.ts";
 
 // Its own connection to the SOURCE database (the raw telemetry), so nothing here goes through the pipeline or its tables.
 const EVENTS_TABLE = process.env.ANALYTICS_EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
@@ -223,7 +224,25 @@ async function verifyRange(range: Range) {   // Every number on the page for one
   console.log(`Total ${overview.total} · every card number, period row, category, group and signature checked, drill-downs paged to the end.`);
 }
 
+function verifyLinks() {   // Date/filter round trips and the category-aware signature links. Called by main before database checks
+  const range = { from: "2026-10-01", to: "2026-10-10" };
+  const cohort: Cohort = { kind: "period", period: "after_frame", signature: { category: "WebRTC", event: "ice.candidate.error", code: "701", text: "STUN binding request timed out." }, outcome: "all" };
+  const link = href(range, { ...cohortView(cohort), origin: "period", page: 2 }).query;
+  const view = readView(link);
+  check("link start date", readRange(link).from, range.from);
+  check("link end date", readRange(link).to, range.to);
+  check("link back origin", view.origin, "period");
+  check("link page", view.page, 2);
+  const roundTrip = toCohort(view);
+  check("link signature category", roundTrip?.kind === "period" ? roundTrip.signature?.category : null, "WebRTC");
+  check("link signature code", roundTrip?.kind === "period" ? roundTrip.signature?.code : null, "701");
+  check("link signature text", roundTrip?.kind === "period" ? roundTrip.signature?.text : null, "STUN binding request timed out.");
+  check("link missing signature category rejected", toCohort(readView({ list: "signature", ev: "ice.candidate.error" })), null);
+  check("link invalid date rejected", readRange({ from: "2026-02-31" }).from, null);
+}
+
 async function main() {   // Runs the checks for all data and for one sub-range, then exits with the result. Called when the script starts
+  verifyLinks();
   await db.connect();
   await verifyRange({ from: null, to: null });
   await verifyRange({ from: "2026-10-01", to: "2026-10-10" });

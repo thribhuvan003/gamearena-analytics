@@ -89,7 +89,7 @@ function Group({ range, group, texts }: { range: Range; group: GroupRow; texts: 
 
 function Numbers({ range, counts, cohort }: { range: Range; counts: Counts; cohort: (outcome: Cohort["outcome"]) => Cohort }) {   // Distinct connections, with and without recorded pipeline success, each linking to its matching list. Called for each category, group and text
   const cell = (outcome: Cohort["outcome"], label: string, value: string, tone?: string) => (   // One labelled number linking to its outcome's connections. Called three times below
-    <Link href={href(range, cohortView(cohort(outcome)))} scroll={false} className={`num${tone ? ` ${tone}` : ""}`}>
+    <Link href={href(range, cohortView(cohort(outcome)))} prefetch={false} scroll={false} className={`num${tone ? ` ${tone}` : ""}`}>
       <span>{label}</span><strong>{formatNumber(value)}</strong>
     </Link>
   );
