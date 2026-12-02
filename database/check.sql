@@ -1,70 +1,94 @@
 -- check.sql (just check): works the client-level results out again from the raw events in plain SQL, independently of the Python,
--- and compares. Every *_missing, *_extra and *_wrong must be 0. stale_sessions is 0 when no session has events newer than its last processing.
--- Run in the derived database. The raw table below is the default ANALYTICS_EVENTS_TABLE; change it here if yours differs.
+-- and compares. Every *_missing, *_extra and *_wrong must be 0. Run in the derived database. The raw table below is the default
+-- ANALYTICS_EVENTS_TABLE, change it here if yours differs. The error test here is written separately from pipeline/rules.py on purpose:
+-- an error is level error, a 'failed' state, or the server's close 1006 / i/o timeout. A connection whose client_connected and
+-- final client_disconnected are at most 2 seconds apart is a blip: not stored, so not expected here either.
 
--- Check 1, client connections: one outcome per client connection in a processed session; its video time, end time, host_left reason and how far it got.
-WITH conn AS (
-    SELECT e.connection_id,
-           e.session_id,
-           min(e.recorded_at) FILTER (WHERE e.source::TEXT = 'client' AND e.payload->>'event' = 'media.first_decode') AS video_at,
-           max(e.recorded_at) FILTER (WHERE e.event_type::TEXT = 'client_disconnected') AS ended_at,
-           CASE WHEN bool_or(e.source::TEXT = 'client' AND e.payload->>'event' = 'media.first_decode') THEN 'video'
-                WHEN bool_or(e.source::TEXT = 'client' AND e.payload->>'event' = 'ice.gathering.complete') THEN 'ice'
-                WHEN bool_or(e.source::TEXT = 'client') THEN 'client' ELSE 'server' END AS reached
+-- Check 1, connections: one outcome per client connection in a processed session, its milestones, its error flag and its outcome.
+WITH ev AS (
+    SELECT e.connection_id, e.session_id, e.recorded_at AS t, e.source::TEXT AS source, e.level::TEXT AS level,
+           coalesce(e.payload->>'event', e.event_type::TEXT) AS event, coalesce(e.payload->>'state', '') AS state, lower(coalesce(e.message, '')) AS message
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN processed_sessions p ON p.session_id = e.session_id
     WHERE e.connection_role::TEXT = 'client' AND e.connection_id IS NOT NULL
-    GROUP BY e.connection_id, e.session_id
 ),
-host_end AS (
-    SELECT DISTINCT c.connection_id
-    FROM conn c
-    JOIN gamearena_analytics.public.session_telemetry_events h ON h.session_id = c.session_id
-     AND h.event_type::TEXT IN ('host_disconnected', 'session_ended')
-     AND h.recorded_at BETWEEN c.ended_at - INTERVAL '5 seconds' AND c.ended_at + INTERVAL '5 seconds'
+conn AS (
+    SELECT connection_id,
+           min(t) FILTER (WHERE event = 'client_connected') AS connected_at,
+           min(t) FILTER (WHERE event = 'media.first_decode' AND source = 'client') AS video_at,
+           max(t) FILTER (WHERE event = 'client_disconnected') AS disconnected_at,
+           coalesce(bool_or(level = 'error' OR state = 'failed'
+                            OR (event = 'ws_error' AND (message LIKE '%close 1006%' OR message LIKE '%i/o timeout%'))), false) AS has_errors
+    FROM ev
+    GROUP BY connection_id
+    HAVING NOT coalesce(max(t) FILTER (WHERE event = 'client_disconnected') - min(t) FILTER (WHERE event = 'client_connected') <= INTERVAL '2 seconds', false)
+),
+expected AS (
+    SELECT *, CASE WHEN video_at IS NOT NULL AND has_errors THEN 'video_with_errors'
+                   WHEN video_at IS NOT NULL AND connected_at <= video_at AND video_at <= disconnected_at THEN 'completed_without_errors'
+                   WHEN video_at IS NOT NULL THEN 'video_incomplete_without_errors'
+                   WHEN has_errors THEN 'no_video_with_errors'
+                   ELSE 'no_video_without_errors' END AS outcome
+    FROM conn
 )
 SELECT count(*) AS client_connections,
        count(*) FILTER (WHERE o.connection_id IS NULL) AS outcomes_missing,
        (SELECT count(*) FROM client_outcomes x WHERE NOT EXISTS (SELECT 1 FROM conn WHERE conn.connection_id = x.connection_id)) AS outcomes_extra,
-       count(*) FILTER (WHERE o.video_at IS DISTINCT FROM c.video_at) AS video_wrong,
-       count(*) FILTER (WHERE o.ended_at IS DISTINCT FROM c.ended_at) AS ended_wrong,
-       count(*) FILTER (WHERE (c.ended_at IS NULL) <> (o.end_reason = 'no_end_recorded')) AS no_end_wrong,
-       count(*) FILTER (WHERE c.ended_at IS NOT NULL AND (h.connection_id IS NOT NULL) <> (o.end_reason = 'host_left')) AS host_left_wrong,
-       count(*) FILTER (WHERE o.reached IS DISTINCT FROM c.reached) AS reached_wrong
-FROM conn c
-LEFT JOIN client_outcomes o ON o.connection_id = c.connection_id
-LEFT JOIN host_end h ON h.connection_id = c.connection_id;
+       count(*) FILTER (WHERE o.connected_at IS DISTINCT FROM c.connected_at OR o.video_at IS DISTINCT FROM c.video_at
+                          OR o.disconnected_at IS DISTINCT FROM c.disconnected_at) AS milestones_wrong,
+       count(*) FILTER (WHERE o.has_errors IS DISTINCT FROM c.has_errors) AS has_errors_wrong,
+       count(*) FILTER (WHERE o.outcome IS DISTINCT FROM c.outcome) AS outcome_wrong
+FROM expected c
+LEFT JOIN client_outcomes o ON o.connection_id = c.connection_id;
 
--- Check 2, client warn/error events: every one in a processed session is stored once, and after_end means after its connection's final disconnect.
+-- Check 2, a clean connection has no linked error, and every outcome's error flag agrees with its stored error events.
+SELECT count(*) FILTER (WHERE o.outcome = 'completed_without_errors' AND e.connection_id IS NOT NULL) AS clean_with_errors_wrong,
+       count(*) FILTER (WHERE o.has_errors <> (e.connection_id IS NOT NULL)) AS error_flag_vs_events_wrong
+FROM client_outcomes o
+LEFT JOIN (SELECT DISTINCT connection_id FROM client_events WHERE kind = 'error' AND connection_id IS NOT NULL) e ON e.connection_id = o.connection_id;
+
+-- Check 3, events: every warn / error / failed event of a client connection is stored once (and nothing else but activity).
 WITH raw AS (
-    SELECT e.id, e.recorded_at, e.connection_id
+    SELECT e.id
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN processed_sessions p ON p.session_id = e.session_id
-    WHERE e.level::TEXT IN ('warn', 'error')
-      AND ((e.connection_id IS NOT NULL AND e.connection_role::TEXT = 'client')
-           OR (e.connection_id IS NULL AND e.source::TEXT = 'client'))
+    WHERE e.connection_id IS NOT NULL AND e.connection_role::TEXT = 'client' AND (e.level::TEXT IN ('warn', 'error') OR e.payload->>'state' = 'failed')
+      AND e.connection_id NOT IN (   -- blips (connected and finally disconnected within 2 seconds) are not stored
+          SELECT b.connection_id FROM gamearena_analytics.public.session_telemetry_events b
+          JOIN processed_sessions bp ON bp.session_id = b.session_id
+          WHERE b.connection_role::TEXT = 'client' AND b.connection_id IS NOT NULL
+          GROUP BY b.connection_id
+          HAVING max(b.recorded_at) FILTER (WHERE b.event_type::TEXT = 'client_disconnected')
+                 - min(b.recorded_at) FILTER (WHERE b.event_type::TEXT = 'client_connected') <= INTERVAL '2 seconds')
 )
-SELECT count(*) AS client_problem_events,
+SELECT count(*) AS raw_events,
        count(*) FILTER (WHERE s.id IS NULL) AS events_missing,
-       (SELECT count(*) FROM client_events x WHERE NOT EXISTS (SELECT 1 FROM raw WHERE raw.id = x.id)) AS events_extra,
-       count(*) FILTER (WHERE s.id IS NOT NULL AND r.connection_id IS NOT NULL
-                          AND (s.period = 'after_end') <> (o.ended_at IS NOT NULL AND r.recorded_at > o.ended_at)) AS after_end_wrong,
-       count(*) FILTER (WHERE s.id IS NOT NULL AND (r.connection_id IS NULL) <> (s.period = 'no_connection')) AS no_connection_wrong
+       (SELECT count(*) FROM client_events x WHERE x.kind <> 'activity' AND NOT EXISTS (SELECT 1 FROM raw WHERE raw.id = x.id)) AS events_extra
 FROM raw r
-LEFT JOIN client_events s ON s.id = r.id
-LEFT JOIN client_outcomes o ON o.connection_id = r.connection_id;
+LEFT JOIN client_events s ON s.id = r.id;
 
--- Check 3, processing: sessions with events newer than their last processing (they are picked up when ready again).
+-- Check 3b, the same logged error (event and message, as in the raw table) is always in one family, so it never shows up in two places.
+-- (Compared on the raw message: an app report is shown by its code alone, and one code can belong to different errors.)
+SELECT count(*) AS errors_in_two_families_wrong
+FROM (SELECT coalesce(r.payload->>'event', r.event_type::TEXT) AS event,
+             coalesce(r.payload->>'reason', r.payload->>'errorText', r.message, '') AS message
+      FROM client_events e
+      JOIN gamearena_analytics.public.session_telemetry_events r ON r.id = e.id
+      WHERE e.kind = 'error'
+      GROUP BY 1, 2
+      HAVING count(DISTINCT e.event_family) > 1);
+
+-- Check 4, processing: sessions whose events changed since they were classified (picked up by the next run once ready).
 SELECT count(*) AS processed_sessions,
-       count(*) FILTER (WHERE r.last_event_at > p.last_event_at) AS stale_sessions
+       count(*) FILTER (WHERE r.events <> p.event_count OR r.last_event_at <> p.last_event_at) AS changed_since
 FROM processed_sessions p
-JOIN (SELECT session_id, max(recorded_at) AS last_event_at FROM gamearena_analytics.public.session_telemetry_events GROUP BY session_id) r
-  ON r.session_id = p.session_id;
+JOIN (SELECT session_id, count(*) AS events, max(recorded_at) AS last_event_at
+      FROM gamearena_analytics.public.session_telemetry_events GROUP BY session_id) r ON r.session_id = p.session_id;
 
--- Check 4, rules coverage (information, not an error): client warn/error events no rule in pipeline/rules.py matches yet.
-SELECT signature, count(*) AS events, min(recorded_at) AS first_seen, max(recorded_at) AS last_seen
+-- Check 5, rules coverage (information, not a failure): errors and warnings no specific rule names yet.
+SELECT kind, event_family, signature, count(*) AS events, count(DISTINCT connection_id) AS connections
 FROM client_events
 WHERE category = 'uncategorized'
-GROUP BY signature
+GROUP BY kind, event_family, signature
 ORDER BY events DESC
 LIMIT 20;

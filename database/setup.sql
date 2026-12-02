@@ -1,74 +1,67 @@
--- setup.sql (just setup): creates the pipeline's tables in the derived database (gamearena_derived) if they don't exist yet; safe to run again.
--- The raw telemetry (ANALYTICS_EVENTS_TABLE) is only read, never changed; every row here is worked out from it by pipeline/.
+-- setup.sql (just setup): the pipeline's tables in the derived database. Safe to run again (IF NOT EXISTS). To start over after a schema
+-- change, run just reset first (drops these four tables only). The raw telemetry lives in another database and is only ever read.
 
--- Tables from this project's earlier pipelines: derived only (rebuilt from raw), names never reused, so dropping them is harmless.
-DROP TABLE IF EXISTS client_connections;
-DROP TABLE IF EXISTS client_errors;
-DROP TABLE IF EXISTS unlinked_errors;
-DROP TABLE IF EXISTS pipeline_sessions;
-DROP TABLE IF EXISTS pipeline_runs;
-
--- client_outcomes: one row per client connection. video_at = the client's media.first_decode (NULL = no video); ended_at = its last client_disconnected.
--- end_reason (first that applies, pipeline/classify.py end_reason): no_end_recorded, host_left, error (cause = that error's category), network_lost,
--- client_vanished, server_closed, client_closed. pattern = its problem categories in first-seen order up to its end ('' = none). rejoin_of = the connection it replaced.
--- reached = how far it got: video / ice (gathered ICE candidates) / client (sent something) / server (only the server recorded it); last_stage = the last stage the client
--- reported up to its end; end_detail = the signature of the event that decided a problem ending; cause_group = the group of cause (pipeline/rules.py GROUPS).
+-- client_outcomes: one row per client connection. Milestones are actual events: connected_at = its first client_connected, ice_gathered_at =
+-- the client's first ice.gathering.complete (gathering finished, it does not prove connectivity), video_at = the client's first
+-- media.first_decode, disconnected_at = its last client_disconnected. started_at = connected_at, or its first event when client_connected is
+-- missing, it is only used for the date filter. has_errors = at least one linked error (pipeline/rules.py, any time, even after the
+-- disconnect). lifecycle_complete = connected <= decoded <= disconnected, all three present. outcome = exactly one of the five below.
+-- pattern = its error categories in first-seen order. possible_rejoin_of = a guess from timing (it started right after that connection ended).
 CREATE TABLE IF NOT EXISTS client_outcomes (
     connection_id UUID PRIMARY KEY,
     session_id UUID NOT NULL,
     started_at TIMESTAMPTZ NOT NULL,
+    connected_at TIMESTAMPTZ NULL,
+    ice_gathered_at TIMESTAMPTZ NULL,
     video_at TIMESTAMPTZ NULL,
-    ended_at TIMESTAMPTZ NULL,
-    end_reason STRING NOT NULL CHECK (end_reason IN ('no_end_recorded', 'host_left', 'error', 'network_lost',
-                                                     'client_vanished', 'server_closed', 'client_closed')),
-    cause STRING NULL,
+    disconnected_at TIMESTAMPTZ NULL,
+    client_sent BOOL NOT NULL,
+    has_errors BOOL NOT NULL,
+    error_count INT8 NOT NULL,
+    lifecycle_complete BOOL NOT NULL,
+    outcome STRING NOT NULL CHECK (outcome IN ('completed_without_errors', 'video_with_errors', 'video_incomplete_without_errors',
+                                               'no_video_with_errors', 'no_video_without_errors')),
     pattern STRING NOT NULL,
-    rejoin_of UUID NULL,
-    reached STRING NULL,
-    last_stage STRING NULL,
-    end_detail STRING NULL,
-    cause_group STRING NULL,
+    reconnects INT8 NOT NULL,
+    possible_rejoin_of UUID NULL,
     round_id UUID NULL,
     INDEX client_outcomes_session (session_id),
     -- The dashboard filters by started_at and counts these columns without reading the table rows.
-    INDEX client_outcomes_by_start (started_at) STORING (session_id, video_at, end_reason, reached, last_stage, end_detail, cause_group)
+    INDEX client_outcomes_started (started_at) STORING (session_id, video_at, outcome, has_errors, client_sent, ice_gathered_at)
 );
--- Columns and index added after the first version (safe to run again; run just reclassify and just run once to fill them).
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS reached STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS last_stage STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS end_detail STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS cause_group STRING NULL;
-CREATE INDEX IF NOT EXISTS client_outcomes_by_start ON client_outcomes (started_at)
-    STORING (session_id, video_at, end_reason, reached, last_stage, end_detail, cause_group);
-DROP INDEX IF EXISTS client_outcomes@client_outcomes_started;
 
--- client_events: every warn/error event on the client side (a client connection's events, or client events with no connection ID), with what the pipeline made of it.
--- signature = event · state · code · normalized text; category = the first rule in pipeline/rules.py that matches, else 'uncategorized'.
--- period = when it happened in its connection's life: before_video, during_video, after_end (after the final disconnect), or no_connection.
+-- client_events: every event of a client connection that is not plain info, from any source (client, host or the server about that
+-- connection), with what it means. Events with no connection ID are not stored (connection level only). level = the original severity, stage = the client's stage when it happened (payload.stage), kind = what it means (error, activity, warning), event_family = webrtc, ice, websocket,
+-- media, session or other, category = the rule that named it, else 'uncategorized', signature = the error as shown: an app report (pipeline.*) by its code alone, else code · message as logged (IPs and IDs masked), or event · state when there is no message.
 CREATE TABLE IF NOT EXISTS client_events (
     id UUID PRIMARY KEY,
     session_id UUID NOT NULL,
-    connection_id UUID NULL,
+    connection_id UUID NOT NULL,
     recorded_at TIMESTAMPTZ NOT NULL,
     source STRING NOT NULL,
     level STRING NOT NULL,
     event STRING NOT NULL,
-    signature STRING NOT NULL,
+    stage STRING NULL,
+    kind STRING NOT NULL CHECK (kind IN ('error', 'activity', 'warning')),
+    event_family STRING NOT NULL,
     category STRING NOT NULL,
-    period STRING NOT NULL CHECK (period IN ('before_video', 'during_video', 'after_end', 'no_connection')),
+    signature STRING NOT NULL,
     round_id UUID NULL,
     INDEX client_events_session (session_id),
-    INDEX client_events_connection (connection_id),
-    INDEX client_events_category (category, recorded_at)
+    INDEX client_events_connection (connection_id) STORING (kind, event_family, category, signature, stage)
 );
 
--- processed_sessions: which sessions the pipeline has classified, up to which event. A session is processed again when newer events arrive.
+-- processed_sessions: which sessions are classified, as they were then (newest event, how many events, which rules version). A session is
+-- classified again when any of these differs, so late events and rule changes are picked up.
 CREATE TABLE IF NOT EXISTS processed_sessions (
     session_id UUID PRIMARY KEY,
     last_event_at TIMESTAMPTZ NOT NULL,
+    event_count INT8 NOT NULL,
     closed_by STRING NOT NULL CHECK (closed_by IN ('session_ended', 'inactive')),
+    rules_version INT8 NOT NULL,
     round_id UUID NULL,
-    INDEX processed_sessions_last (last_event_at)
+    INDEX processed_sessions_last (last_event_at),
+    INDEX processed_sessions_rules (rules_version)
 );
 
 -- pipeline_rounds: one row per round: when it started and finished, running/ok/failed, how many sessions it saved, and the error if any.

@@ -1,5 +1,5 @@
-# store.py: writes the pipeline's tables (database/setup.sql): the client-level results (client_events, client_outcomes, processed_sessions)
-# and the round history (pipeline_rounds). Used by pipeline/__main__.py.
+# store.py: writes the pipeline's tables (database/setup.sql): client_outcomes, client_events, processed_sessions and the round
+# history pipeline_rounds. Used by pipeline/__main__.py.
 
 # Add a 'running' row to the round history and return its ID.
 START_ROUND_SQL = """
@@ -11,37 +11,32 @@ RETURNING round_id
 # Rounds still marked running were stopped hard (only one pipeline runs at a time).
 CLOSE_STALE_ROUNDS_SQL = "UPDATE pipeline_rounds SET status = 'failed', finished_at = now(), error = 'Stopped before finishing' WHERE status = 'running'"
 
-# Replace these sessions' results: drop what an earlier round wrote for them, then insert the new rows (so reprocessing never duplicates).
+# Replace these sessions' results: drop what an earlier round wrote for them, then insert the new rows (same transaction, so never duplicated).
 DELETE_SQL = [
     "DELETE FROM client_events WHERE session_id = ANY(%(ids)s::UUID[])",
     "DELETE FROM client_outcomes WHERE session_id = ANY(%(ids)s::UUID[])",
     "DELETE FROM processed_sessions WHERE session_id = ANY(%(ids)s::UUID[])",
 ]
 
-INSERT_EVENTS_SQL = """
-INSERT INTO client_events (id, session_id, connection_id, recorded_at, source, level, event, signature, category, period, round_id)
-SELECT id, session_id, connection_id, recorded_at, source, level, event, signature, category, period, %(round_id)s::UUID
-FROM unnest(%(id)s::UUID[], %(session_id)s::UUID[], %(connection_id)s::UUID[], %(recorded_at)s::TIMESTAMPTZ[],
-            %(source)s::TEXT[], %(level)s::TEXT[], %(event)s::TEXT[], %(signature)s::TEXT[], %(category)s::TEXT[], %(period)s::TEXT[])
-     AS t(id, session_id, connection_id, recorded_at, source, level, event, signature, category, period)
-"""
+# Each table's columns and their SQL types, in insert order.
+EVENT_COLUMNS = {"id": "UUID", "session_id": "UUID", "connection_id": "UUID", "recorded_at": "TIMESTAMPTZ", "source": "TEXT", "level": "TEXT",
+                 "event": "TEXT", "stage": "TEXT", "kind": "TEXT", "event_family": "TEXT", "category": "TEXT", "signature": "TEXT"}
+OUTCOME_COLUMNS = {"connection_id": "UUID", "session_id": "UUID", "started_at": "TIMESTAMPTZ", "connected_at": "TIMESTAMPTZ",
+                   "ice_gathered_at": "TIMESTAMPTZ", "video_at": "TIMESTAMPTZ", "disconnected_at": "TIMESTAMPTZ", "client_sent": "BOOL",
+                   "has_errors": "BOOL", "error_count": "INT8", "lifecycle_complete": "BOOL", "outcome": "TEXT", "pattern": "TEXT",
+                   "reconnects": "INT8", "possible_rejoin_of": "UUID"}
+PROCESSED_COLUMNS = {"session_id": "UUID", "last_event_at": "TIMESTAMPTZ", "event_count": "INT8", "closed_by": "TEXT", "rules_version": "INT8"}
 
-INSERT_OUTCOMES_SQL = """
-INSERT INTO client_outcomes (connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of,
-                             reached, last_stage, end_detail, cause_group, round_id)
-SELECT connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of,
-       reached, last_stage, end_detail, cause_group, %(round_id)s::UUID
-FROM unnest(%(connection_id)s::UUID[], %(session_id)s::UUID[], %(started_at)s::TIMESTAMPTZ[], %(video_at)s::TIMESTAMPTZ[],
-            %(ended_at)s::TIMESTAMPTZ[], %(end_reason)s::TEXT[], %(cause)s::TEXT[], %(pattern)s::TEXT[], %(rejoin_of)s::UUID[],
-            %(reached)s::TEXT[], %(last_stage)s::TEXT[], %(end_detail)s::TEXT[], %(cause_group)s::TEXT[])
-     AS t(connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of, reached, last_stage, end_detail, cause_group)
-"""
 
-INSERT_PROCESSED_SQL = """
-INSERT INTO processed_sessions (session_id, last_event_at, closed_by, round_id)
-SELECT session_id, last_event_at, closed_by, %(round_id)s::UUID
-FROM unnest(%(session_id)s::UUID[], %(last_event_at)s::TIMESTAMPTZ[], %(closed_by)s::TEXT[]) AS t(session_id, last_event_at, closed_by)
-"""
+def insert_sql(table, column_types):                         # INSERT ... SELECT FROM unnest(one array per column), plus the round ID. Called once per table below
+    names = ", ".join(column_types)
+    arrays = ", ".join(f"%({name})s::{kind}[]" for name, kind in column_types.items())
+    return f"INSERT INTO {table} ({names}, round_id) SELECT {names}, %(round_id)s::UUID FROM unnest({arrays}) AS t({names})"
+
+
+INSERT_EVENTS_SQL = insert_sql("client_events", EVENT_COLUMNS)
+INSERT_OUTCOMES_SQL = insert_sql("client_outcomes", OUTCOME_COLUMNS)
+INSERT_PROCESSED_SQL = insert_sql("processed_sessions", PROCESSED_COLUMNS)
 
 # Close the round: finish time, status, sessions saved and error.
 FINISH_ROUND_SQL = """
@@ -53,10 +48,6 @@ SET finished_at = now(),
 WHERE round_id = %(round_id)s
 """
 
-EVENT_COLUMNS = ("id", "session_id", "connection_id", "recorded_at", "source", "level", "event", "signature", "category", "period")
-OUTCOME_COLUMNS = ("connection_id", "session_id", "started_at", "video_at", "ended_at", "end_reason", "cause", "pattern", "rejoin_of",
-                   "reached", "last_stage", "end_detail", "cause_group")
-
 
 def start_round(conn):                                       # Closes rounds left running, adds a 'running' row and returns its round_id. Called by run_one_round
     conn.execute(CLOSE_STALE_ROUNDS_SQL)
@@ -67,20 +58,16 @@ def columns(rows, names):                                    # [{...}, {...}] ->
     return {name: [row[name] for row in rows] for name in names}
 
 
-def save_sessions(conn, ready, client_events, outcomes, round_id):   # Replaces the results of these sessions in one go; ready = [(session_id, last_event_at, closed_by)]. Called by classify_ready_sessions
-    ids = [session_id for session_id, _, _ in ready]
+def save_sessions(conn, ready, client_events, outcomes, rules_version, round_id):   # Replaces these sessions' rows; the caller commits once per batch. ready = [(session_id, last_event_at, event_count, closed_by)]. Called by classify_ready_sessions
+    ids = [row[0] for row in ready]
     for sql in DELETE_SQL:
         conn.execute(sql, {"ids": ids})
     if client_events:
         conn.execute(INSERT_EVENTS_SQL, {**columns(client_events, EVENT_COLUMNS), "round_id": round_id})
     if outcomes:
         conn.execute(INSERT_OUTCOMES_SQL, {**columns(outcomes, OUTCOME_COLUMNS), "round_id": round_id})
-    conn.execute(INSERT_PROCESSED_SQL, {
-        "session_id": ids,
-        "last_event_at": [last_event_at for _, last_event_at, _ in ready],
-        "closed_by": [closed_by for _, _, closed_by in ready],
-        "round_id": round_id,
-    })
+    processed = [{"session_id": s, "last_event_at": t, "event_count": n, "closed_by": c, "rules_version": rules_version} for s, t, n, c in ready]
+    conn.execute(INSERT_PROCESSED_SQL, {**columns(processed, PROCESSED_COLUMNS), "round_id": round_id})
 
 
 def finish_round(conn, round_id, status, error=None):        # Marks the round ok or failed, with how many sessions it saved and its error. Called by run_one_round

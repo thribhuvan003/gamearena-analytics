@@ -1,27 +1,21 @@
 # status.py: prints what the pipeline has done (just status). Only reads, never changes anything. Used by pipeline/__main__.py status_command.
 
-from pipeline import config
+from pipeline import config, rules
 
-# Client connections: video or not, by how they ended.
-OUTCOMES_SQL = """
-SELECT video_at IS NOT NULL AS video, end_reason, count(*) AS connections
-FROM client_outcomes
-GROUP BY 1, 2
-ORDER BY 1 DESC, 3 DESC
-"""
+# Client connections by outcome.
+OUTCOMES_SQL = "SELECT outcome, count(*) FROM client_outcomes GROUP BY 1 ORDER BY 2 DESC"
 
-# Client warn/error events the rules don't know yet (new kinds of problems).
-UNCATEGORIZED_SQL = """
-SELECT count(*), count(DISTINCT signature) FROM client_events WHERE category = 'uncategorized'
-"""
+# Errors no specific rule names yet (still errors, still counted).
+UNCATEGORIZED_SQL = "SELECT count(*), count(DISTINCT signature) FROM client_events WHERE kind = 'error' AND category = 'uncategorized'"
 
-# Sessions processed, and sessions with events that are not processed yet (not ready, or new events since).
+# Sessions processed; sessions whose events changed or are new since (not ready yet, or waiting for the next run); sessions on older rules.
 SESSIONS_SQL = f"""
 SELECT (SELECT count(*) FROM processed_sessions),
-       (SELECT count(*) FROM (SELECT session_id, max(recorded_at) AS last_event_at FROM {config.EVENTS_TABLE}
+       (SELECT count(*) FROM (SELECT session_id, count(*) AS events, max(recorded_at) AS last_event_at FROM {config.EVENTS_TABLE}
                               WHERE session_id IS NOT NULL GROUP BY session_id) s
         LEFT JOIN processed_sessions p ON p.session_id = s.session_id
-        WHERE p.session_id IS NULL OR s.last_event_at > p.last_event_at)
+        WHERE p.session_id IS NULL OR s.events <> p.event_count OR s.last_event_at <> p.last_event_at),
+       (SELECT count(*) FROM processed_sessions WHERE rules_version <> %(rules_version)s)
 """
 
 # The last 5 rounds that processed something or failed, with how long each took.
@@ -34,16 +28,16 @@ LIMIT 5
 """
 
 
-def show_status(conn):                                       # Prints outcomes, uncategorized events, sessions waiting and the last 5 rounds. Called by status_command
-    print("Client connections (video, how it ended):")
-    for video, end_reason, connections in conn.execute(OUTCOMES_SQL).fetchall():
-        print(f"  {'video   ' if video else 'no video'}  {end_reason:<16} {connections:,}")
+def show_status(conn):                                       # Prints outcomes, uncategorized errors, sessions waiting and the last 5 rounds. Called by status_command
+    print("Client connections by outcome:")
+    for outcome, connections in conn.execute(OUTCOMES_SQL).fetchall():
+        print(f"  {outcome:<32} {connections:,}")
 
     events, signatures = conn.execute(UNCATEGORIZED_SQL).fetchone()
-    print(f"Uncategorized client warn/error events: {events:,} ({signatures:,} different signatures)")
+    print(f"Errors no specific rule names yet: {events:,} ({signatures:,} different signatures)")
 
-    processed, waiting = conn.execute(SESSIONS_SQL).fetchone()
-    print(f"Sessions processed: {processed:,}; not processed yet (still open, or new events since): {waiting:,}")
+    processed, waiting, old_rules = conn.execute(SESSIONS_SQL, {"rules_version": rules.RULES_VERSION}).fetchone()
+    print(f"Sessions processed: {processed:,}; new or changed since (open, or waiting for the next run): {waiting:,}; on older rules: {old_rules:,}")
 
     print("Last rounds:")
     for started_at, status, sessions, took, error in conn.execute(LAST_ROUNDS_SQL).fetchall():

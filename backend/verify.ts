@@ -1,13 +1,11 @@
-// verify.ts (npm run verify): checks the dashboard two ways. (1) From the RAW telemetry, independently of the pipeline: which client connections
-// exist in the classified sessions, when each started and whether video started; compared with the pathway's totals and their lists. (2) Every
-// node of the pathway tree equals the list it opens (paged to the end, no duplicates), its link reopens the same list, and the nodes under it add
-// up to it. The rules themselves (how a connection ended, how far it got, categories) are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
+// verify.ts (npm run verify): checks the dashboard two ways. (1) From the RAW telemetry, independently of the pipeline: which client
+// connections exist in the classified sessions, when each started, whether video started, and whether it has an actual ordered
+// connected -> decoded -> disconnected lifecycle; compared with the outcomes and their lists. (2) Every number on the page equals the list
+// it opens (paged to the end, no duplicates), its link reopens the same list, the outcomes add up, on each side the union of the
+// family lists is exactly the connections with errors, and in each family the union of its common errors is exactly the family. The error rules themselves are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
 
 import pg from "pg";
-import {
-  closePool, countCohort, getOverview, getPathway, listCohort, PAGE_SIZE,
-  type Cohort, type PathKey, type PathRow, type Range,
-} from "./queries.ts";
+import { closePool, countCohort, getErrors, getFamilies, getOverview, listCohort, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type Range } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 
 // The raw telemetry (its own connection, nothing through the pipeline) and the derived database (only for which sessions were classified).
@@ -18,31 +16,38 @@ const raw = new pg.Client({ ...connection, database: EVENTS_TABLE.split(".")[0] 
 const derived = new pg.Client({ ...connection, database: process.env.ANALYTICS_DB_NAME ?? "gamearena_derived" });
 const SOURCE_TABLE = EVENTS_TABLE.split(".").slice(1).join(".");
 let failures = 0;
+let checks = 0;
 
 function check(label: string, actual: unknown, expected: unknown) {   // Records one comparison; prints only mismatches. Called by every check below
+  checks++;
   if (String(actual) !== String(expected)) {
     failures++;
     console.log(`  FAIL ${label}: dashboard ${actual}, expected ${expected}`);
   }
 }
 
-async function independent(range: Range) {   // From raw rows: every client connection in a classified session that started in the range, and those with video. Called by verifyRange
+async function independent(range: Range) {   // From raw rows: client connections in classified sessions that started in the range, those with video, and those with a complete lifecycle. Called by verifyRange
   const { rows: processed } = await derived.query<{ id: string }>(`SELECT session_id::STRING AS id FROM processed_sessions`);
-  const sessions = processed.map((row) => row.id);
-  const { rows } = await raw.query<{ id: string; started: Date; video: boolean }>(`
-    SELECT connection_id::STRING AS id,
-           coalesce(min(recorded_at) FILTER (WHERE event_type::STRING = 'client_connected'), min(recorded_at)) AS started,
-           bool_or(source::STRING = 'client' AND payload->>'event' = 'media.first_decode') AS video
-    FROM ${SOURCE_TABLE}
-    WHERE connection_role::STRING = 'client' AND connection_id IS NOT NULL AND session_id = ANY($1::UUID[])
-    GROUP BY connection_id`, [sessions]);
+  const { rows: all } = await raw.query<{ id: string; started: Date; video: boolean; complete: boolean; blip: boolean }>(`
+    SELECT id, started, decoded IS NOT NULL AS video, coalesce(connected <= decoded AND decoded <= disconnected, false) AS complete,
+           coalesce(disconnected - connected <= INTERVAL '2 seconds', false) AS blip
+    FROM (SELECT connection_id::STRING AS id,
+                 min(recorded_at) FILTER (WHERE event_type::STRING = 'client_connected') AS connected,
+                 coalesce(min(recorded_at) FILTER (WHERE event_type::STRING = 'client_connected'), min(recorded_at)) AS started,
+                 min(recorded_at) FILTER (WHERE source::STRING = 'client' AND payload->>'event' = 'media.first_decode') AS decoded,
+                 max(recorded_at) FILTER (WHERE event_type::STRING = 'client_disconnected') AS disconnected
+          FROM ${SOURCE_TABLE}
+          WHERE connection_role::STRING = 'client' AND connection_id IS NOT NULL AND session_id = ANY($1::UUID[])
+          GROUP BY connection_id) t`, [processed.map((row) => row.id)]);
+  const rows = all.filter((row) => !row.blip);   // connected and finally disconnected within 2 seconds: not counted (pipeline/rules.py BLIP_SECONDS)
   const from = range.from ? Date.parse(range.from + "T00:00:00Z") : -Infinity;
   const to = range.to ? Date.parse(range.to + "T00:00:00Z") + 86_400_000 : Infinity;
   const inRange = rows.filter((row) => row.started.getTime() >= from && row.started.getTime() < to);
-  return { all: new Set(inRange.map((row) => row.id)), video: new Set(inRange.filter((row) => row.video).map((row) => row.id)) };
+  const ids = (keep: (row: (typeof rows)[number]) => boolean) => new Set(inRange.filter(keep).map((row) => row.id));
+  return { all: ids(() => true), video: ids((row) => row.video), complete: ids((row) => row.complete) };
 }
 
-async function drillDown(range: Range, cohort: Cohort, shown: string | number, label: string, expected?: Set<string>) {   // The number shown equals its list (paged to the end, no duplicates), its link reopens the same list, and (when given) the list is exactly the expected IDs. Called by verifyRange
+async function drillDown(range: Range, cohort: Cohort, shown: string | number, label: string): Promise<Set<string>> {   // The number shown equals its list (paged to the end, no duplicates) and its link reopens the same list; returns the list's IDs. Called by verifyRange
   const back = toCohort(readView(href(range, cohortView(cohort)).query));
   check(`${label} link`, JSON.stringify(back), JSON.stringify(cohort));
   const count = await countCohort(range, cohort);
@@ -52,66 +57,68 @@ async function drillDown(range: Range, cohort: Cohort, shown: string | number, l
     seen.push(...rows.map((row) => row.connection_id));
     if (rows.length < PAGE_SIZE) break;
   }
-  check(`${label} number vs list count`, shown, count);
+  check(`${label} number vs count`, shown, count);
   check(`${label} list rows`, seen.length, count);
   check(`${label} list duplicates`, seen.length - new Set(seen).size, 0);
-  if (expected) {
-    check(`${label} list vs raw`, seen.length, expected.size);
-    check(`${label} IDs not in raw`, seen.filter((id) => !expected.has(id)).length, 0);
-  }
+  return new Set(seen);
 }
 
-// The pathway's levels in the order the tree opens them: video connections by how they ended, no-video connections by how far they got first.
-const LEVELS: Record<"video" | "none", (keyof PathKey)[]> = { video: ["reason", "group", "detail", "stage"], none: ["reached", "reason", "group", "detail", "stage"] };
-const VALUE: Record<string, (row: PathRow) => string | null> = {   // a pathway row's value for one level
-  reached: (row) => row.reached, reason: (row) => row.end_reason, group: (row) => row.cause_group, detail: (row) => row.end_detail, stage: (row) => row.last_stage,
-};
+function same(label: string, actual: Set<string>, expected: Set<string>) {   // Two ID sets are equal. Called by verifyRange
+  check(`${label} size`, actual.size, expected.size);
+  check(`${label} IDs not expected`, [...actual].filter((id) => !expected.has(id)).length, 0);
+}
 
-async function verifyRange(range: Range) {   // The totals against raw, then every node of the pathway tree against its list and its children. Called by main
-  console.log(`
-=== Range ${range.from ?? "start"} to ${range.to ?? "end"}`);
+async function verifyRange(range: Range) {   // Every number on the page for one date range, against raw and against its list. Called by main
+  console.log(`\n=== Range ${range.from ?? "start"} to ${range.to ?? "end"}`);
   const ind = await independent(range);
-  const [overview, rows] = await Promise.all([getOverview(range), getPathway(range)]);
-  const noVideo = new Set([...ind.all].filter((id) => !ind.video.has(id)));
-  check("total vs raw", overview.total, ind.all.size);
-  check("video started vs raw", overview.video, ind.video.size);
-  check("no video vs raw", overview.no_video, noVideo.size);
-  check("pathway rows add up to total", rows.reduce((sum, row) => sum + Number(row.connections), 0), overview.total);
-  await drillDown(range, { kind: "all" }, overview.total, "total", ind.all);
-  await drillDown(range, { kind: "path", path: { video: true } }, overview.video, "video started", ind.video);
-  await drillDown(range, { kind: "path", path: { video: false } }, overview.no_video, "no video", noVideo);
+  const [overview, families, errors] = await Promise.all([getOverview(range), getFamilies(range), getErrors(range)]);
 
-  // Every prefix of every row's levels is a node; its count is the sum of the rows under it, and its children add up to it.
-  const nodes = new Map<string, { path: PathKey; count: number; children: number }>();
-  for (const row of rows) {
-    const levels = LEVELS[row.video ? "video" : "none"];
-    let path: PathKey = { video: row.video };
-    for (let depth = 0; depth < levels.length; depth++) {
-      path = { ...path, [levels[depth]]: VALUE[levels[depth]](row) };
-      const key = JSON.stringify(path);
-      const node = nodes.get(key) ?? { path, count: 0, children: 0 };
-      node.count += Number(row.connections);
-      nodes.set(key, node);
+  // Totals and lifecycle against raw
+  same("all vs raw", await drillDown(range, { kind: "all" }, overview.total, "total"), ind.all);
+  same("video vs raw", await drillDown(range, { kind: "video", video: true }, overview.video, "video started"), ind.video);
+  same("no video vs raw", await drillDown(range, { kind: "video", video: false }, overview.no_video, "no video"), new Set([...ind.all].filter((id) => !ind.video.has(id))));
+
+  // The five outcomes: each equals its list, they add up, and clean / incomplete agree with the raw lifecycle
+  const lists: Record<string, Set<string>> = {};
+  for (const outcome of OUTCOMES) lists[outcome] = await drillDown(range, { kind: "outcome", outcome }, overview[outcome], outcome);
+  check("outcomes add up to total", OUTCOMES.reduce((sum, outcome) => sum + Number(overview[outcome]), 0), overview.total);
+  check("clean have a raw complete lifecycle", [...lists.completed_without_errors].filter((id) => !ind.complete.has(id)).length, 0);
+  check("incomplete have no raw complete lifecycle", [...lists.video_incomplete_without_errors].filter((id) => ind.complete.has(id)).length, 0);
+  check("steps add up", STEPS.reduce((sum, step) => sum + Number(overview[step]), 0), overview.no_video_without_errors);
+  for (const step of STEPS) await drillDown(range, { kind: "step", step }, overview[step], `step ${step}`);
+
+  // Errors: on each side the error list is the outcome's list, the union of its families is exactly that list,
+  // and within each family the union of its exact errors is exactly the family's list
+  for (const video of [true, false]) {
+    const side = video ? "video" : "no video";
+    const withErrors = await drillDown(range, { kind: "errors", video }, video ? overview.video_with_errors : overview.no_video_with_errors, `${side} with errors`);
+    same(`${side} with errors vs outcome`, withErrors, lists[video ? "video_with_errors" : "no_video_with_errors"]);
+    const familyUnion = new Set<string>();
+    for (const row of families.filter((family) => family.video === video)) {
+      const family = await drillDown(range, { kind: "errors", video, family: row.family }, row.connections, `${side} ${row.family}`);
+      family.forEach((id) => familyUnion.add(id));
+      const errorUnion = new Set<string>();
+      for (const error of errors.filter((one) => one.video === video && one.family === row.family)) {
+        const ids = await drillDown(range, { kind: "errors", video, family: row.family, signature: error.signature }, error.connections, `${side} ${row.family} ${error.signature}`);
+        ids.forEach((id) => errorUnion.add(id));
+      }
+      same(`${side} ${row.family} errors union vs family`, errorUnion, family);
     }
+    same(`${side} family union vs with errors`, familyUnion, withErrors);
   }
-  for (const node of nodes.values()) {
-    const depthKeys = Object.keys(node.path).length;
-    const children = [...nodes.values()].filter((child) => Object.keys(child.path).length === depthKeys + 1 && Object.entries(node.path).every(([k, v]) => (child.path as Record<string, unknown>)[k] === v));
-    if (children.length > 0) check(`children add up ${JSON.stringify(node.path)}`, children.reduce((sum, child) => sum + child.count, 0), node.count);
-    await drillDown(range, { kind: "path", path: node.path }, node.count, JSON.stringify(node.path));
-  }
-  console.log(`Total ${overview.total} · video ${overview.video} · no video ${overview.no_video} · ${nodes.size} pathway nodes checked`);
+  console.log(`Total ${overview.total} · clean ${overview.completed_without_errors} · video with errors ${overview.video_with_errors} · no video with errors ${overview.no_video_with_errors} · ${families.length} family rows, ${errors.length} error rows`);
 }
 
-async function main() {   // Runs the checks for all data and for one sub-range, then exits with the result. Called when the script starts
+async function main() {   // Runs the checks for all data, one sub-range and an empty range, then exits with the result. Called when the script starts
   await raw.connect();
   await derived.connect();
   await verifyRange({ from: null, to: null });
   await verifyRange({ from: "2026-10-01", to: "2026-10-10" });
+  await verifyRange({ from: "2030-01-01", to: "2030-01-02" });
   await raw.end();
   await derived.end();
   await closePool();
-  console.log(failures === 0 ? "\nPASS: every number matches its list and the raw counts." : `\nFAIL: ${failures} mismatches.`);
+  console.log(failures === 0 ? `\nPASS: ${checks} checks; every number matches its list and the raw counts.` : `\nFAIL: ${failures} of ${checks} checks.`);
   process.exit(failures === 0 ? 0 : 1);
 }
 

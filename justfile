@@ -27,12 +27,19 @@ run:
 live:
     {{python}} -m pipeline run
 
-# Forget which sessions were classified, so the next run classifies every session again (after changing a rule)
-reclassify:
-    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
-    {{db}} -e "DELETE FROM processed_sessions WHERE true"
+# Compare every session with what was saved and classify the changed ones (finds late events with old timestamps)
+reconcile:
+    {{python}} -m pipeline run --full
 
-# Show how connections ended, uncategorized events, sessions waiting and the last rounds
+# Drop the pipeline's four tables in the derived database only (never the raw telemetry); run just setup after
+reset:
+    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
+    {{db}} -e "DROP TABLE IF EXISTS client_events, client_outcomes, processed_sessions, pipeline_rounds"
+
+# Start over: drop the derived tables, create them again and classify every ready session
+rebuild: reset setup reconcile
+
+# Show the outcomes, errors no rule names yet, sessions waiting and the last rounds
 status:
     {{python}} -m pipeline status
 
@@ -41,7 +48,7 @@ check:
     {{python}} -c "from pipeline.config import check_local_docker; check_local_docker(check_source=True)"
     {{db}} < database/check.sql
 
-# How client connections ended, which errors ended them, problem patterns and rejoins
+# The five outcomes, errors by family, error patterns and unlinked errors
 report:
     {{db}} < database/reports/report.sql
 

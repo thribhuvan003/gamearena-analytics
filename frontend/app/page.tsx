@@ -1,11 +1,13 @@
-// page.tsx: the dashboard at /: header with date filter, the client connection pathway (one tree), and the side sheet when the URL opens one.
+// page.tsx: the dashboard at /: header with date filter and the last pipeline run, the outcome tree (error families and common errors
+// inside it), and the side sheet when the URL opens one.
 
 import AutoRefresh from "@/components/AutoRefresh";
 import DateFilter from "@/components/DateFilter";
-import Pathway from "@/components/Pathway";
+import Outcomes from "@/components/Outcomes";
 import Sheet from "@/components/Sheet";
+import { formatClock, formatNumber } from "@/lib/format";
 import { readRange, readView } from "@/lib/links";
-import { getDataDays, getLatestRound } from "@backend/queries";
+import { getDataDays, getRounds } from "@backend/queries";
 
 export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
 
@@ -13,8 +15,9 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   const params = await searchParams;
   const range = readRange(params);
   const view = readView(params);
-  const [days, round] = await Promise.all([getDataDays(), getLatestRound()]);
+  const [days, rounds] = await Promise.all([getDataDays(), getRounds()]);
   const badRange = range.from !== null && range.to !== null && range.from > range.to;
+  const latest = rounds.latest;
 
   return (
     <main>
@@ -25,15 +28,18 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
           <p className="subtitle">
             {range.from || range.to ? `${range.from ?? days.first ?? "start"} to ${range.to ?? days.last ?? "end"}` : days.first && days.last ? `All data · ${days.first} to ${days.last}` : "No connections classified yet"} · UTC · by the day each connection started
           </p>
+          <p className="subtitle">
+            {rounds.lastOk?.finished_at ? `Last completed pipeline run ${formatClock(rounds.lastOk.finished_at).slice(0, 16)} UTC (${formatNumber(rounds.lastOk.sessions)} sessions classified)` : "The pipeline has not completed a run yet"}
+          </p>
         </div>
         <DateFilter range={range} first={days.first} last={days.last} />
       </header>
 
-      {round && round.status !== "ok" && <p className="note" role="status">Latest pipeline round: {round.status}{round.error ? ` (${round.error})` : ""}. Numbers may be incomplete until a round finishes.</p>}
+      {latest && latest.status !== "ok" && <p className="note" role="status">Latest pipeline round: {latest.status}{latest.error ? ` (${latest.error})` : ""}. Numbers may be incomplete until a round finishes.</p>}
       {badRange ? <p className="empty">From date is later than To date. Choose a valid range.</p> : (
         <>
-          <Pathway range={range} />
-          <p className="note">One tree, every client connection in exactly one place. Video started = the client logged media.first_decode. How it ended is read at its final client_disconnected, first that applies: host left (host or session ended within 5 s), ended by an error (a client error in the last 60 s, grouped as WebRTC, WebSocket / network, Host / session or Media), network lost, client vanished, server closed it (each with the server's exact message), else client closed. Sessions are classified once they have ended and gone quiet for 10 minutes, or gone quiet for 2 hours.</p>
+          <p className="note">Every client connection in a session the pipeline has finished (ended and quiet for 10 minutes, or quiet for 2 hours), picked by the UTC day it started; each is in exactly one outcome. Completed without errors = an actual client_connected, then a first video decode (media.first_decode), then a final client_disconnected, in that order, and no error at any time. An error is a failure the client, host or server logged for that connection (any level, including ones it recovered from, ones after the disconnect, and ICE candidate errors, code 701). Recovered disconnects and reconnects are not errors. A connection that connected and finally disconnected within 2 seconds is not counted.</p>
+          <Outcomes range={range} />
         </>
       )}
 

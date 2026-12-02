@@ -252,3 +252,15 @@ a.row:hover { background: var(--surface-2); }
 .tree-label.mono { font-size: 12.5px; color: var(--text-2); }
 .dot.quiet { background: var(--text-3); }
 .tree-note { display: block; margin-top: 3px; font-size: 12.5px; font-weight: 400; color: var(--text-2); }
+
+/* Outcomes, error families and common errors: top rows bolder, an arrow on rows that open */
+.tree-top { font-weight: 600; }
+.tree > .tree-top, .tree > details > summary.tree-top { font-size: 15px; }
+.tree details > summary.tree-row { cursor: pointer; }
+.tree-hint { margin: 0; padding: 8px 22px 4px; font-size: 12.5px; color: var(--text-3); border-top: 1px solid var(--line); }
+.family-name { font-weight: 600; margin-right: 8px; }
+.tree details > summary > .tree-row > .tree-label::before { content: "\25B8"; width: 10px; color: var(--text-3); }
+.tree details[open] > summary > .tree-row > .tree-label::before { content: "\25BE"; }
+
+/* An error exactly as logged (ErrorFamilies, ConnectionView): wraps, never overflows. */
+.error-text { font-size: 12.5px; word-break: break-word; margin-left: 6px; }
