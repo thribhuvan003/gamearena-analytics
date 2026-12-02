@@ -1,114 +1,68 @@
--- setup.sql (just setup): creates the pipeline's derived tables in gamearena_derived if they don't exist yet; safe to run again.
--- The raw telemetry (EVENTS_TABLE, read-only) is never changed; every row here is worked out from it by pipeline/.
+-- setup.sql (just setup): creates the pipeline's tables in the derived database (gamearena_derived) if they don't exist yet; safe to run again.
+-- The raw telemetry (ANALYTICS_EVENTS_TABLE) is only read, never changed; every row here is worked out from it by pipeline/.
 
--- client_connections: one row per client connection (session_id + connection_id, connection_role 'client'), from its whole history.
-CREATE TABLE IF NOT EXISTS client_connections (
+-- Tables from this project's earlier pipelines: derived only (rebuilt from raw), names never reused, so dropping them is harmless.
+DROP TABLE IF EXISTS client_connections;
+DROP TABLE IF EXISTS client_errors;
+DROP TABLE IF EXISTS unlinked_errors;
+DROP TABLE IF EXISTS pipeline_sessions;
+DROP TABLE IF EXISTS pipeline_runs;
+
+-- client_outcomes: one row per client connection. video_at = the client's media.first_decode (NULL = no video); ended_at = its last client_disconnected.
+-- end_reason (first that applies, pipeline/classify.py end_reason): no_end_recorded, host_left, error (cause = that error's category), network_lost,
+-- client_vanished, server_closed, client_closed. pattern = its problem categories in first-seen order up to its end ('' = none). rejoin_of = the connection it replaced.
+CREATE TABLE IF NOT EXISTS client_outcomes (
+    connection_id UUID PRIMARY KEY,
     session_id UUID NOT NULL,
-    connection_id UUID NOT NULL,
-    -- Its first and last event (the dashboard's date filter uses first_at, UTC day) and how many events it has.
-    first_at TIMESTAMPTZ NOT NULL,
-    last_at TIMESTAMPTZ NOT NULL,
-    events INT8 NOT NULL,
-    -- connected = it recorded pipeline.connect.success; success_at = the first one. Absence of errors never counts as connected.
-    connected BOOL NOT NULL,
-    success_at TIMESTAMPTZ NULL,
-    -- Any level = 'error' event on this connection.
-    has_error BOOL NOT NULL,
-    -- first_frame_at = its first media.first_decode (the client decoded a video frame); NULL = none recorded.
-    first_frame_at TIMESTAMPTZ NULL,
-    -- disconnected_at = last system client_disconnected; disconnects counts those events, not WebSocket disconnects.
-    disconnected_at TIMESTAMPTZ NULL,
-    disconnects INT8 NULL,
-    warnings INT8 NULL,
-    ws_disconnects INT8 NULL,
-    -- The pipeline_runs row that wrote it.
-    run_id UUID NULL,
-    PRIMARY KEY (session_id, connection_id),
-    INDEX client_connections_by_first_at (first_at) STORING (last_at, events, connected, success_at, has_error, first_frame_at, disconnects)
+    started_at TIMESTAMPTZ NOT NULL,
+    video_at TIMESTAMPTZ NULL,
+    ended_at TIMESTAMPTZ NULL,
+    end_reason STRING NOT NULL CHECK (end_reason IN ('no_end_recorded', 'host_left', 'error', 'network_lost',
+                                                     'client_vanished', 'server_closed', 'client_closed')),
+    cause STRING NULL,
+    pattern STRING NOT NULL,
+    rejoin_of UUID NULL,
+    round_id UUID NULL,
+    INDEX client_outcomes_session (session_id),
+    -- The dashboard filters by started_at and counts these columns without reading the table rows.
+    INDEX client_outcomes_started (started_at) STORING (session_id, video_at, ended_at, end_reason, cause, pattern, rejoin_of)
 );
 
--- client_errors: one row per (client connection, error signature), however often it repeated. Signature = event, code, text as recorded.
-CREATE TABLE IF NOT EXISTS client_errors (
-    session_id UUID NOT NULL,
-    connection_id UUID NOT NULL,
-    -- JSON [period, category, event, code, text]: the key, since code and text may be NULL.
-    signature STRING NOT NULL,
-    -- When it happened (pipeline/rules.py period): before_frame / after_frame (before or after the first video frame), no_video (the connection
-    -- has no first frame), after_disconnect (after its final client_disconnected, whoever sent it). Each error event is in exactly one.
-    period STRING NULL,
-    -- WebRTC, WebSocket, Media / decoding or Other application errors (pipeline/rules.py category); presentation only.
-    category STRING NOT NULL,
-    -- payload.event (else event_type); payload.errorCode or payload.code; payload.errorText, reason, state, or meaningful message. NULL = not recorded.
-    event STRING NOT NULL,
-    code STRING NULL,
-    text STRING NULL,
-    -- How many times it was recorded on this connection, first and last time.
-    events INT8 NOT NULL,
-    first_at TIMESTAMPTZ NOT NULL,
-    last_at TIMESTAMPTZ NOT NULL,
-    run_id UUID NULL,
-    PRIMARY KEY (session_id, connection_id, signature),
-    INDEX client_errors_category (category, event),
-    INDEX client_errors_period (period, event)
-);
-
--- unlinked_errors: client-role errors with no connection ID. Kept apart and never counted as a connection.
-CREATE TABLE IF NOT EXISTS unlinked_errors (
-    -- The raw event's own id.
+-- client_events: every warn/error event on the client side (a client connection's events, or client events with no connection ID), with what the pipeline made of it.
+-- signature = event · state · code · normalized text; category = the first rule in pipeline/rules.py that matches, else 'uncategorized'.
+-- period = when it happened in its connection's life: before_video, during_video, after_end (after the final disconnect), or no_connection.
+CREATE TABLE IF NOT EXISTS client_events (
     id UUID PRIMARY KEY,
     session_id UUID NOT NULL,
+    connection_id UUID NULL,
     recorded_at TIMESTAMPTZ NOT NULL,
-    source STRING NULL,
+    source STRING NOT NULL,
+    level STRING NOT NULL,
     event STRING NOT NULL,
-    code STRING NULL,
-    text STRING NULL,
-    run_id UUID NULL,
-    INDEX unlinked_errors_recorded_at (recorded_at),
-    INDEX unlinked_errors_session (session_id)
+    signature STRING NOT NULL,
+    category STRING NOT NULL,
+    period STRING NOT NULL CHECK (period IN ('before_video', 'during_video', 'after_end', 'no_connection')),
+    round_id UUID NULL,
+    INDEX client_events_session (session_id),
+    INDEX client_events_connection (connection_id),
+    INDEX client_events_category (category, recorded_at)
 );
 
--- pipeline_runs: one row per round: when, running/ok/failed, how many sessions, the newest event it covered, and the error if any.
-CREATE TABLE IF NOT EXISTS pipeline_runs (
-    run_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+-- processed_sessions: which sessions the pipeline has classified, up to which event. A session is processed again when newer events arrive.
+CREATE TABLE IF NOT EXISTS processed_sessions (
+    session_id UUID PRIMARY KEY,
+    last_event_at TIMESTAMPTZ NOT NULL,
+    closed_by STRING NOT NULL CHECK (closed_by IN ('session_ended', 'inactive')),
+    round_id UUID NULL,
+    INDEX processed_sessions_last (last_event_at)
+);
+
+-- pipeline_rounds: one row per round: when it started and finished, running/ok/failed, how many sessions it saved, and the error if any.
+CREATE TABLE IF NOT EXISTS pipeline_rounds (
+    round_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     finished_at TIMESTAMPTZ NULL,
     status STRING NOT NULL CHECK (status IN ('running', 'ok', 'failed')),
-    -- true = every session processed again (first build or the scheduled rebuild).
-    full_rebuild BOOL NOT NULL DEFAULT false,
     sessions INT8 NOT NULL DEFAULT 0,
-    -- The newest raw event when the round started; the next round re-reads from here minus LATE_EVENTS_MINUTES.
-    processed_until TIMESTAMPTZ NULL,
-    source_table STRING NULL,
-    rules_version STRING NULL,
     error STRING NULL
-);
-
-ALTER TABLE client_errors ADD COLUMN IF NOT EXISTS run_id UUID NULL;
-ALTER TABLE unlinked_errors ADD COLUMN IF NOT EXISTS run_id UUID NULL;
-ALTER TABLE unlinked_errors ADD COLUMN IF NOT EXISTS source STRING NULL;
-ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS source_table STRING NULL;
-ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS rules_version STRING NULL;
-
--- Older layouts: the breakdown columns are dropped (their index goes with them) and the new columns and indexes are made once. Safe to run again.
-ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_group CASCADE;
-ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_event CASCADE;
-ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_code CASCADE;
-ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_text CASCADE;
-ALTER TABLE client_connections DROP COLUMN IF EXISTS decided_level CASCADE;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS first_frame_at TIMESTAMPTZ NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS disconnected_at TIMESTAMPTZ NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS disconnects INT8 NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS warnings INT8 NULL;
-ALTER TABLE client_connections ADD COLUMN IF NOT EXISTS ws_disconnects INT8 NULL;
-CREATE INDEX IF NOT EXISTS client_connections_by_first_at ON client_connections (first_at)
-    STORING (last_at, events, connected, success_at, has_error, first_frame_at, disconnects);
-DROP INDEX IF EXISTS client_connections@client_connections_first_at;
-ALTER TABLE client_errors ADD COLUMN IF NOT EXISTS period STRING NULL;
-CREATE INDEX IF NOT EXISTS client_errors_period ON client_errors (period, event);
-
-CREATE TABLE IF NOT EXISTS pipeline_sessions (
-    session_id UUID PRIMARY KEY,
-    source_events INT8 NOT NULL,
-    source_last_at TIMESTAMPTZ NOT NULL,
-    run_id UUID NULL
 );

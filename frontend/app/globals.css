@@ -212,3 +212,28 @@ a.row:hover { background: var(--surface-2); }
 /* Recorded milestones are neutral; error and warning colours reflect only the raw level. */
 .errors-card > .muted { padding: 0 22px; }
 .pill.quiet { white-space: normal; }
+
+/* Tables (ended by an error, problem patterns, by day) */
+.table { width: 100%; border-collapse: separate; border-spacing: 0; margin-top: 16px; overflow: hidden; font-size: 14px; }
+.table th { text-align: left; font-weight: 500; color: var(--text-2); font-size: 12px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+.table td { padding: 11px 18px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.table tbody tr:first-child td { border-top: 0; }
+.table td:not(:first-child), .table th:not(:first-child) { text-align: right; }
+.table tbody tr:hover { background: var(--surface-2); }
+.num-link { color: var(--blue); font-weight: 600; }
+.num-link.bad { color: var(--bad); }
+.num-link:hover { text-decoration: underline; }
+
+/* Warnings and errors: categories that open to their signatures */
+.problems { margin-top: 16px; overflow: hidden; }
+.problem-row { display: grid; grid-template-columns: minmax(0, 1fr) repeat(5, 104px); gap: 12px; align-items: center; padding: 11px 18px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.problem-row > span:not(:first-child), .problem-row > a { text-align: right; }
+.problem-head { color: var(--text-2); font-size: 12px; border-bottom: 1px solid var(--line); }
+.problems details + details { border-top: 1px solid var(--line); }
+.problems summary { list-style: none; cursor: pointer; }
+.problems summary::-webkit-details-marker { display: none; }
+.problems summary:hover { background: var(--surface-2); }
+.problems details[open] .disclosure-arrow { transform: rotate(90deg); }
+.signature-row { background: var(--surface-2); font-size: 13px; }
+.signature-row .mono { padding-left: 26px; word-break: break-word; }
+@media (max-width: 900px) { .problem-row { grid-template-columns: minmax(0, 1fr) repeat(5, 64px); } }
