@@ -16,7 +16,7 @@ const SOURCE_TABLE = tableParts.join(".");
 const db = new pg.Client({ host: process.env.ANALYTICS_DB_HOST ?? "127.0.0.1", port: Number(process.env.ANALYTICS_DB_PORT ?? 26257), database: SOURCE_DATABASE, user: process.env.ANALYTICS_DB_USER ?? "root", password: process.env.ANALYTICS_DB_PASSWORD, statement_timeout: 60000 });
 let failures = 0;
 
-type Ev = { id: string; source: string; message: string | null; level: string; us: string; eid: string; payload: Record<string, unknown> | null; event_type: string; message: string | null };
+type Ev = { id: string; source: string; message: string | null; level: string; us: string; eid: string; payload: Record<string, unknown> | null; event_type: string };
 const str = (v: unknown) => (v === undefined || v === null ? null : String(v));   // A payload value as text, or null when missing (as ->> returns it)
 const nameOf = (e: Ev) => str(e.payload?.event) ?? e.event_type;                 // payload.event, else event_type
 const later = (x: Ev, y: Ev) => BigInt(x.us) > BigInt(y.us) || (x.us === y.us && x.eid > y.eid);   // True when x comes after y (microseconds, then id)
@@ -65,7 +65,7 @@ async function independent(range: Range) {   // Builds every number's set of con
     WHERE connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now() AND source = 'client' AND coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success'`);
   const connected = new Set(wins.map((w) => w.id).filter((id) => scope.has(id)));
 
-  const { rows: errs } = await db.query<{ id: string; payload: Record<string, unknown> | null; event_type: string }>(`
+  const { rows: errs } = await db.query<{ id: string; payload: Record<string, unknown> | null; event_type: string; message: string | null }>(`
     SELECT session_id::STRING || '/' || connection_id::STRING AS id, payload, event_type::STRING AS event_type, message
     FROM ${SOURCE_TABLE} WHERE level = 'error' AND connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now()`);
   const signatures = new Map<string, { event: string; code: string | null; text: string | null; category: Category; ids: Set<string>; events: number }>();
