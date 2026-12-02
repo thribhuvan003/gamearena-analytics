@@ -1,5 +1,5 @@
 # config.py: every pipeline setting in one place, read from ANALYTICS_* environment variables, with local defaults. Used by every other pipeline module.
-# Every name starts with ANALYTICS_, so another tool's DB_NAME, EVENTS_TABLE, BATCH_SIZE... never changes this pipeline.
+# Every name starts with ANALYTICS_, so the old gamearena-pipeline's DB_NAME, EVENTS_TABLE, BATCH_SIZE... never change this project.
 
 import os
 import re

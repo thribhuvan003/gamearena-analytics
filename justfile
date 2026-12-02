@@ -48,18 +48,13 @@ check:
     {{python}} -c "from pipeline.config import check_local_docker; check_local_docker(check_source=True)"
     {{db}} < database/check.sql
 
-# The five outcomes, errors by family and error patterns
+# The five outcomes, errors by family, error patterns and unlinked errors
 report:
     {{db}} < database/reports/report.sql
 
-# Unit tests for the pipeline rules and classification, and for the dashboard's sign-in rules (no database needed)
+# Unit tests for the pipeline rules and classification (no database needed)
 test:
     {{python}} -m unittest discover -s pipeline/tests -t .
-    npm run test:auth
-
-# Create the pipeline's restricted database user: reads the raw telemetry, writes only its own tables (admin, once, after setup)
-grants:
-    {{sql}} < database/grants.sql
 
 # Install the locked Node dependencies (backend + frontend)
 install:

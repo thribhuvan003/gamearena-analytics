@@ -3,24 +3,15 @@
 // Used by frontend/ and backend/verify.ts. A number's count and its list share one WHERE (cohortWhere).
 
 import pg from "pg";
-import { readFileSync } from "node:fs";
 
 // One small pool to the derived database; settings can be overridden with ANALYTICS_DB_* environment variables (same as the pipeline).
-// A remote database must verify the server certificate (ANALYTICS_DB_SSLMODE=verify-full, ANALYTICS_DB_SSLROOTCERT = the CA file).
-const dbHost = process.env.ANALYTICS_DB_HOST ?? "127.0.0.1";
-const localDb = ["127.0.0.1", "localhost", "::1"].includes(dbHost);
-const sslMode = process.env.ANALYTICS_DB_SSLMODE ?? (localDb ? "disable" : "verify-full");
-if (!["disable", "verify-full"].includes(sslMode) || (!localDb && sslMode === "disable")) throw new Error("Use ANALYTICS_DB_SSLMODE=verify-full for a remote database.");
 const pool = new pg.Pool({
-  host: dbHost,
+  host: process.env.ANALYTICS_DB_HOST ?? "127.0.0.1",
   port: Number(process.env.ANALYTICS_DB_PORT ?? 26257),
   database: process.env.ANALYTICS_DB_NAME ?? "gamearena_derived",
   user: process.env.ANALYTICS_DB_USER ?? "root",
   password: process.env.ANALYTICS_DB_PASSWORD,
-  ssl: sslMode === "verify-full" ? {
-    rejectUnauthorized: true,
-    ...(process.env.ANALYTICS_DB_SSLROOTCERT ? { ca: readFileSync(process.env.ANALYTICS_DB_SSLROOTCERT, "utf8") } : {}),
-  } : false,
+  ssl: false,
   max: 5,
   connectionTimeoutMillis: 5000,
   statement_timeout: 60000,

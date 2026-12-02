@@ -1,4 +1,4 @@
-# GameArena Dashboard
+# GameArena Analytics
 
 One pipeline and one dashboard for GameArena client connections. The pipeline records three things separately for every client connection: **milestones** (what actually happened), **errors** (what went wrong, by family and exact message) and **patterns** (error order, reconnects, possible rejoins). From those it gives each connection exactly one of five outcomes. Every number on the dashboard opens the exact connections behind it, and every connection opens its raw timeline.
 
@@ -28,28 +28,8 @@ Then, in two terminals:
 
 ```bash
 just live       # terminal 1: the pipeline, a round every 30 s (Ctrl+C stops it)
-just dev        # terminal 2: the dashboard at http://127.0.0.1:3000 (local preview: no sign-in, this machine only)
+just dev        # terminal 2: the dashboard at http://127.0.0.1:3000
 ```
-
-The first `just run` or `just live` classifies all history (about 20 s for 6,500 sessions). After that each round only classifies the sessions that are new or changed, so the dashboard keeps up as data arrives (it refreshes itself every 30 s).
-
-## Sign-in (any server other than `just dev`)
-
-The dashboard uses Google sign-in (Better Auth) with an email allowlist. `just dev` is a local preview without sign-in that only answers on localhost. A built server (`npm run build` then `npm run start`), or `just dev` with `AUTH_MODE=better-auth`, refuses to serve until all of these are set, for example in `.env.local` (git-ignored):
-
-| Setting | What it is |
-| --- | --- |
-| `APP_BASE_URL` | The dashboard's address, e.g. `https://analytics.example.com` (HTTPS unless it is this machine) |
-| `BETTER_AUTH_SECRET` | 32 or more random characters |
-| `AUTH_DATABASE_URL` | A Postgres-compatible database for logins only (not the analytics data) |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | The Google OAuth client |
-| `AUTH_ALLOWED_EMAILS` | Comma-separated verified emails that may see the dashboard |
-
-Run `npm run auth:migrate` once to create the login tables, and `npm run test:auth` to test the sign-in rules. A remote analytics database also needs `ANALYTICS_DB_SSLMODE=verify-full` and `ANALYTICS_DB_SSLROOTCERT` (the dashboard refuses an unencrypted remote connection).
-
-## Deploying the pipeline
-
-The `Dockerfile` builds the pipeline image, and `deploy/pipeline.yaml` runs it in Kubernetes (one pod, a round every 30 s). `database/grants.sql` creates its own database user, which can read the raw telemetry and write only its 4 tables. Step by step: [deploy/README.md](deploy/README.md).
 
 ## Commands
 
@@ -63,8 +43,7 @@ The `Dockerfile` builds the pipeline image, and `deploy/pipeline.yaml` runs it i
 | `just status` | Outcomes, errors no rule names yet, sessions waiting, last rounds |
 | `just check` | Re-derive the results from raw telemetry in SQL and compare |
 | `just report` | Outcomes, errors by family and error patterns in the terminal |
-| `just test` | Unit tests for the rules and classification, and for the sign-in rules |
-| `just grants` | Create the pipeline's restricted database user (admin, once) |
+| `just test` | Unit tests for the rules and classification |
 | `just install` / `just dev` | Install Node dependencies / start the dashboard |
 | `just verify` / `just typecheck` | Dashboard numbers vs lists and raw / type-check |
 
@@ -120,7 +99,6 @@ Streaming quality statistics are not used.
 | `ANALYTICS_DB_HOST` / `ANALYTICS_DB_PORT` | `127.0.0.1` / `26257` | pipeline, backend |
 | `ANALYTICS_DB_NAME` | `gamearena_derived` (must not be the source database) | pipeline, backend, just |
 | `ANALYTICS_DB_USER` / `ANALYTICS_DB_PASSWORD` | `root` / unset (local only) | pipeline, backend |
-| `ANALYTICS_DB_SSLMODE` / `ANALYTICS_DB_SSLROOTCERT` | `disable` locally (`verify-full` + CA file for a remote database) | pipeline, backend |
 | `ANALYTICS_EVENTS_TABLE` | `gamearena_analytics.public.session_telemetry_events` (database.schema.table) | pipeline, backend (timeline), verify |
 | `ANALYTICS_BATCH_SIZE` | `200` sessions | pipeline |
 | `ANALYTICS_WAIT_SECONDS` | `30` | pipeline |
@@ -148,13 +126,11 @@ backend/
   queries.ts           every SQL the dashboard runs; a number and its list share one WHERE
   verify.ts            every number vs its list; totals and lifecycles vs raw telemetry
 frontend/            Next.js dashboard
-  app/                 page, layout, styles, sign-in page, /api/auth
-  components/          Outcomes (the tree, with ErrorFamilies inside), side sheet, connection page with its timeline, auth/ buttons
-  lib/                 URL state (links.ts), screen text (format.ts), auth/ (sign-in rules and checks)
-  proxy.ts             runs before every request: sign-in and the email allowlist (or the local preview)
-  scripts/             auth-migrate.ts (npm run auth:migrate)
-database/grants.sql  the pipeline's restricted database user
-Dockerfile           the pipeline image (deploy/pipeline.yaml runs it; deploy/README.md says how)
+  app/                 page, layout, styles
+  components/          Outcomes (the tree, with ErrorFamilies inside), side sheet, connection page with its timeline
+  lib/                 URL state (links.ts), screen text (format.ts)
 justfile             every command
 .vscode/settings.json  hides node_modules, .next and __pycache__ in the editor (all git-ignored)
 ```
+
+The pipeline's classification (rules, classify, check and reports) was written in the former `gamearena-pipeline` repository's `outcome-pipeline` branch, which is now archived.

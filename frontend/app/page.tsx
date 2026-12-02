@@ -5,9 +5,6 @@ import AutoRefresh from "@/components/AutoRefresh";
 import DateFilter from "@/components/DateFilter";
 import Outcomes from "@/components/Outcomes";
 import Sheet from "@/components/Sheet";
-import SignOut from "@/components/auth/SignOut";
-import { requireDashboardAccess } from "@/lib/auth/access";
-import { localPreview } from "@/lib/auth/policy";
 import { formatClock, formatNumber } from "@/lib/format";
 import { readRange, readView } from "@/lib/links";
 import { getDataDays, getRounds } from "@backend/queries";
@@ -15,7 +12,6 @@ import { getDataDays, getRounds } from "@backend/queries";
 export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
 
 export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {   // Reads dates and sheet state from the URL and renders the page. Called by Next.js on every visit to /
-  await requireDashboardAccess();   // signed in with an allowed email (or the local preview), checked again behind the proxy
   const params = await searchParams;
   const range = readRange(params);
   const view = readView(params);
@@ -36,10 +32,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
             {rounds.lastOk?.finished_at ? `Last completed pipeline run ${formatClock(rounds.lastOk.finished_at).slice(0, 16)} UTC (${formatNumber(rounds.lastOk.sessions)} sessions classified)` : "The pipeline has not completed a run yet"}
           </p>
         </div>
-        <div className="head-actions">
-          <DateFilter range={range} first={days.first} last={days.last} />
-          {!localPreview() && <SignOut />}
-        </div>
+        <DateFilter range={range} first={days.first} last={days.last} />
       </header>
 
       {latest && latest.status !== "ok" && <p className="note" role="status">Latest pipeline round: {latest.status}{latest.error ? ` (${latest.error})` : ""}. Numbers may be incomplete until a round finishes.</p>}

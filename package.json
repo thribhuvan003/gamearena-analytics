@@ -1,5 +1,5 @@
 {
-  "name": "gamearena-dashboard",
+  "name": "gamearena-analytics",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -7,12 +7,9 @@
     "build": "next build frontend",
     "start": "next start frontend -H 127.0.0.1",
     "typecheck": "tsc -p frontend --noEmit",
-    "verify": "node --experimental-strip-types --no-warnings backend/verify.ts",
-    "test:auth": "node --experimental-strip-types --no-warnings --test frontend/lib/auth/policy.test.ts",
-    "auth:migrate": "node --experimental-strip-types --no-warnings --env-file-if-exists=.env.local frontend/scripts/auth-migrate.ts"
+    "verify": "node --experimental-strip-types --no-warnings backend/verify.ts"
   },
   "dependencies": {
-    "better-auth": "1.7.28",
     "next": "16.4.6",
     "pg": "8.23.1",
     "react": "19.3.0",
