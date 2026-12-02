@@ -1,88 +1,73 @@
-# justfile: every command for the pipeline (Python), the database (SQL) and the dashboard (Next.js), run from the repo root, on Linux and Windows.
+# justfile: every command for the pipeline (Python), the database (SQL), the backend and the frontend (Node), run from the repo root.
 
 set windows-shell := ["cmd.exe", "/C"]
 
 python := if os_family() == "windows" { "python" } else { "python3" }
 
-db := "docker exec -i cockroachdb ./cockroach sql --insecure -d gamearena_analytics --format=table"
+# The derived database (same setting and default as pipeline/config.py); the SQL runs inside the local cockroachdb container.
+database := env_var_or_default("ANALYTICS_DB_NAME", "gamearena_derived")
+sql := "docker exec -i cockroachdb ./cockroach sql --insecure --format=table"
+db := sql + " -d " + database
 
 # List the commands
 default:
     @just --list
 
-# Create the five generated tables if missing
+# Create the derived database and its tables if missing (safe to run again); refuses the source database
 setup:
+    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
+    {{sql}} -e "CREATE DATABASE IF NOT EXISTS {{database}}"
     {{db}} < database/setup.sql
 
-# Process sessions with new events once (just run 20 = at most 20)
-run n="":
-    {{python}} -m pipeline run --once {{ if n == "" { "" } else { "--limit " + n } }}
+# Classify the sessions that are ready (ended and quiet, or inactive), once
+run:
+    {{python}} -m pipeline run --once
 
-# Run continuously until Ctrl+C
+# Run the pipeline continuously (a round every ANALYTICS_WAIT_SECONDS) until Ctrl+C
 live:
     {{python}} -m pipeline run
 
-# Process every session again: facts, error copies and tags. Run it nightly: it also catches events stored over LATE_EVENTS_MINUTES late
-rebuild:
-    {{python}} -m pipeline run --all
+# Compare every session with what was saved and classify the changed ones (finds late events with old timestamps)
+reconcile:
+    {{python}} -m pipeline run --full
 
-# Show processing status
+# Drop the pipeline's four tables in the derived database only (never the raw telemetry); run just setup after
+reset:
+    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
+    {{db}} -e "DROP TABLE IF EXISTS client_events, client_outcomes, processed_sessions, pipeline_rounds"
+
+# Start over: drop the derived tables, create them again and classify every ready session
+rebuild: reset setup reconcile
+
+# Show the outcomes, errors no rule names yet, sessions waiting and the last rounds
 status:
     {{python}} -m pipeline status
 
-# Create the pipeline's own database user: reads the app's tables, writes only its own (run once, as admin)
-grants:
-    {{db}} < database/grants.sql
-
-# Validate the results
+# Compare the derived tables with the raw telemetry (every missing / extra / wrong count must be 0)
 check:
+    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker(check_source=True)"
     {{db}} < database/check.sql
 
-# Four main analytics summaries
+# The five outcomes, errors by family, error patterns and unlinked errors
 report:
     {{db}} < database/reports/report.sql
 
-# Daily session and connection outcomes
-trends:
-    {{db}} < database/reports/trends.sql
-
-# Detailed errors recorded for failed sessions
-errors:
-    {{db}} < database/reports/errors.sql
-
-# How complete the data is and what each result rests on (counts only; needs gamearena_source)
-profile:
-    {{db}} < database/reports/profile.sql
-
-# Check the tagging rules on small made-up sessions (no database needed)
+# Unit tests for the pipeline rules and classification (no database needed)
 test:
-    {{python}} -m unittest discover -s pipeline/tests
+    {{python}} -m unittest discover -s pipeline/tests -t .
 
-# Test the pipeline's production behaviour (late events, restarts, rebuilds, permissions) in a throwaway database
-integration:
-    {{python}} pipeline/tests/integration.py
+# Install the locked Node dependencies (backend + frontend)
+install:
+    npm ci
 
-# Preview ten rows from each generated table
-tables:
-    {{db}} < database/reports/tables.sql
+# Start the dashboard at http://127.0.0.1:3000
+dev:
+    npm run dev
 
-# Inspect the raw data (tables, columns, event names)
-explore:
-    {{db}} < database/reports/explore.sql
+# Recount every dashboard number from the raw telemetry and check it, drill-downs included
+verify:
+    npm run verify
 
-# Open the SQL shell (\q to leave)
-sql:
-    docker exec -it cockroachdb ./cockroach sql --insecure -d gamearena_analytics
-
-# Install the locked dashboard dependencies once, or when the lockfile changes
-dashboard-install:
-    cd dashboard && npm ci
-
-# Start the dashboard at http://localhost:3000 (Ctrl+C stops it)
-dashboard:
-    cd dashboard && npm run dev
-
-# Clear the generated tables (raw telemetry is not touched)
-[confirm("Delete every row in session_tags, connection_tags, pipeline_runs, session_facts and error_events?")]
-reset:
-    {{db}} -e "DELETE FROM session_tags WHERE true; DELETE FROM connection_tags WHERE true; DELETE FROM pipeline_runs WHERE true; DELETE FROM session_facts WHERE true; DELETE FROM error_events WHERE true;"
+# Type-check the backend and frontend
+typecheck:
+    npm run typecheck

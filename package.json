@@ -1,0 +1,25 @@
+{
+  "name": "gamearena-analytics",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev frontend -H 127.0.0.1",
+    "build": "next build frontend",
+    "start": "next start frontend -H 127.0.0.1",
+    "typecheck": "tsc -p frontend --noEmit",
+    "verify": "node --experimental-strip-types --no-warnings backend/verify.ts"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "pg": "8.23.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/pg": "8.23.1",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5"
+  }
+}

@@ -1,0 +1,111 @@
+// links.ts: the URL holds everything (dates, which list is open, which connection). Used by app/page.tsx, every component that links, and backend/verify.ts.
+
+import { FAMILIES, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
+
+const LISTS = ["all", "video", "outcome", "step", "errors"] as const;
+
+// What the side sheet shows: a list (list + its filters + page) or one connection from it (sess + conn + epage). Empty = closed.
+export type View = {
+  list?: (typeof LISTS)[number];
+  video?: "1" | "0";
+  outcome?: string;
+  step?: string;
+  fam?: string;
+  sig?: string;
+  page?: number;
+  sess?: string;
+  conn?: string;
+  epage?: number;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isUuid(value: string | undefined): value is string {   // True for a full UUID; checked before an ID from the URL reaches SQL. Called by components/Sheet.tsx
+  return value !== undefined && UUID.test(value);
+}
+
+function realDay(value: unknown): string | null {   // A real "YYYY-MM-DD" day, else null (2026-02-31 does not read back the same). Called by readRange
+  if (typeof value !== "string" || !DAY.test(value)) return null;
+  const parsed = new Date(value + "T00:00:00Z");
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? value : null;
+}
+
+export function readRange(params: Record<string, string | string[] | undefined>): Range {   // The from/to days from the URL; anything that isn't a real day is ignored. Called by app/page.tsx
+  return { from: realDay(params.from), to: realDay(params.to) };
+}
+
+function oneOf<T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {   // The value if it is one of the allowed ones, else undefined. Called by readView and toCohort
+  return allowed.includes(value as T) ? (value as T) : undefined;
+}
+
+export function readView(params: Record<string, string | string[] | undefined>): View {   // The sheet state from the URL, keeping only single values, known lists and whole page numbers. Called by app/page.tsx
+  const text = (key: string) => (typeof params[key] === "string" ? (params[key] as string) : undefined);   // A single text value from the URL, else undefined
+  const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
+  return {
+    list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
+    fam: text("fam"), sig: text("sig"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+  };
+}
+
+export function toCohort(view: View): Cohort | null {   // The connection list a URL asks for, or null if the URL is incomplete or unknown. Called by components/Sheet.tsx and backend/verify.ts
+  const video = view.video === undefined ? undefined : view.video === "1";
+  switch (view.list) {
+    case "all":
+      return { kind: "all" };
+    case "video":
+      return video === undefined ? null : { kind: "video", video };
+    case "outcome": {
+      const outcome = oneOf(view.outcome, OUTCOMES);
+      return outcome ? { kind: "outcome", outcome } : null;
+    }
+    case "step": {
+      const step = oneOf(view.step, STEPS);
+      return step ? { kind: "step", step } : null;
+    }
+    case "errors":
+      return errorsCohort(video, view.fam, view.sig);
+    default:
+      return null;
+  }
+}
+
+function errorsCohort(video: boolean | undefined, fam: string | undefined, sig: string | undefined): Cohort | null {   // The errors list (video or not, optional family, optional exact error within it), or null if a part is invalid. Called by toCohort
+  if (video === undefined) return null;
+  if (fam === undefined) return sig === undefined ? { kind: "errors", video } : null;
+  const family = oneOf(fam, FAMILIES);
+  if (!family) return null;
+  if (sig === undefined) return { kind: "errors", video, family };
+  return sig.length > 0 && sig.length <= 1000 ? { kind: "errors", video, family, signature: sig } : null;   // reaches SQL only as a parameter
+}
+
+export function cohortView(cohort: Cohort): View {   // The URL part that opens a cohort's list. Called by every component that shows a number, and backend/verify.ts
+  switch (cohort.kind) {
+    case "all":
+      return { list: "all" };
+    case "video":
+      return { list: "video", video: cohort.video ? "1" : "0" };
+    case "outcome":
+      return { list: "outcome", outcome: cohort.outcome };
+    case "step":
+      return { list: "step", step: cohort.step };
+    case "errors":
+      return { list: "errors", video: cohort.video ? "1" : "0", fam: cohort.family, sig: cohort.signature };
+  }
+}
+
+export function href(range: Range, view: View = {}): { pathname: "/"; query: Record<string, string> } {   // A dashboard link with these dates and sheet state (unset parts and page 0 left out). Called by every link on the page
+  const parts: Record<string, string | number | null | undefined> = { from: range.from, to: range.to, ...view };
+  const query: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parts)) {
+    if (value === undefined || value === null) continue;
+    if ((key === "page" || key === "epage") && value === 0) continue;
+    query[key] = String(value);
+  }
+  return { pathname: "/", query };
+}
+
+export function hrefString(range: Range, view: View = {}): string {   // The same link as text, for the Escape key's router.push. Called by components/Sheet.tsx
+  const query = new URLSearchParams(href(range, view).query).toString();
+  return query ? `/?${query}` : "/";
+}
