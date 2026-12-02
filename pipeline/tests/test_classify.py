@@ -100,7 +100,7 @@ class WhatCountsAsAnError(unittest.TestCase):
                              system(600, "client_disconnected"), system(600.1, "ws_error", level="warn", text=TIMEOUT)]
         rows, outcomes = run(events)
         self.assertEqual([row["category"] for row in rows], ["websocket_abnormal_close", "websocket_timeout"])
-        self.assertEqual(rows[0]["signature"], "ws_error · client websocket read failed: websocket: close 1006 (abnormal closure): unexpected EOF")
+        self.assertEqual(rows[0]["signature"], "client websocket read failed: websocket: close 1006 (abnormal closure): unexpected EOF")
         self.assertEqual(outcomes["client-1"]["outcome"], "video_with_errors")
 
     def test_error_after_disconnect_still_counts(self):
@@ -124,6 +124,14 @@ class WhatCountsAsAnError(unittest.TestCase):
     def test_a_connection_just_over_two_seconds_is_kept(self):
         _, outcomes = run([system(0, "client_connected"), system(2.5, "client_disconnected")])
         self.assertEqual(outcomes["client-1"]["outcome"], "no_video_without_errors")
+
+    def test_app_reports_are_grouped_by_their_code(self):
+        text = "WebSocket initialization failed: Unknown WebSocket error"
+        events = played() + [ev(30, "pipeline.connect.failure", level="error", code="500", text=text),
+                             ev(31, "pipeline.connection.dropped", level="error", code="500", text=text),
+                             ev(32, "webrtc.connection.state", level="error", state="failed"), system(60, "client_disconnected")]
+        rows, _ = run(events)
+        self.assertEqual([row["signature"] for row in rows], ["500", "500", "webrtc.connection.state · failed"])
 
     def test_error_keeps_the_client_stage(self):
         failure = ev(50, "webrtc.connection.state", level="error", state="failed")
@@ -173,13 +181,16 @@ class Rules(unittest.TestCase):
         for rule in rules.RULES:
             with self.subTest(rule=rule.category):
                 self.assertIn(rule.kind, ("error", "activity"))
-                self.assertIn(rule.family, rules.FAMILIES)
+                self.assertTrue(rule.family in rules.FAMILIES or (rule.family is None and rule.events == rules.PIPELINE))   # None: the family its message names
                 self.assertTrue(rule.reason)
 
     def test_pipeline_failures_get_a_family_from_their_text(self):
-        cases = [("websocket initialization failed: host not ready: no active connection after 30s", "uncategorized"),
-                 ("websocket connection lost and max retries exceeded", "websocket"),
-                 ("webrtc connection failed", "webrtc"), ("device resolution failed: failed to fetch", "uncategorized")]
+        cases = [("WebSocket initialization failed: Host not ready: no active connection after 30s", "websocket"),
+                 ("WebSocket initialization failed: Connect handshake timeout", "websocket"),
+                 ("WebSocket connection lost and max retries exceeded", "websocket"),
+                 ("WebRTC connection failed", "webrtc"), ("Session has ended", "uncategorized"),
+                 ("System info stage failed: System info request timeout - host not responding", "uncategorized"),
+                 ("device resolution failed: failed to fetch", "uncategorized")]
         for text, family in cases:
             with self.subTest(text=text):
                 self.assertEqual(rules.meaning(ev(1, "pipeline.connect.failure", level="error", code="500", text=text)).family, family)

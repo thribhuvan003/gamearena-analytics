@@ -70,7 +70,7 @@ After changing `pipeline/rules.py`, bump `RULES_VERSION`: the next run reclassif
 | Activity | `ws.disconnect`, `ws.reconnect.attempt`, ICE / WebRTC `disconnected`, server "use of closed network connection" | Reconnects and normal closes; a real failure is logged separately |
 | Fallback | No rule matches: a `failed` state, an event ending `.failure` / `.error` / `.exhausted` / `.failed`, or level error is an **error** (`uncategorized`, family from its name); any other warning is a warning; info is a fact | A new kind of failure is never hidden, and a new info event is never an error |
 
-Every error is shown **exactly as it was logged**: `event · state · code · message` from the payload, with only IP addresses and IDs masked so the same error groups together (e.g. `ws_error · client websocket read failed: websocket: close 1006 (abnormal closure): unexpected EOF`). Families: WebRTC (including ICE, part of the same connection), WebSocket, media. An error that belongs to none of them (e.g. `pipeline.connection.dropped · 400 · Session has ended`) is in **Uncategorized**. The rules' category names (`pipeline/rules.py`) are internal: they decide what is an error and its family, and are never shown.
+Every error is shown as it was logged: its `code · message` from the payload (e.g. `701 · STUN host lookup received error.`), or `event · state` when there is no message (e.g. `webrtc.connection.state · failed`). App reports (`pipeline.connect.failure`, `pipeline.connection.dropped`) are grouped by their code alone (`500`, `400`); each one's full message is in the connection's raw timeline. Only IP addresses and IDs are masked, so the same error groups together. Families: WebRTC (including ICE, part of the same connection), WebSocket, media, taken from the event name (`webrtc.` / `ice.`, `ws`, `media.`). An app report (`pipeline.connect.failure`, `pipeline.connection.dropped`) goes to the family its message starts with (`WebSocket initialization failed: …` is WebSocket, `WebRTC connection failed` is WebRTC). A message that names neither (`Session has ended`, `System info stage failed: …`) is **Uncategorized**. Every error is in exactly one family (`just check` checks it). The rules' category names (`pipeline/rules.py`) are internal: they decide what is an error and its family, and are never shown.
 
 **Per client connection** (`client_outcomes`):
 
@@ -86,6 +86,7 @@ Every error is shown **exactly as it was logged**: `event · state · code · me
 | No | Yes | any | No video, with errors |
 | No | No | any | No video, no recorded errors |
 
+- **How long it lasted**: connect to final disconnect, shown for every connection in the lists and on its page, and as a median for each no-video, no-error step (e.g. connections with no client events at all typically last about 11 s).
 - **Patterns**: error categories in first-seen order, reconnects, and a *possible* rejoin (it started within 10 s of another connection in its session disconnecting, a guess from timing).
 
 **Connection level only:** events with no connection ID are not stored or shown.

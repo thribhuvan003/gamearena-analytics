@@ -67,6 +67,17 @@ SELECT count(*) AS raw_events,
 FROM raw r
 LEFT JOIN client_events s ON s.id = r.id;
 
+-- Check 3b, the same logged error (event and message, as in the raw table) is always in one family, so it never shows up in two places.
+-- (Compared on the raw message: an app report is shown by its code alone, and one code can belong to different errors.)
+SELECT count(*) AS errors_in_two_families_wrong
+FROM (SELECT coalesce(r.payload->>'event', r.event_type::TEXT) AS event,
+             coalesce(r.payload->>'reason', r.payload->>'errorText', r.message, '') AS message
+      FROM client_events e
+      JOIN gamearena_analytics.public.session_telemetry_events r ON r.id = e.id
+      WHERE e.kind = 'error'
+      GROUP BY 1, 2
+      HAVING count(DISTINCT e.event_family) > 1);
+
 -- Check 4, processing: sessions whose events changed since they were classified (picked up by the next run once ready).
 SELECT count(*) AS processed_sessions,
        count(*) FILTER (WHERE r.events <> p.event_count OR r.last_event_at <> p.last_event_at) AS changed_since

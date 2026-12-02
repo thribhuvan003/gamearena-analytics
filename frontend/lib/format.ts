@@ -14,6 +14,14 @@ export function formatClock(value: Date): string {   // A timestamp -> "2026-10-
   return value.toISOString().slice(0, 23).replace("T", " ");
 }
 
+export function formatSeconds(seconds: number | null): string {   // 4.2 -> "4.2 s", 75 -> "1 min 15 s", 7456 -> "2 h 4 min"; null -> "not recorded". Called by components
+  if (seconds === null || Number.isNaN(seconds)) return "not recorded";
+  if (seconds < 10) return `${seconds.toFixed(1)} s`;
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
+  return `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min`;
+}
+
 export function shortId(id: string): string {   // A UUID's first 8 characters, for lists. Called by components
   return id.slice(0, 8);
 }

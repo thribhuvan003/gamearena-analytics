@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
 
 -- client_events: every event of a client connection that is not plain info, from any source (client, host or the server about that
 -- connection), with what it means. Events with no connection ID are not stored (connection level only). level = the original severity, stage = the client's stage when it happened (payload.stage), kind = what it means (error, activity, warning), event_family = webrtc, ice, websocket,
--- media, session or other, category = the rule that named it, else 'uncategorized', signature = event · state · code · normalized text.
+-- media, session or other, category = the rule that named it, else 'uncategorized', signature = the error as shown: an app report (pipeline.*) by its code alone, else code · message as logged (IPs and IDs masked), or event · state when there is no message.
 CREATE TABLE IF NOT EXISTS client_events (
     id UUID PRIMARY KEY,
     session_id UUID NOT NULL,

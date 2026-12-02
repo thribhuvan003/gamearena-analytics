@@ -53,7 +53,7 @@ export type Cohort =
 export type Overview = Record<"total" | "video" | "no_video" | Outcome | Step, string>;
 export type FamilyRow = { video: boolean; family: string; connections: string; occurrences: string };
 export type ErrorRow = { video: boolean; family: string; signature: string; connections: string };
-export type ConnectionRow = { session_id: string; connection_id: string; started_at: Date; video: boolean; outcome: Outcome; error_count: string };
+export type ConnectionRow = { session_id: string; connection_id: string; started_at: Date; video: boolean; outcome: Outcome; error_count: string; seconds: number | null };
 export type ConnectionDetail = ConnectionRow & { connected_at: Date | null; ice_gathered_at: Date | null; video_at: Date | null; disconnected_at: Date | null;
   client_sent: boolean; lifecycle_complete: boolean; reconnects: string; possible_rejoin_of: string | null };
 export type ConnectionEventRow = { kind: string; family: string; signature: string; stage: string | null; level: string; source: string; first_at: Date; times: string };
@@ -118,7 +118,8 @@ export async function listCohort(range: Range, cohort: Cohort, page: number): Pr
   const { where, params } = cohortWhere(cohort);
   const all = [range.from, range.to, ...params];
   return query<ConnectionRow>(`
-    SELECT c.session_id::STRING AS session_id, c.connection_id::STRING AS connection_id, c.started_at, c.video_at IS NOT NULL AS video, c.outcome, o.error_count::STRING AS error_count
+    SELECT c.session_id::STRING AS session_id, c.connection_id::STRING AS connection_id, c.started_at, c.video_at IS NOT NULL AS video, c.outcome, o.error_count::STRING AS error_count,
+           extract(epoch FROM o.disconnected_at - o.connected_at)::FLOAT8 AS seconds
     FROM ${CONNS}
     JOIN client_outcomes o ON o.connection_id = c.connection_id
     WHERE ${where}
@@ -155,6 +156,18 @@ export async function getErrors(range: Range): Promise<ErrorRow[]> {   // Connec
     ORDER BY 4 DESC`, [range.from, range.to]);
 }
 
+export async function getStepSeconds(range: Range): Promise<Partial<Record<Step, number>>> {   // Median time from connect to final disconnect for each no-video, no-error step. Called by frontend Outcomes.tsx
+  const rows = await query<{ step: Step; seconds: number }>(`
+    SELECT step, percentile_disc(0.5) WITHIN GROUP (ORDER BY seconds) AS seconds
+    FROM (SELECT CASE WHEN ${STEP_SQL.ice} THEN 'ice' WHEN ${STEP_SQL.client} THEN 'client' ELSE 'nothing' END AS step,
+                 extract(epoch FROM o.disconnected_at - o.connected_at)::FLOAT8 AS seconds
+          FROM ${CONNS}
+          JOIN client_outcomes o ON o.connection_id = c.connection_id
+          WHERE c.outcome = 'no_video_without_errors' AND o.connected_at IS NOT NULL AND o.disconnected_at IS NOT NULL)
+    GROUP BY step`, [range.from, range.to]);
+  return Object.fromEntries(rows.map((row) => [row.step, Number(row.seconds)]));
+}
+
 export async function getRounds(): Promise<{ latest?: Round; lastOk?: Round }> {   // The latest pipeline round and the last one that finished ok. Called by frontend page.tsx
   const rows = await query<Round>(`
     (SELECT started_at, finished_at, status, sessions::STRING AS sessions, error FROM pipeline_rounds ORDER BY started_at DESC LIMIT 1)
@@ -175,20 +188,20 @@ export async function getDataDays(): Promise<{ first: string | null; last: strin
 export async function getConnection(connectionId: string): Promise<ConnectionDetail | undefined> {   // One connection's milestones and outcome. Called by frontend ConnectionView.tsx
   const rows = await query<ConnectionDetail>(`
     SELECT session_id::STRING AS session_id, connection_id::STRING AS connection_id, started_at, video_at IS NOT NULL AS video, outcome, error_count::STRING AS error_count,
-           connected_at, ice_gathered_at, video_at, disconnected_at, client_sent, lifecycle_complete,
+           extract(epoch FROM disconnected_at - connected_at)::FLOAT8 AS seconds, connected_at, ice_gathered_at, video_at, disconnected_at, client_sent, lifecycle_complete,
            reconnects::STRING AS reconnects, possible_rejoin_of::STRING AS possible_rejoin_of
     FROM client_outcomes
     WHERE connection_id = $1`, [connectionId]);
   return rows[0];
 }
 
-export async function getConnectionEvents(connectionId: string): Promise<ConnectionEventRow[]> {   // One connection's classified events: each message once per stage, with when it was first logged and how many times. Called by frontend ConnectionView.tsx
+export async function getConnectionEvents(connectionId: string): Promise<ConnectionEventRow[]> {   // One connection's errors: each once per stage, with when it was first logged and how many times. Called by frontend ConnectionView.tsx
   return query<ConnectionEventRow>(`
     SELECT kind, event_family AS family, signature, stage, level, source, min(recorded_at) AS first_at, count(*)::STRING AS times
     FROM client_events
-    WHERE connection_id = $1
+    WHERE connection_id = $1 AND kind = 'error'
     GROUP BY kind, event_family, signature, stage, level, source
-    ORDER BY CASE kind WHEN 'error' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END, min(recorded_at)`, [connectionId]);
+    ORDER BY min(recorded_at)`, [connectionId]);
 }
 
 export const EVENT_PAGE_SIZE = 100;
