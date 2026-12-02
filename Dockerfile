@@ -1,4 +1,4 @@
-# Dockerfile: the pipeline only (python -m pipeline run). Settings come from environment variables (pipeline/config.py);
+# Dockerfile: the pipeline only (python -m pipeline run). Settings come from ANALYTICS_* environment variables (pipeline/config.py);
 # the database password comes from a secret, never from this image.
 FROM python:3.13-slim
 

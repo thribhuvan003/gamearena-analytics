@@ -1,27 +1,21 @@
--- grants.sql (just grants): the pipeline's own database user. Run once by an admin, after setup.sql.
--- Direct grants allow reads of the app's tables and writes of the 5 derived tables. Verify inherited privileges before deployment.
--- The names below are this laptop's. In production, replace gamearena_source / gamearena_analytics with the real databases
--- (EVENTS_TABLE and CLIENTS_TABLE in the pipeline's settings must name the same tables). Set the password separately:
---   ALTER USER gamearena_pipeline WITH PASSWORD '...';   (never in this file)
+-- grants.sql (just grants): the pipeline's own database user. Run once by an admin, after just setup.
+-- It reads the raw telemetry and writes only its 4 tables in its own database (gamearena_derived). The names below are this laptop's;
+-- in production replace them with the real ones (ANALYTICS_EVENTS_TABLE and ANALYTICS_DB_NAME in the pipeline's settings must match).
+-- Set the password separately:  ALTER USER gamearena_pipeline WITH PASSWORD '...'   (never in this file)
 
 CREATE USER IF NOT EXISTS gamearena_pipeline;
 
--- Shared permissions are left alone: CockroachDB lets every user create tables in a public schema by default, and changing
--- that affects every user, so it's the database owner's call. Best: give the pipeline's 5 tables their own database.
-
--- The app's tables: read only.
-GRANT CONNECT ON DATABASE gamearena_source TO gamearena_pipeline;
-GRANT SELECT ON TABLE gamearena_source.public.session_client_connections TO gamearena_pipeline;
+-- The raw telemetry: read only.
 GRANT CONNECT ON DATABASE gamearena_analytics TO gamearena_pipeline;
 GRANT SELECT ON TABLE gamearena_analytics.public.session_telemetry_events TO gamearena_pipeline;
 
--- The pipeline's tables: read and write rows (UPSERT needs INSERT and UPDATE; DELETE drops rows of sessions whose events are gone).
+-- The pipeline's tables: read and write rows. Each round deletes a batch of sessions' rows and inserts them again; rounds are updated when they finish.
+GRANT CONNECT ON DATABASE gamearena_derived TO gamearena_pipeline;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
-    gamearena_analytics.public.session_tags,
-    gamearena_analytics.public.connection_tags,
-    gamearena_analytics.public.session_facts,
-    gamearena_analytics.public.error_events,
-    gamearena_analytics.public.pipeline_runs
+    gamearena_derived.public.client_outcomes,
+    gamearena_derived.public.client_events,
+    gamearena_derived.public.processed_sessions,
+    gamearena_derived.public.pipeline_rounds
 TO gamearena_pipeline;
 
 -- Check what it can do, including grants it inherits through roles.

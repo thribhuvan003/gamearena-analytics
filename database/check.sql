@@ -1,215 +1,74 @@
--- check.sql (just check): recomputes every tag, reason and time in plain SQL and compares with the pipeline. Every *_wrong and
--- stale_* must be 0. It names this laptop's tables; elsewhere, replace session_telemetry_events and
--- gamearena_source.session_client_connections with EVENTS_TABLE and CLIENTS_TABLE.
+-- check.sql (just check): works the client-level results out again from the raw events in plain SQL, independently of the Python,
+-- and compares. Every *_missing, *_extra and *_wrong must be 0. Run in the derived database. The raw table below is the default
+-- ANALYTICS_EVENTS_TABLE, change it here if yours differs. The error test here is written separately from pipeline/rules.py on purpose:
+-- an error is level error, a 'failed' state, or the server's close 1006 / i/o timeout.
 
--- Check 1, sessions: the tags.py rules in SQL vs session_tags. no_end_event = never sent session_ended, so not tagged.
-WITH ended AS (
-    SELECT session_id, min(recorded_at) AS ended_at
-    FROM session_telemetry_events
-    WHERE event_type = 'session_ended'
-    GROUP BY session_id
+-- Check 1, connections: one outcome per client connection in a processed session, its milestones, its error flag and its outcome.
+WITH ev AS (
+    SELECT e.connection_id, e.session_id, e.recorded_at AS t, e.source::TEXT AS source, e.level::TEXT AS level,
+           coalesce(e.payload->>'event', e.event_type::TEXT) AS event, coalesce(e.payload->>'state', '') AS state, lower(coalesce(e.message, '')) AS message
+    FROM gamearena_analytics.public.session_telemetry_events e
+    JOIN processed_sessions p ON p.session_id = e.session_id
+    WHERE e.connection_role::TEXT = 'client' AND e.connection_id IS NOT NULL
 ),
-sessions AS (
-    SELECT s.session_id,
-           min(e.recorded_at) AS started_at,
-           CASE
-               WHEN bool_or(e.payload->>'event' = 'pipeline.connect.success') THEN 'connected'
-               WHEN bool_or(e.payload->>'event' = 'pipeline.connect.attempt') THEN 'failed'
-               ELSE 'no_attempt'
-           END AS tag,
-           bool_or(e.payload->>'event' = 'webrtc.connection.state' AND e.payload->>'state' = 'failed') AS video_failed,
-           bool_or(e.payload->>'event' = 'ice.connection.state' AND e.payload->>'state' = 'failed') AS network_failed,
-           bool_or(e.payload->>'event' = 'media.decode.error') AS decode_error,
-           bool_or(e.payload->>'event' = 'pipeline.connection.dropped') AS dropped,
-           bool_or(e.event_type = 'host_connected') AS host_joined,
-           bool_or(e.event_type = 'client_connected') AS client_joined
-    FROM ended s
-    JOIN session_telemetry_events e ON e.session_id = s.session_id
-    WHERE e.recorded_at <= s.ended_at
-    GROUP BY s.session_id
-),
-last_error AS (
-    SELECT DISTINCT ON (e.session_id) e.session_id, e.payload->>'phase' AS phase
-    FROM ended s
-    JOIN session_telemetry_events e ON e.session_id = s.session_id
-    WHERE e.payload->>'event' = 'pipeline.connect.failure'
-      AND e.recorded_at <= s.ended_at
-    ORDER BY e.session_id, e.recorded_at DESC, e.id DESC
+conn AS (
+    SELECT connection_id,
+           min(t) FILTER (WHERE event = 'client_connected') AS connected_at,
+           min(t) FILTER (WHERE event = 'media.first_decode' AND source = 'client') AS video_at,
+           max(t) FILTER (WHERE event = 'client_disconnected') AS disconnected_at,
+           coalesce(bool_or(level = 'error' OR state = 'failed'
+                            OR (event = 'ws_error' AND (message LIKE '%close 1006%' OR message LIKE '%i/o timeout%'))), false) AS has_errors
+    FROM ev
+    GROUP BY connection_id
 ),
 expected AS (
-    SELECT x.session_id,
-           x.started_at,
-           x.tag,
-           CASE
-               WHEN x.tag <> 'failed' THEN NULL
-               WHEN l.phase = 'pre-connect' THEN 'setup_error'
-               WHEN l.phase = 'connecting' THEN 'error_while_connecting'
-               WHEN l.phase IS NOT NULL THEN 'error_other'
-               WHEN x.video_failed THEN 'video_connection_failed'
-               WHEN x.network_failed THEN 'network_connection_failed'
-               WHEN x.decode_error THEN 'video_decode_error'
-               WHEN x.dropped THEN 'connection_dropped'
-               WHEN NOT (x.host_joined AND x.client_joined) THEN 'someone_never_joined'
-               ELSE 'no_video'
-           END AS reason
-    FROM sessions x
-    LEFT JOIN last_error l USING (session_id)
-)
-SELECT count(*) AS ended_sessions,
-       (SELECT count(DISTINCT session_id) FROM session_telemetry_events) - count(*) AS no_end_event,
-       count(t.session_id) AS tagged,
-       count(*) FILTER (WHERE t.session_id IS NULL) AS not_tagged_yet,
-       count(*) FILTER (WHERE t.tag <> x.tag) AS tags_wrong,
-       count(*) FILTER (WHERE t.session_id IS NOT NULL AND t.reason IS DISTINCT FROM x.reason) AS reasons_wrong,
-       count(*) FILTER (WHERE t.session_id IS NOT NULL AND t.started_at IS DISTINCT FROM x.started_at) AS dates_wrong
-FROM expected x
-LEFT JOIN session_tags t USING (session_id);
-
--- Check 2, client connections: the tags.py rules in SQL vs connection_tags (sessions_wrong = saved under another session).
-WITH ended AS (
-    SELECT session_id, min(recorded_at) AS ended_at
-    FROM session_telemetry_events
-    WHERE event_type = 'session_ended'
-    GROUP BY session_id
-),
-connections AS (
-    SELECT e.connection_id,
-           e.session_id,
-           min(e.recorded_at) AS started_at,
-           CASE
-               WHEN bool_or(e.payload->>'event' = 'pipeline.connect.success') THEN 'connected'
-               WHEN count(*) FILTER (WHERE e.source <> 'system') = 0 THEN 'unknown'
-               ELSE 'not_connected'
-           END AS tag,
-           min(e.recorded_at) FILTER (WHERE e.payload->>'event' = 'pipeline.connect.success') AS connected_at,
-           bool_or(e.payload->>'event' = 'webrtc.connection.state' AND 'connected' IN (e.payload->>'prev', e.payload->>'state')) AS webrtc_connected,
-           bool_or(e.payload->>'event' = 'webrtc.connection.state' AND e.payload->>'state' = 'failed') AS webrtc_failed,
-           bool_or(e.payload->>'event' = 'media.first_decode') AS decoded
-    FROM ended s
-    JOIN session_telemetry_events e ON e.session_id = s.session_id
-    WHERE e.connection_role = 'client'
-      AND e.connection_id IS NOT NULL
-      AND e.recorded_at <= s.ended_at
-    GROUP BY e.connection_id, e.session_id
-),
-expected AS (
-    SELECT c.connection_id,
-           c.session_id,
-           c.started_at,
-           c.connected_at,
-           c.tag,
-           CASE
-               WHEN c.tag <> 'not_connected' THEN NULL
-               WHEN NOT c.webrtc_connected AND c.webrtc_failed THEN 'webrtc_failed'
-               WHEN c.webrtc_connected AND NOT c.decoded THEN 'video_failure'
-               ELSE 'uncategorized'
-           END AS reason
-    FROM connections c
+    SELECT *, CASE WHEN video_at IS NOT NULL AND has_errors THEN 'video_with_errors'
+                   WHEN video_at IS NOT NULL AND connected_at <= video_at AND video_at <= disconnected_at THEN 'completed_without_errors'
+                   WHEN video_at IS NOT NULL THEN 'video_incomplete_without_errors'
+                   WHEN has_errors THEN 'no_video_with_errors'
+                   ELSE 'no_video_without_errors' END AS outcome
+    FROM conn
 )
 SELECT count(*) AS client_connections,
-       count(t.connection_id) AS tagged,
-       count(*) FILTER (WHERE t.connection_id IS NULL) AS not_tagged_yet,
-       count(*) FILTER (WHERE t.session_id <> x.session_id) AS sessions_wrong,
-       count(*) FILTER (WHERE t.tag <> x.tag) AS tags_wrong,
-       count(*) FILTER (WHERE t.connection_id IS NOT NULL AND t.reason IS DISTINCT FROM x.reason) AS reasons_wrong,
-       count(*) FILTER (WHERE t.started_at <> x.started_at) AS dates_wrong,
-       count(*) FILTER (WHERE t.connection_id IS NOT NULL AND t.connected_at IS DISTINCT FROM x.connected_at) AS connected_at_wrong
-FROM expected x
-LEFT JOIN connection_tags t USING (connection_id);
+       count(*) FILTER (WHERE o.connection_id IS NULL) AS outcomes_missing,
+       (SELECT count(*) FROM client_outcomes x WHERE NOT EXISTS (SELECT 1 FROM conn WHERE conn.connection_id = x.connection_id)) AS outcomes_extra,
+       count(*) FILTER (WHERE o.connected_at IS DISTINCT FROM c.connected_at OR o.video_at IS DISTINCT FROM c.video_at
+                          OR o.disconnected_at IS DISTINCT FROM c.disconnected_at) AS milestones_wrong,
+       count(*) FILTER (WHERE o.has_errors IS DISTINCT FROM c.has_errors) AS has_errors_wrong,
+       count(*) FILTER (WHERE o.outcome IS DISTINCT FROM c.outcome) AS outcome_wrong
+FROM expected c
+LEFT JOIN client_outcomes o ON o.connection_id = c.connection_id;
 
--- Check 3, facts: session_facts and error_events recounted from the raw events. sessions_missing is 0 after a run.
+-- Check 2, a clean connection has no linked error, and every outcome's error flag agrees with its stored error events.
+SELECT count(*) FILTER (WHERE o.outcome = 'completed_without_errors' AND e.connection_id IS NOT NULL) AS clean_with_errors_wrong,
+       count(*) FILTER (WHERE o.has_errors <> (e.connection_id IS NOT NULL)) AS error_flag_vs_events_wrong
+FROM client_outcomes o
+LEFT JOIN (SELECT DISTINCT connection_id FROM client_events WHERE kind = 'error' AND connection_id IS NOT NULL) e ON e.connection_id = o.connection_id;
+
+-- Check 3, events: every warn / error / failed event of a client connection is stored once (and nothing else but activity).
 WITH raw AS (
-    SELECT session_id,
-           count(*) AS events,
-           bool_or(event_type = 'session_ended') AS has_end,
-           count(*) FILTER (WHERE coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.attempt') AS attempts,
-           count(*) FILTER (WHERE event_type = 'client_reconnected') AS reconnects,
-           min(recorded_at) FILTER (WHERE coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.failure') AS first_failure,
-           max(recorded_at) FILTER (WHERE coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.failure') AS last_failure,
-           min(recorded_at) FILTER (WHERE coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success') AS first_success,
-           max(recorded_at) FILTER (WHERE coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success') AS last_success,
-           coalesce(max(recorded_at) FILTER (WHERE recorded_at <= now()), min(recorded_at)) AS last_event_at,
-           count(*) FILTER (WHERE level = 'error') AS errors
-    FROM session_telemetry_events
-    GROUP BY session_id
-),
-copied AS (
-    SELECT session_id, count(*) AS errors FROM error_events GROUP BY session_id
+    SELECT e.id
+    FROM gamearena_analytics.public.session_telemetry_events e
+    JOIN processed_sessions p ON p.session_id = e.session_id
+    WHERE e.connection_id IS NOT NULL AND e.connection_role::TEXT = 'client' AND (e.level::TEXT IN ('warn', 'error') OR e.payload->>'state' = 'failed')
 )
-SELECT count(*) AS sessions_with_events,
-       count(*) FILTER (WHERE f.session_id IS NULL) AS sessions_missing,
-       count(*) FILTER (WHERE f.events <> r.events OR f.has_end <> r.has_end OR f.attempts <> r.attempts OR f.reconnects <> r.reconnects) AS counts_wrong,
-       count(*) FILTER (WHERE f.first_failure IS DISTINCT FROM r.first_failure OR f.last_failure IS DISTINCT FROM r.last_failure
-                           OR f.first_success IS DISTINCT FROM r.first_success OR f.last_success IS DISTINCT FROM r.last_success
-                           OR f.last_event_at <> r.last_event_at) AS times_wrong,
-       count(*) FILTER (WHERE coalesce(c.errors, 0) <> r.errors) AS errors_wrong
+SELECT count(*) AS raw_events,
+       count(*) FILTER (WHERE s.id IS NULL) AS events_missing,
+       (SELECT count(*) FROM client_events x WHERE x.kind <> 'activity' AND NOT EXISTS (SELECT 1 FROM raw WHERE raw.id = x.id)) AS events_extra
 FROM raw r
-LEFT JOIN session_facts f USING (session_id)
-LEFT JOIN copied c USING (session_id);
+LEFT JOIN client_events s ON s.id = r.id;
 
--- Check 4, client details: device, OS, browser, access, the two milestones and what it logged, recomputed in SQL (token rules as tags.py client_labels).
-WITH expected AS (
-    SELECT t.connection_id,
-           CASE WHEN x.id IS NULL THEN 'No app record'
-                WHEN u ILIKE '%smart-tv%' OR u ILIKE '%smarttv%' OR u ILIKE '%tizen%' OR u ILIKE '%web0s%' OR u ILIKE '%webos%'
-                  OR u ILIKE '%crkey%' OR u ILIKE '%googletv%' OR u ILIKE '%android tv%' OR u ILIKE '%bravia%' OR u ILIKE '% aft%' THEN 'TV'
-                WHEN u ILIKE '%iphone%' OR u ILIKE '%ipod%' OR (u ILIKE '%android%' AND u ILIKE '%mobile%') THEN 'Phone'
-                WHEN u ILIKE '%ipad%' OR u ILIKE '%android%' THEN 'Tablet'
-                WHEN u ILIKE '%samsungbrowser%' AND u ILIKE '%x11%' THEN 'Samsung desktop mode (phone, tablet or DeX: unconfirmed)'
-                WHEN u ILIKE '%windows%' OR u ILIKE '%macintosh%' OR u ILIKE '%cros%' OR u ILIKE '%x11%' THEN 'Desktop'
-                ELSE 'Unknown' END AS device,
-           CASE WHEN x.id IS NULL THEN 'No app record'
-                WHEN u ILIKE '%tizen%' THEN 'Tizen (Samsung TV)'
-                WHEN u ILIKE '%android%' THEN 'Android'
-                WHEN u ILIKE '%iphone%' OR u ILIKE '%ipad%' OR u ILIKE '%ipod%' THEN 'iOS'
-                WHEN u ILIKE '%windows%' THEN 'Windows'
-                WHEN u ILIKE '%cros%' THEN 'ChromeOS'
-                WHEN u ILIKE '%macintosh%' THEN 'macOS'
-                WHEN u ILIKE '%linux%' THEN 'Linux'
-                ELSE 'Unknown' END AS os,
-           CASE WHEN x.id IS NULL THEN 'No app record'
-                WHEN u ILIKE '%edg/%' OR u ILIKE '%edga/%' OR u ILIKE '%edgios/%' THEN 'Edge'
-                WHEN u ILIKE '%; wv)%' THEN 'Android WebView (in-app)'
-                WHEN u ILIKE '%opr/%' THEN 'Opera'
-                WHEN u ILIKE '%samsungbrowser%' THEN 'Samsung Internet'
-                WHEN u ILIKE '%firefox%' OR u ILIKE '%fxios%' THEN 'Firefox'
-                WHEN u ILIKE '%crios%' OR u ILIKE '%chrome%' THEN 'Chrome'
-                WHEN u ILIKE '%safari%' THEN 'Safari'
-                WHEN (u ILIKE '%iphone%' OR u ILIKE '%ipad%' OR u ILIKE '%ipod%') AND u ILIKE '%applewebkit%' THEN 'iOS WebView (in-app)'
-                ELSE 'Unknown' END AS browser,
-           CASE WHEN x.id IS NULL THEN 'No app record' ELSE coalesce(x.auth_type::STRING, 'Unknown') END AS access,
-           EXISTS (SELECT 1 FROM session_telemetry_events e WHERE e.session_id = t.session_id AND e.connection_id = t.connection_id
-                     AND coalesce(e.payload->>'event', e.event_type::STRING) = 'ice.gathering.complete') AS gathered,
-           EXISTS (SELECT 1 FROM session_telemetry_events e WHERE e.session_id = t.session_id AND e.connection_id = t.connection_id
-                     AND coalesce(e.payload->>'event', e.event_type::STRING) = 'media.first_decode') AS decoded,
-           CASE WHEN EXISTS (SELECT 1 FROM session_telemetry_events e WHERE e.session_id = t.session_id AND e.connection_id = t.connection_id
-                               AND e.level = 'error' AND coalesce(e.payload->>'event', e.event_type::STRING) <> 'ice.candidate.error') THEN 'error'
-                WHEN EXISTS (SELECT 1 FROM session_telemetry_events e WHERE e.session_id = t.session_id AND e.connection_id = t.connection_id
-                               AND coalesce(e.payload->>'event', e.event_type::STRING) = 'ice.candidate.error') THEN 'ice_warning'
-                WHEN EXISTS (SELECT 1 FROM session_telemetry_events e WHERE e.session_id = t.session_id AND e.connection_id = t.connection_id
-                               AND e.level = 'warn') THEN 'warning'
-                ELSE 'nothing' END AS logged
-    FROM connection_tags t
-    LEFT JOIN (SELECT id, user_agent AS u, auth_type FROM gamearena_source.session_client_connections) x ON x.id = t.connection_id
-)
-SELECT count(*) AS client_connections,
-       count(*) FILTER (WHERE t.device IS DISTINCT FROM x.device OR t.os IS DISTINCT FROM x.os
-                          OR t.browser IS DISTINCT FROM x.browser OR t.access IS DISTINCT FROM x.access) AS labels_wrong,
-       count(*) FILTER (WHERE t.gathered IS DISTINCT FROM x.gathered OR t.decoded IS DISTINCT FROM x.decoded) AS milestones_wrong,
-       count(*) FILTER (WHERE t.logged IS DISTINCT FROM x.logged) AS logged_wrong
-FROM expected x
-JOIN connection_tags t USING (connection_id);
+-- Check 4, processing: sessions whose events changed since they were classified (picked up by the next run once ready).
+SELECT count(*) AS processed_sessions,
+       count(*) FILTER (WHERE r.events <> p.event_count OR r.last_event_at <> p.last_event_at) AS changed_since
+FROM processed_sessions p
+JOIN (SELECT session_id, count(*) AS events, max(recorded_at) AS last_event_at
+      FROM gamearena_analytics.public.session_telemetry_events GROUP BY session_id) r ON r.session_id = p.session_id;
 
--- Check 5, nothing extra: rows whose raw events are gone (a full rebuild removes them), the reverse of checks 1 to 4.
-SELECT
-    (SELECT count(*) FROM session_tags t
-     WHERE NOT EXISTS (SELECT 1 FROM session_telemetry_events e WHERE e.session_id = t.session_id AND e.event_type = 'session_ended')) AS stale_session_tags,
-    (SELECT count(*) FROM connection_tags t
-     WHERE NOT EXISTS (SELECT 1 FROM session_tags s WHERE s.session_id = t.session_id)
-        OR NOT EXISTS (SELECT 1 FROM session_telemetry_events e WHERE e.session_id = t.session_id AND e.connection_id = t.connection_id)) AS stale_connection_tags,
-    (SELECT count(*) FROM session_facts f
-     WHERE NOT EXISTS (SELECT 1 FROM session_telemetry_events e WHERE e.session_id = f.session_id)) AS stale_facts,
-    (SELECT count(*) FROM error_events x
-     WHERE NOT EXISTS (SELECT 1 FROM session_telemetry_events e WHERE e.id = x.id)) AS stale_errors,
-    (SELECT count(*) FROM error_events x JOIN session_telemetry_events e ON e.id = x.id
-     WHERE x.state IS DISTINCT FROM e.payload->>'state') AS error_states_wrong;
+-- Check 5, rules coverage (information, not a failure): errors and warnings no specific rule names yet.
+SELECT kind, event_family, signature, count(*) AS events, count(DISTINCT connection_id) AS connections
+FROM client_events
+WHERE category = 'uncategorized'
+GROUP BY kind, event_family, signature
+ORDER BY events DESC
+LIMIT 20;

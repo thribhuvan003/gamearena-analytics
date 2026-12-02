@@ -1,6 +1,6 @@
-# pipeline.yaml: the pipeline in Kubernetes: exactly one copy, checking for new events every 30 s, restarted if it stops.
+# pipeline.yaml: the pipeline in Kubernetes: exactly one copy, checking for ready sessions every 30 s, restarted if it stops.
 # Before applying: set the image, the namespace, the database host and table names (marked CHANGE), and create the secret:
-#   kubectl -n <namespace> create secret generic gamearena-pipeline-db --from-literal=DB_PASSWORD='...' --from-file=ca.crt=<cluster CA>
+#   kubectl -n <namespace> create secret generic gamearena-pipeline-db --from-literal=ANALYTICS_DB_PASSWORD='...' --from-file=ca.crt=<cluster CA>
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,8 +17,8 @@ spec:
     metadata:
       labels: { app: gamearena-pipeline }
     spec:
-      terminationGracePeriodSeconds: 120  # SIGTERM first: the pipeline cancels its query, stops like Ctrl+C and marks its run failed;
-                                          # if it is killed anyway, the next run closes the run left 'running'
+      terminationGracePeriodSeconds: 120  # SIGTERM first: the pipeline stops like Ctrl+C (an unfinished batch is rolled back) and marks its round failed;
+                                          # if it is killed anyway, the next start closes the round left 'running'
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -28,22 +28,21 @@ spec:
           image: REGISTRY/gamearena-pipeline:TAG   # CHANGE
           args: ["python", "-m", "pipeline", "run"]
           env:
-            - { name: DB_HOST, value: "cockroachdb-public" }   # CHANGE: the cluster's internal service name
-            - { name: DB_PORT, value: "26257" }
-            - { name: DB_NAME, value: "gamearena_analytics" }  # where the pipeline's 5 tables live
-            - { name: DB_USER, value: "gamearena_pipeline" }   # the user from database/grants.sql
-            - name: DB_PASSWORD
-              valueFrom: { secretKeyRef: { name: gamearena-pipeline-db, key: DB_PASSWORD } }
-            - { name: DB_SSLMODE, value: "verify-full" }
-            - { name: DB_SSLROOTCERT, value: "/certs/ca.crt" }
-            - { name: EVENTS_TABLE, value: "gamearena_analytics.public.session_telemetry_events" }          # CHANGE
-            - { name: CLIENTS_TABLE, value: "gamearena_source.public.session_client_connections" }         # CHANGE
-            - { name: WAIT_SECONDS, value: "30" }
-            - { name: BATCH_SIZE, value: "200" }
-            - { name: LATE_EVENTS_MINUTES, value: "60" }
-            - { name: REBUILD_HOURS, value: "24" }
-            - { name: PRUNE_EXPIRED_TELEMETRY, value: "0" }  # enable after owner confirms retention
-            - { name: STATEMENT_TIMEOUT_SECONDS, value: "600" }
+            - { name: ANALYTICS_DB_HOST, value: "cockroachdb-public" }   # CHANGE: the cluster's internal service name
+            - { name: ANALYTICS_DB_PORT, value: "26257" }
+            - { name: ANALYTICS_DB_NAME, value: "gamearena_derived" }    # the pipeline's own database with its 4 tables (just setup)
+            - { name: ANALYTICS_DB_USER, value: "gamearena_pipeline" }   # the user from database/grants.sql
+            - name: ANALYTICS_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: gamearena-pipeline-db, key: ANALYTICS_DB_PASSWORD } }
+            - { name: ANALYTICS_DB_SSLMODE, value: "verify-full" }
+            - { name: ANALYTICS_DB_SSLROOTCERT, value: "/certs/ca.crt" }
+            - { name: ANALYTICS_EVENTS_TABLE, value: "gamearena_analytics.public.session_telemetry_events" }   # CHANGE
+            - { name: ANALYTICS_WAIT_SECONDS, value: "30" }
+            - { name: ANALYTICS_BATCH_SIZE, value: "200" }
+            - { name: ANALYTICS_SETTLE_MINUTES, value: "10" }     # a session that ended is classified after 10 quiet minutes
+            - { name: ANALYTICS_INACTIVE_HOURS, value: "2" }      # one that never sent session_ended, after 2 quiet hours
+            - { name: ANALYTICS_LOOKBACK_HOURS, value: "24" }     # how far back each round compares sessions with what it saved
+            - { name: ANALYTICS_STATEMENT_TIMEOUT_SECONDS, value: "600" }
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { memory: 512Mi }
