@@ -1,4 +1,4 @@
-# __main__.py: the pipeline's start: main -> run_command -> run_one_round -> process_batch, or the status command. Run with python -m pipeline.
+# __main__.py: the start of the program: main -> run_command -> run_one_round -> classify_ready_sessions, or main -> status_command. Run with python -m pipeline.
 
 import argparse
 import signal
@@ -6,29 +6,32 @@ import time
 
 import psycopg
 
-from pipeline import config, db, read, rules, status, store
+from pipeline import classify, config, db, read, status, store
 
 
 def main():                                                  # Reads the command (run or status). Called when you type python -m pipeline
-    parser = argparse.ArgumentParser(prog="python -m pipeline", description="Build the client-connection tables from GameArena telemetry.")
+    parser = argparse.ArgumentParser(prog="python -m pipeline", description="Classify GameArena client connections and their warn/error events.")
     commands = parser.add_subparsers(dest="command", required=True)
-    run_parser = commands.add_parser("run", help="process new or changed sessions")
-    run_parser.add_argument("--once", action="store_true", help="one round, then exit")
-    run_parser.add_argument("--all", action="store_true", help="rebuild every session, then exit")
-    commands.add_parser("status", help="show table counts and the last runs; changes nothing")
+    run_parser = commands.add_parser("run", help="classify sessions that are ready")
+    run_parser.add_argument("--once", action="store_true", help="classify what is waiting, then exit")
+    run_parser.add_argument("--limit", type=int, help="classify at most N sessions, then exit")
+    commands.add_parser("status", help="show totals and the last rounds; changes nothing")
     args = parser.parse_args()
+    if args.command == "run" and args.limit is not None and args.limit < 1:
+        parser.error("--limit must be 1 or more")
     run_command(args) if args.command == "run" else status_command()
 
 
-def run_command(args):                                       # Runs one round, or a round every WAIT_SECONDS until stopped. Called by main
-    print(f"Pipeline started: {config.EVENTS_TABLE} -> {config.DB_NAME} on {config.DB_HOST}:{config.DB_PORT}")
-    once = args.once or args.all
+def run_command(args):                                       # Runs one round, or a round every WAIT_SECONDS until Ctrl+C. Called by main
+    print(f"Pipeline started: {config.EVENTS_TABLE} -> {config.DB_NAME} on {config.DB_HOST}:{config.DB_PORT}, batch size {config.BATCH_SIZE}")
+    once = args.once or args.limit is not None
     signal.signal(signal.SIGTERM, signal.default_int_handler)   # a container stop (SIGTERM) ends like Ctrl+C
     try:
         while True:
             try:
                 with db.connect() as conn:
-                    run_one_round(conn, force_full=args.all)
+                    total = run_one_round(conn, args.limit)
+                print(f"Done. {total} sessions classified this round")
             except (psycopg.OperationalError, psycopg.errors.SerializationFailure) as error:
                 if once:
                     raise
@@ -37,49 +40,42 @@ def run_command(args):                                       # Runs one round, o
                 break
             time.sleep(config.WAIT_SECONDS)
     except KeyboardInterrupt:
-        print("Stopped. Finished batches are kept; an unfinished batch was not saved.")
+        print("Stopped. Saved batches are kept; an unfinished batch was not saved.")
 
 
-def run_one_round(conn, force_full=False):                   # Processes new or changed sessions (all on a full rebuild) batch by batch and records the run; writes nothing when nothing changed. Called by run_command
-    since, full = store.plan(conn, force_full)
-    until = read.newest_event(conn)
-    snapshots = read.changed_sessions(conn, since, until, force_full=full)
-    if not snapshots and not full:
-        print("No new or changed sessions")
-        return 0
-    run_id = store.start_run(conn, full, until)
+def run_one_round(conn, limit):                              # Runs one round and records it in pipeline_rounds; returns how many sessions it classified. Called by run_command
+    round_id = store.start_round(conn)
     conn.commit()
-    done = 0
     try:
-        for start in range(0, len(snapshots), config.BATCH_SIZE):
-            batch = snapshots[start:start + config.BATCH_SIZE]
-            process_batch(conn, batch, run_id, until)
-            conn.commit()
-            done += len(batch)
-        if full:
-            store.finish_full_rebuild(conn, run_id)
-        store.finish_run(conn, run_id, "ok", done)
-        conn.commit()
+        total = classify_ready_sessions(conn, round_id, limit)
     except BaseException as error:
         conn.rollback()
-        store.finish_run(conn, run_id, "failed", done, f"{type(error).__name__}: {error}")
+        store.finish_round(conn, round_id, "failed", f"{type(error).__name__}: {error}")
         conn.commit()
         raise
-    print(f"Done: {done} sessions{' (full rebuild)' if full else ''}")
-    return done
+    store.finish_round(conn, round_id, "ok")
+    conn.commit()
+    return total
 
 
-def process_batch(conn, snapshots, run_id, until):                  # Reads these sessions' client events, summarizes each connection and saves the rows. Called by run_one_round
-    session_ids = [row[0] for row in snapshots]
-    by_connection, unlinked = read.client_events(conn, session_ids, until)
-    connections = []
-    for (session_id, connection_id), events in by_connection.items():
-        row, errors = rules.summarize_connection(events)
-        connections.append(({**row, "session_id": session_id, "connection_id": connection_id}, errors))
-    store.save_batch(conn, snapshots, connections, [rules.unlinked_error(event) for event in unlinked], run_id)
+def classify_ready_sessions(conn, round_id, limit):          # Finds the ready sessions once, then per batch: read their events, classify, save. Returns how many sessions. Called by run_one_round
+    ready = read.ready_sessions(conn, limit)
+    for start in range(0, len(ready), config.BATCH_SIZE):
+        batch = ready[start:start + config.BATCH_SIZE]
+        events = read.session_events(conn, [session_id for session_id, _, _ in batch])
+        client_events, outcomes = [], []
+        for session_id, _, _ in batch:
+            session_client_events, session_outcomes = classify.classify_session(events[session_id])
+            client_events += session_client_events
+            outcomes += session_outcomes
+        store.save_sessions(conn, batch, client_events, outcomes, round_id)
+        conn.commit()
+        print(f"Saved {len(batch)} sessions: {len(outcomes)} client connections, {len(client_events)} client warn/error events "
+              f"(total {start + len(batch)} of {len(ready)})")
+    return len(ready)
 
 
-def status_command():                                        # Prints table counts and recent runs. Called by main
+def status_command():                                        # Prints the processing status. Called by main
     with db.connect() as conn:
         status.show_status(conn)
 

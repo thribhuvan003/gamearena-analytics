@@ -1,94 +1,83 @@
-# store.py: writes the derived tables (database/setup.sql), the session checkpoints and the run history. Used by pipeline/__main__.py.
+# store.py: writes the pipeline's tables (database/setup.sql): the client-level results (client_events, client_outcomes, processed_sessions)
+# and the round history (pipeline_rounds). Used by pipeline/__main__.py.
 
-from datetime import timedelta
-
-from pipeline import config, rules
-
-# Runs still marked running were stopped hard (only one pipeline runs at a time).
-CLOSE_STALE_RUNS_SQL = "UPDATE pipeline_runs SET status = 'failed', finished_at = now(), error = 'Stopped before finishing' WHERE status = 'running'"
-# Where the last good round stopped (with its source and rules version), the latest round's outcome, and the last good full rebuild of this source.
-LATEST_OK_SQL = "SELECT processed_until, source_table, rules_version FROM pipeline_runs WHERE status = 'ok' ORDER BY started_at DESC LIMIT 1"
-LATEST_RUN_SQL = "SELECT status, full_rebuild, source_table FROM pipeline_runs ORDER BY started_at DESC LIMIT 1"
-LAST_FULL_SQL = "SELECT max(started_at) FROM pipeline_runs WHERE status = 'ok' AND full_rebuild AND source_table = %(source)s"
-START_RUN_SQL = """
-INSERT INTO pipeline_runs (status, full_rebuild, processed_until, source_table, rules_version)
-VALUES ('running', %(full)s, %(until)s, %(source)s, %(rules)s) RETURNING run_id
-"""
-FINISH_RUN_SQL = "UPDATE pipeline_runs SET status = %(status)s, finished_at = now(), sessions = %(sessions)s, error = %(error)s WHERE run_id = %(run_id)s"
-
-# A changed session's rows are removed and written again from its whole history.
-DELETE_CONNECTIONS_SQL = "DELETE FROM client_connections WHERE session_id = ANY(%(ids)s::UUID[])"
-DELETE_ERRORS_SQL = "DELETE FROM client_errors WHERE session_id = ANY(%(ids)s::UUID[])"
-DELETE_UNLINKED_SQL = "DELETE FROM unlinked_errors WHERE session_id = ANY(%(ids)s::UUID[])"
-
-UPSERT_CONNECTION_SQL = """
-UPSERT INTO client_connections (session_id, connection_id, first_at, last_at, events, connected, success_at, has_error,
-                                first_frame_at, disconnected_at, disconnects, warnings, ws_disconnects, run_id)
-VALUES (%(session_id)s, %(connection_id)s, %(first_at)s, %(last_at)s, %(events)s, %(connected)s, %(success_at)s, %(has_error)s,
-        %(first_frame_at)s, %(disconnected_at)s, %(disconnects)s, %(warnings)s, %(ws_disconnects)s, %(run_id)s)
-"""
-INSERT_ERROR_SQL = """
-INSERT INTO client_errors (session_id, connection_id, signature, period, category, event, code, text, events, first_at, last_at, run_id)
-VALUES (%(session_id)s, %(connection_id)s, %(signature)s, %(period)s, %(category)s, %(event)s, %(code)s, %(text)s, %(events)s, %(first_at)s, %(last_at)s, %(run_id)s)
-"""
-INSERT_UNLINKED_SQL = """
-INSERT INTO unlinked_errors (id, session_id, recorded_at, source, event, code, text, run_id)
-VALUES (%(id)s, %(session_id)s, %(recorded_at)s, %(source)s, %(event)s, %(code)s, %(text)s, %(run_id)s)
-"""
-UPSERT_SESSION_SQL = """
-UPSERT INTO pipeline_sessions (session_id, source_events, source_last_at, run_id)
-VALUES (%(session_id)s, %(source_events)s, %(source_last_at)s, %(run_id)s)
+# Add a 'running' row to the round history and return its ID.
+START_ROUND_SQL = """
+INSERT INTO pipeline_rounds (status)
+VALUES ('running')
+RETURNING round_id
 """
 
+# Rounds still marked running were stopped hard (only one pipeline runs at a time).
+CLOSE_STALE_ROUNDS_SQL = "UPDATE pipeline_rounds SET status = 'failed', finished_at = now(), error = 'Stopped before finishing' WHERE status = 'running'"
 
-def start_run(conn, full, until):                            # Adds a 'running' row and returns its run_id (plan already closed stale runs). Called by run_one_round
-    return conn.execute(START_RUN_SQL, {"full": full, "until": until, "source": config.EVENTS_TABLE, "rules": rules.VERSION}).fetchone()[0]
+# Replace these sessions' results: drop what an earlier round wrote for them, then insert the new rows (so reprocessing never duplicates).
+DELETE_SQL = [
+    "DELETE FROM client_events WHERE session_id = ANY(%(ids)s::UUID[])",
+    "DELETE FROM client_outcomes WHERE session_id = ANY(%(ids)s::UUID[])",
+    "DELETE FROM processed_sessions WHERE session_id = ANY(%(ids)s::UUID[])",
+]
 
+INSERT_EVENTS_SQL = """
+INSERT INTO client_events (id, session_id, connection_id, recorded_at, source, level, event, signature, category, period, round_id)
+SELECT id, session_id, connection_id, recorded_at, source, level, event, signature, category, period, %(round_id)s::UUID
+FROM unnest(%(id)s::UUID[], %(session_id)s::UUID[], %(connection_id)s::UUID[], %(recorded_at)s::TIMESTAMPTZ[],
+            %(source)s::TEXT[], %(level)s::TEXT[], %(event)s::TEXT[], %(signature)s::TEXT[], %(category)s::TEXT[], %(period)s::TEXT[])
+     AS t(id, session_id, connection_id, recorded_at, source, level, event, signature, category, period)
+"""
 
-def finish_run(conn, run_id, status, sessions, error=None):  # Marks a run ok or failed with how many sessions it processed. Called by run_one_round
-    conn.execute(FINISH_RUN_SQL, {"run_id": run_id, "status": status, "sessions": sessions, "error": error})
+INSERT_OUTCOMES_SQL = """
+INSERT INTO client_outcomes (connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of, round_id)
+SELECT connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of, %(round_id)s::UUID
+FROM unnest(%(connection_id)s::UUID[], %(session_id)s::UUID[], %(started_at)s::TIMESTAMPTZ[], %(video_at)s::TIMESTAMPTZ[],
+            %(ended_at)s::TIMESTAMPTZ[], %(end_reason)s::TEXT[], %(cause)s::TEXT[], %(pattern)s::TEXT[], %(rejoin_of)s::UUID[])
+     AS t(connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of)
+"""
 
+INSERT_PROCESSED_SQL = """
+INSERT INTO processed_sessions (session_id, last_event_at, closed_by, round_id)
+SELECT session_id, last_event_at, closed_by, %(round_id)s::UUID
+FROM unnest(%(session_id)s::UUID[], %(last_event_at)s::TIMESTAMPTZ[], %(closed_by)s::TEXT[]) AS t(session_id, last_event_at, closed_by)
+"""
 
-def plan(conn, force_full):                                  # Closes stale runs, then (since, full): where this round starts reading, and whether it is a full rebuild. Called by run_one_round
-    conn.execute(CLOSE_STALE_RUNS_SQL)
-    conn.commit()
-    latest_run = conn.execute(LATEST_RUN_SQL).fetchone()
-    if latest_run and latest_run[1] and latest_run[0] != "ok":
-        return None, True                                    # any unfinished full rebuild may have left mixed rows
-    latest_ok = conn.execute(LATEST_OK_SQL).fetchone()
-    if force_full or latest_ok is None or latest_ok[1] != config.EVENTS_TABLE or latest_ok[2] != rules.VERSION:
-        return None, True                                    # first run, --all, a new source, or changed rules
-    processed_until = latest_ok[0]
-    last_full = conn.execute(LAST_FULL_SQL, {"source": config.EVENTS_TABLE}).fetchone()[0]
-    if config.REBUILD_HOURS > 0 and last_full is not None:
-        age = conn.execute("SELECT now() - %(t)s::TIMESTAMPTZ", {"t": last_full}).fetchone()[0]
-        if age >= timedelta(hours=config.REBUILD_HOURS):
-            return None, True
-    since = processed_until - timedelta(minutes=config.LATE_EVENTS_MINUTES) if processed_until else None
-    return since, False
+# Close the round: finish time, status, sessions saved and error.
+FINISH_ROUND_SQL = """
+UPDATE pipeline_rounds
+SET finished_at = now(),
+    status = %(status)s,
+    sessions = (SELECT count(*) FROM processed_sessions WHERE round_id = %(round_id)s),
+    error = %(error)s
+WHERE round_id = %(round_id)s
+"""
 
-
-def save_batch(conn, snapshots, connections, unlinked, run_id):   # Replaces these sessions' derived rows and saves their checkpoints. Called by process_batch
-    session_ids = [row[0] for row in snapshots]
-    if not session_ids:
-        return
-    params = {"ids": session_ids}
-    conn.execute(DELETE_CONNECTIONS_SQL, params)
-    conn.execute(DELETE_ERRORS_SQL, params)
-    conn.execute(DELETE_UNLINKED_SQL, params)
-    rows = [{**row, "run_id": run_id} for row, _ in connections]
-    errors = [{**error, "session_id": row["session_id"], "connection_id": row["connection_id"], "run_id": run_id}
-              for row, items in connections for error in items]
-    unlinked_rows = [{**row, "run_id": run_id} for row in unlinked]
-    session_rows = [{"session_id": session_id, "source_events": event_count, "source_last_at": last_event_at, "run_id": run_id}
-                    for session_id, event_count, last_event_at in snapshots]
-    with conn.cursor() as cursor:
-        for sql, values in ((UPSERT_CONNECTION_SQL, rows), (INSERT_ERROR_SQL, errors),
-                            (INSERT_UNLINKED_SQL, unlinked_rows), (UPSERT_SESSION_SQL, session_rows)):
-            if values:
-                cursor.executemany(sql, values)
+EVENT_COLUMNS = ("id", "session_id", "connection_id", "recorded_at", "source", "level", "event", "signature", "category", "period")
+OUTCOME_COLUMNS = ("connection_id", "session_id", "started_at", "video_at", "ended_at", "end_reason", "cause", "pattern", "rejoin_of")
 
 
-def finish_full_rebuild(conn, run_id):                       # After a full rebuild, removes every row it did not write (sessions gone from the source). Called by run_one_round
-    for table in ("client_connections", "client_errors", "unlinked_errors", "pipeline_sessions"):
-        conn.execute(f"DELETE FROM {table} WHERE run_id IS DISTINCT FROM %(run_id)s", {"run_id": run_id})
+def start_round(conn):                                       # Closes rounds left running, adds a 'running' row and returns its round_id. Called by run_one_round
+    conn.execute(CLOSE_STALE_ROUNDS_SQL)
+    return conn.execute(START_ROUND_SQL).fetchone()[0]
+
+
+def columns(rows, names):                                    # [{...}, {...}] -> {name: [value, value]} for an unnest insert. Called by save_sessions
+    return {name: [row[name] for row in rows] for name in names}
+
+
+def save_sessions(conn, ready, client_events, outcomes, round_id):   # Replaces the results of these sessions in one go; ready = [(session_id, last_event_at, closed_by)]. Called by classify_ready_sessions
+    ids = [session_id for session_id, _, _ in ready]
+    for sql in DELETE_SQL:
+        conn.execute(sql, {"ids": ids})
+    if client_events:
+        conn.execute(INSERT_EVENTS_SQL, {**columns(client_events, EVENT_COLUMNS), "round_id": round_id})
+    if outcomes:
+        conn.execute(INSERT_OUTCOMES_SQL, {**columns(outcomes, OUTCOME_COLUMNS), "round_id": round_id})
+    conn.execute(INSERT_PROCESSED_SQL, {
+        "session_id": ids,
+        "last_event_at": [last_event_at for _, last_event_at, _ in ready],
+        "closed_by": [closed_by for _, _, closed_by in ready],
+        "round_id": round_id,
+    })
+
+
+def finish_round(conn, round_id, status, error=None):        # Marks the round ok or failed, with how many sessions it saved and its error. Called by run_one_round
+    conn.execute(FINISH_ROUND_SQL, {"round_id": round_id, "status": status, "error": error})

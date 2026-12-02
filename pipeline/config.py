@@ -18,14 +18,19 @@ STATEMENT_TIMEOUT_SECONDS = int(os.environ.get("ANALYTICS_STATEMENT_TIMEOUT_SECO
 # The raw telemetry the pipeline reads (only reads), as database.schema.table. A new source = a new value here.
 EVENTS_TABLE = os.environ.get("ANALYTICS_EVENTS_TABLE", "gamearena_analytics.public.session_telemetry_events")
 
-# Sessions per batch; seconds between rounds; how far back each round looks again for late-stored events; full rebuild interval (0 = never).
+# Sessions per batch; seconds between rounds.
 BATCH_SIZE = int(os.environ.get("ANALYTICS_BATCH_SIZE", "200"))
 WAIT_SECONDS = int(os.environ.get("ANALYTICS_WAIT_SECONDS", "30"))
-LATE_EVENTS_MINUTES = int(os.environ.get("ANALYTICS_LATE_EVENTS_MINUTES", "60"))
-REBUILD_HOURS = float(os.environ.get("ANALYTICS_REBUILD_HOURS", "24"))
+# When a session is ready to classify, in data time (the newest recorded event): ended and quiet for SETTLE_MINUTES,
+# or quiet for INACTIVE_HOURS without ever sending session_ended. LOOKBACK_HOURS bounds how far back each round looks.
+SETTLE_MINUTES = int(os.environ.get("ANALYTICS_SETTLE_MINUTES", "10"))
+INACTIVE_HOURS = int(os.environ.get("ANALYTICS_INACTIVE_HOURS", "2"))
+LOOKBACK_HOURS = int(os.environ.get("ANALYTICS_LOOKBACK_HOURS", "24"))
 
-if BATCH_SIZE < 1 or WAIT_SECONDS < 1 or LATE_EVENTS_MINUTES < 0 or REBUILD_HOURS < 0 or STATEMENT_TIMEOUT_SECONDS < 0:
-    raise SystemExit("ANALYTICS_BATCH_SIZE and ANALYTICS_WAIT_SECONDS must be 1 or more; the other numbers 0 or more")
+if BATCH_SIZE < 1 or WAIT_SECONDS < 1 or STATEMENT_TIMEOUT_SECONDS < 0:
+    raise SystemExit("ANALYTICS_BATCH_SIZE and ANALYTICS_WAIT_SECONDS must be 1 or more; ANALYTICS_STATEMENT_TIMEOUT_SECONDS 0 or more")
+if SETTLE_MINUTES < 0 or INACTIVE_HOURS < 1 or LOOKBACK_HOURS <= INACTIVE_HOURS:
+    raise SystemExit("ANALYTICS_SETTLE_MINUTES must be 0 or more, ANALYTICS_INACTIVE_HOURS 1 or more, ANALYTICS_LOOKBACK_HOURS more than ANALYTICS_INACTIVE_HOURS")
 if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}", EVENTS_TABLE):   # the name goes into SQL, so plain identifiers only
     raise SystemExit(f"ANALYTICS_EVENTS_TABLE must be database.schema.table with letters, digits and _ only, got {EVENTS_TABLE!r}")
 if not re.fullmatch(r"[a-z_][a-z0-9_]*", DB_NAME):

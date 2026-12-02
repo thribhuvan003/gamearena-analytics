@@ -19,7 +19,7 @@ setup:
     {{sql}} -e "CREATE DATABASE IF NOT EXISTS {{database}}"
     {{db}} < database/setup.sql
 
-# Process new or changed sessions once
+# Classify the sessions that are ready (ended and quiet, or inactive), once
 run:
     {{python}} -m pipeline run --once
 
@@ -27,11 +27,12 @@ run:
 live:
     {{python}} -m pipeline run
 
-# Process every session again
-rebuild:
-    {{python}} -m pipeline run --all
+# Forget which sessions were classified, so the next run classifies every session again (after changing a rule)
+reclassify:
+    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
+    {{db}} -e "DELETE FROM processed_sessions WHERE true"
 
-# Show table counts and the last runs
+# Show how connections ended, uncategorized events, sessions waiting and the last rounds
 status:
     {{python}} -m pipeline status
 
@@ -40,7 +41,19 @@ check:
     {{python}} -c "from pipeline.config import check_local_docker; check_local_docker(check_source=True)"
     {{db}} < database/check.sql
 
-# Unit tests for the pipeline (no database needed)
+# How client connections ended, which errors ended them, problem patterns and rejoins
+report:
+    {{db}} < database/reports/report.sql
+
+# Every client warn/error signature by category and when it happened
+errors:
+    {{db}} < database/reports/errors.sql
+
+# Client connections per day: video or not, and the problem endings
+trends:
+    {{db}} < database/reports/trends.sql
+
+# Unit tests for the pipeline rules and classification (no database needed)
 test:
     {{python}} -m unittest discover -s pipeline/tests -t .
 

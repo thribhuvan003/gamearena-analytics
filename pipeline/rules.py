@@ -1,101 +1,82 @@
-# rules.py: the pure rules (no database): field names, error categories, one connection's summary, and when each of its errors happened. Used by pipeline/__main__.py; tested by tests/test_rules.py.
+# rules.py: the one place that names things. Every warn/error event gets a category from RULES (first match wins);
+# anything no rule matches is "uncategorized", so a new kind of problem shows up on its own instead of hiding in a bucket.
+# To teach the pipeline a new signature: add one line to RULES. Nothing else changes.
 
-import json
 import re
 
-VERSION = "10"                                                # bump when a rule below changes: the pipeline then rebuilds every session once (store.plan)
-SUCCESS = "pipeline.connect.success"
-FIRST_FRAME = "media.first_decode"                           # the client decoded its first video frame
-DISCONNECTED = "client_disconnected"                         # the server recorded the connection closing (it can reconnect and close again)
-OTHER = "Other application errors"
+# The two app events that carry a failure cause in their text.
+PIPELINE = ("pipeline.connect.failure", "pipeline.connection.dropped")
 
-WEBRTC = re.compile(r"\b(webrtc|ice|stun|turn)\b", re.IGNORECASE)
-WEBSOCKET = re.compile(r"\bwebsocket\b", re.IGNORECASE)
-DECODING = re.compile(r"decod", re.IGNORECASE)
+# (category, event names, text fragments that must all appear in the signature). Order matters: first match wins.
+RULES = [
+    # Not problems: noise the browser or server always logs.
+    ("ice_candidate_noise",        ("ice.candidate.error",),         ()),
+    ("socket_closed",              ("ws_error",),                    ("use of closed network connection",)),
+    ("socket_closed_abruptly",     ("ws_error",),                    ("close 1006",)),
 
+    # Network.
+    ("network_timeout",            ("ws_error",),                    ("i/o timeout",)),
+    ("network_reset",              ("ws_error",),                    ("connection reset",)),
 
-def event_name(payload_event, event_type):                   # payload.event, falling back to event_type. Called by summarize_connection and unlinked_error
-    return payload_event if payload_event is not None else event_type
+    # Connection state changes reported by the client.
+    ("ws_disconnected",            ("ws.disconnect",),               ()),
+    ("ws_retry",                   ("ws.reconnect.attempt",),        ()),
+    ("ws_retries_exhausted",       ("ws.reconnect.exhausted",),      ()),
+    ("ice_disconnected",           ("ice.connection.state",),        ("disconnected",)),
+    ("ice_failed",                 ("ice.connection.state",),        ("failed",)),
+    ("webrtc_disconnected",        ("webrtc.connection.state",),     ("disconnected",)),
+    ("webrtc_failed",              ("webrtc.connection.state",),     ("failed",)),
+    ("decode_error",               ("media.decode.error",),          ()),
 
+    # Why the app's pipeline failed or dropped (pipeline.connect.failure and pipeline.connection.dropped share causes).
+    ("host_not_ready",             PIPELINE,                      ("host not ready",)),
+    ("session_ended",              PIPELINE,                      ("session has ended",)),
+    ("join_rejected",              PIPELINE,                      ("join rejected",)),
+    ("handshake_timeout",          PIPELINE,                      ("handshake timeout",)),
+    ("host_not_responding",        PIPELINE,                      ("system info request timeout",)),
+    ("device_resolution_failed",   PIPELINE,                      ("device resolution failed",)),
+    ("session_acquisition_failed", PIPELINE,                      ("session acquisition failed",)),
+    ("ws_retries_exhausted",       PIPELINE,                      ("max retries exceeded",)),
+    ("webrtc_failed",              PIPELINE,                      ("webrtc connection failed",)),
+    ("websocket_error",            PIPELINE,                      ("websocket",)),
+]
 
-def error_code(error_code_value, code):                      # payload.errorCode, else payload.code; None when neither exists. Called by summarize_connection and unlinked_error
-    return error_code_value if error_code_value is not None else code
+# Categories that are never a problem: left out of patterns and never used as a reason a connection ended.
+NOT_PROBLEMS = {"ice_candidate_noise", "socket_closed", "socket_closed_abruptly"}
 
+UNCATEGORIZED = "uncategorized"
 
-def error_text(error_text_value, reason, state, message=None, event=None):  # Original payload text, or a meaningful message column. Called by summarize_connection and unlinked_error
-    for value in (error_text_value, reason, state, message if message != event else None):
-        if value is not None:
-            return value
-    return None
+# How a connection's end is read (seconds).
+HOST_LEFT_WITHIN = 5          # host_disconnected or session_ended this close to the client's final disconnect = the host left
+ERROR_BEFORE_END = 60         # a real client error this soon before the final disconnect = it dropped because of that error
+WS_ERROR_AROUND_END = (1, 2)  # the server's ws_error from this long before to this long after the final disconnect says how the socket closed
+REJOIN_WITHIN = 10            # a new client connection this soon after another one in the same session ended = a rejoin
 
-
-def category(payload_category, text):                        # WebRTC (ICE/STUN/TURN included), WebSocket, Media / decoding or Other application errors, from the payload's own category and text, never the event name alone. Called by summarize_connection
-    text = text or ""
-    if payload_category in ("webrtc", "ice") or WEBRTC.search(text):
-        return "WebRTC"
-    if payload_category == "ws" or WEBSOCKET.search(text):
-        return "WebSocket"
-    if payload_category == "media" or DECODING.search(text):
-        return "Media / decoding"
-    return OTHER
-
-
-def summarize_connection(events):                            # One connection's row (first frame, disconnects, success, errors) and its error signatures by period, from all its events (dicts, any order). Called by pipeline/__main__.py process_batch
-    ordered = sorted(events, key=lambda e: (e["recorded_at"], e["id"]))
-    for e in ordered:
-        e["event"] = event_name(e["payload_event"], e["event_type"])
-        e["code"] = error_code(e["error_code"], e["code_value"])
-        e["text"] = error_text(e["error_text"], e["reason"], e["state"], e.get("message"), e["event"])
-        e["category"] = category(e["payload_category"], e["text"])
-
-    successes = [e for e in ordered if e["source"] == "client" and e["event"] == SUCCESS]
-    frame = next((i for i, e in enumerate(ordered) if e["source"] == "client" and e["event"] == FIRST_FRAME), None)
-    ends = [i for i, e in enumerate(ordered) if e["source"] == "system" and e["event"] == DISCONNECTED]
-    end = ends[-1] if ends else None
-    errors = []
-    for i, e in enumerate(ordered):
-        if e["level"] == "error":
-            errors.append({**e, "period": period(i, frame, end)})
-    row = {
-        "first_at": ordered[0]["recorded_at"],
-        "last_at": ordered[-1]["recorded_at"],
-        "events": len(ordered),
-        "connected": bool(successes),
-        "success_at": successes[0]["recorded_at"] if successes else None,
-        "has_error": bool(errors),
-        "warnings": sum(e["level"] == "warn" for e in ordered),
-        "ws_disconnects": sum(e["event"] == "ws.disconnect" for e in ordered),
-        "first_frame_at": ordered[frame]["recorded_at"] if frame is not None else None,
-        "disconnected_at": ordered[end]["recorded_at"] if end is not None else None,
-        "disconnects": len(ends),
-    }
-    return row, error_signatures(errors)
+_IP = re.compile(r"\d{1,3}(\.\d{1,3}){3}(:\d+)?")
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_LONG_NUMBER = re.compile(r"\d{5,}")
+_SPACES = re.compile(r"\s+")
 
 
-def period(i, frame, end):                                   # When the event at position i happened: after_disconnect (after the final disconnect, whoever sent it), else no_video (no first frame at all), else before_frame or after_frame. Called by summarize_connection
-    if end is not None and i > end:
-        return "after_disconnect"
-    if frame is None:
-        return "no_video"
-    return "before_frame" if i < frame else "after_frame"
+def normalize(text):                                         # Lower-case text with addresses, IDs and long numbers replaced, so the same problem always reads the same
+    text = (text or "").lower()
+    text = _IP.sub("<ip>", text)
+    text = _UUID.sub("<id>", text)
+    text = _LONG_NUMBER.sub("<n>", text)
+    return _SPACES.sub(" ", text).strip()
 
 
-def error_signatures(errors):                                # Each (period, category, event, code, text) once with count, first and last time. Called by summarize_connection
-    signatures = {}
-    for e in errors:
-        key = json.dumps([e["period"], e["category"], e["event"], e["code"], e["text"]])
-        if key not in signatures:
-            signatures[key] = {"signature": key, "period": e["period"], "category": e["category"], "event": e["event"], "code": e["code"], "text": e["text"],
-                               "events": 0, "first_at": e["recorded_at"], "last_at": e["recorded_at"]}
-        signatures[key]["events"] += 1
-        signatures[key]["last_at"] = e["recorded_at"]
-    return list(signatures.values())
+def signature(event):                                        # "event · state · code · text": what makes two events the same problem
+    parts = [event["event"], event.get("state"), event.get("code"), normalize(event.get("text"))]
+    return " · ".join(part for part in parts if part)
 
 
-def unlinked_error(e):                                       # A client-role error with no connection ID as its unlinked_errors row. Called by pipeline/__main__.py process_batch
-    return {
-        "id": e["id"], "session_id": e["session_id"], "recorded_at": e["recorded_at"], "source": e["source"],
-        "event": event_name(e["payload_event"], e["event_type"]),
-        "code": error_code(e["error_code"], e["code_value"]),
-        "text": error_text(e["error_text"], e["reason"], e["state"], e.get("message"), event_name(e["payload_event"], e["event_type"])),
-    }
+def category(event):                                         # The first rule that matches this event, else uncategorized
+    name = event["event"]
+    sig = signature(event)
+    for rule_category, rule_events, fragments in RULES:
+        if name not in rule_events:
+            continue
+        if all(fragment in sig for fragment in fragments):
+            return rule_category
+    return UNCATEGORIZED

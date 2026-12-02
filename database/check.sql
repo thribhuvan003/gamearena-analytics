@@ -1,122 +1,66 @@
--- check.sql: compare derived rows with raw telemetry. Update the source table below if EVENTS_TABLE changes.
--- Run while connected to gamearena_derived; the source table is read only.
+-- check.sql (just check): works the client-level results out again from the raw events in plain SQL, independently of the Python,
+-- and compares. Every *_missing, *_extra and *_wrong must be 0. stale_sessions is 0 when no session has events newer than its last processing.
+-- Run in the derived database. The raw table below is the default ANALYTICS_EVENTS_TABLE; change it here if yours differs.
 
--- 1. Client connections: missing, extra and incorrect summaries.
-WITH raw AS (
-    SELECT session_id, connection_id,
-           bool_or(source = 'client' AND coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success') AS connected,
-           min(recorded_at) AS first_at, max(recorded_at) AS last_at,
-           min(CASE WHEN source = 'client' AND coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success' THEN recorded_at END) AS success_at,
-           min(CASE WHEN source = 'client' AND coalesce(payload->>'event', event_type::STRING) = 'media.first_decode' THEN recorded_at END) AS first_frame_at,
-           max(CASE WHEN source = 'system' AND coalesce(payload->>'event', event_type::STRING) = 'client_disconnected' THEN recorded_at END) AS disconnected_at,
-           count(CASE WHEN source = 'system' AND coalesce(payload->>'event', event_type::STRING) = 'client_disconnected' THEN 1 END) AS disconnects,
-           count(CASE WHEN level = 'warn' THEN 1 END) AS warnings,
-           count(CASE WHEN coalesce(payload->>'event', event_type::STRING) = 'ws.disconnect' THEN 1 END) AS ws_disconnects,
-           bool_or(level = 'error') AS has_error,
-           count(*)::INT8 AS events
-    FROM gamearena_analytics.public.session_telemetry_events
-    WHERE connection_role = 'client' AND connection_id IS NOT NULL AND recorded_at <= now()
-    GROUP BY session_id, connection_id
-)
-SELECT
-    (SELECT count(*) FROM raw) AS raw_connections,
-    (SELECT count(*) FROM client_connections) AS derived_connections,
-    (SELECT count(*) FROM raw r WHERE NOT EXISTS (
-        SELECT 1 FROM client_connections d
-        WHERE d.session_id = r.session_id AND d.connection_id = r.connection_id
-    )) AS missing,
-    (SELECT count(*) FROM client_connections d WHERE NOT EXISTS (
-        SELECT 1 FROM raw r
-        WHERE r.session_id = d.session_id AND r.connection_id = d.connection_id
-    )) AS extra,
-    (SELECT count(*) FROM raw r JOIN client_connections d
-        ON d.session_id = r.session_id AND d.connection_id = r.connection_id
-        WHERE d.connected IS DISTINCT FROM r.connected OR d.has_error IS DISTINCT FROM r.has_error OR d.events IS DISTINCT FROM r.events
-           OR d.first_at IS DISTINCT FROM r.first_at OR d.last_at IS DISTINCT FROM r.last_at
-           OR d.success_at IS DISTINCT FROM r.success_at OR d.first_frame_at IS DISTINCT FROM r.first_frame_at
-           OR d.disconnected_at IS DISTINCT FROM r.disconnected_at OR d.disconnects IS DISTINCT FROM r.disconnects
-           OR d.warnings IS DISTINCT FROM r.warnings OR d.ws_disconnects IS DISTINCT FROM r.ws_disconnects) AS wrong,
-    (SELECT count(*) FROM client_connections d WHERE d.disconnects IS NULL OR (d.disconnects = 0) <> (d.disconnected_at IS NULL)) AS disconnect_mismatch,
-    (SELECT count(*) FROM client_connections d WHERE d.first_frame_at IS NOT NULL AND NOT d.connected) AS first_frame_without_success,
-    (SELECT count(*) FROM client_connections d WHERE d.connected AND d.first_frame_at IS NULL) AS success_without_first_frame;
-
--- 2. Error signatures: per (connection, event, code, text), the derived rows summed over their periods match raw; every period is a known one.
-WITH raw AS (
-    SELECT session_id, connection_id,
-           coalesce(payload->>'event', event_type::STRING) AS event,
-           coalesce(payload->>'errorCode', payload->>'code') AS code,
-           coalesce(payload->>'errorText', payload->>'reason', payload->>'state', nullif(message, coalesce(payload->>'event', event_type::STRING))) AS text,
-           count(*)::INT8 AS events
-    FROM gamearena_analytics.public.session_telemetry_events
-    WHERE level = 'error' AND connection_role = 'client'
-      AND connection_id IS NOT NULL AND recorded_at <= now()
-    GROUP BY session_id, connection_id, 3, 4, 5
+-- Check 1, client connections: one outcome per client connection in a processed session; its video time, end time and host_left reason.
+WITH conn AS (
+    SELECT e.connection_id,
+           e.session_id,
+           min(e.recorded_at) FILTER (WHERE e.source::TEXT = 'client' AND e.payload->>'event' = 'media.first_decode') AS video_at,
+           max(e.recorded_at) FILTER (WHERE e.event_type::TEXT = 'client_disconnected') AS ended_at
+    FROM gamearena_analytics.public.session_telemetry_events e
+    JOIN processed_sessions p ON p.session_id = e.session_id
+    WHERE e.connection_role::TEXT = 'client' AND e.connection_id IS NOT NULL
+    GROUP BY e.connection_id, e.session_id
 ),
-derived AS (
-    SELECT session_id, connection_id, event, code, text, sum(events)::INT8 AS events
-    FROM client_errors GROUP BY session_id, connection_id, event, code, text
+host_end AS (
+    SELECT DISTINCT c.connection_id
+    FROM conn c
+    JOIN gamearena_analytics.public.session_telemetry_events h ON h.session_id = c.session_id
+     AND h.event_type::TEXT IN ('host_disconnected', 'session_ended')
+     AND h.recorded_at BETWEEN c.ended_at - INTERVAL '5 seconds' AND c.ended_at + INTERVAL '5 seconds'
 )
-SELECT
-    (SELECT count(*) FROM raw) AS raw_signatures,
-    (SELECT count(*) FROM derived) AS derived_signatures,
-    (SELECT count(*) FROM raw r WHERE NOT EXISTS (
-        SELECT 1 FROM derived d
-        WHERE d.session_id = r.session_id AND d.connection_id = r.connection_id
-          AND d.event = r.event AND d.code IS NOT DISTINCT FROM r.code
-          AND d.text IS NOT DISTINCT FROM r.text
-    )) AS missing,
-    (SELECT count(*) FROM derived d WHERE NOT EXISTS (
-        SELECT 1 FROM raw r
-        WHERE r.session_id = d.session_id AND r.connection_id = d.connection_id
-          AND r.event = d.event AND r.code IS NOT DISTINCT FROM d.code
-          AND r.text IS NOT DISTINCT FROM d.text
-    )) AS extra,
-    (SELECT count(*) FROM raw r JOIN derived d
-        ON d.session_id = r.session_id AND d.connection_id = r.connection_id
-       AND d.event = r.event AND d.code IS NOT DISTINCT FROM r.code
-       AND d.text IS NOT DISTINCT FROM r.text
-        WHERE d.events <> r.events) AS wrong_events,
-    (SELECT count(*) FROM client_errors WHERE period IS NULL OR period NOT IN ('before_frame', 'after_frame', 'no_video', 'after_disconnect')) AS bad_period;
+SELECT count(*) AS client_connections,
+       count(*) FILTER (WHERE o.connection_id IS NULL) AS outcomes_missing,
+       (SELECT count(*) FROM client_outcomes x WHERE NOT EXISTS (SELECT 1 FROM conn WHERE conn.connection_id = x.connection_id)) AS outcomes_extra,
+       count(*) FILTER (WHERE o.video_at IS DISTINCT FROM c.video_at) AS video_wrong,
+       count(*) FILTER (WHERE o.ended_at IS DISTINCT FROM c.ended_at) AS ended_wrong,
+       count(*) FILTER (WHERE (c.ended_at IS NULL) <> (o.end_reason = 'no_end_recorded')) AS no_end_wrong,
+       count(*) FILTER (WHERE c.ended_at IS NOT NULL AND (h.connection_id IS NOT NULL) <> (o.end_reason = 'host_left')) AS host_left_wrong
+FROM conn c
+LEFT JOIN client_outcomes o ON o.connection_id = c.connection_id
+LEFT JOIN host_end h ON h.connection_id = c.connection_id;
 
--- 3. Client-role errors without a connection ID.
+-- Check 2, client warn/error events: every one in a processed session is stored once, and after_end means after its connection's final disconnect.
 WITH raw AS (
-    SELECT id, session_id, recorded_at, source::STRING AS source,
-           coalesce(payload->>'event', event_type::STRING) AS event,
-           coalesce(payload->>'errorCode', payload->>'code') AS code,
-           coalesce(payload->>'errorText', payload->>'reason', payload->>'state', nullif(message, coalesce(payload->>'event', event_type::STRING))) AS text
-    FROM gamearena_analytics.public.session_telemetry_events
-    WHERE level = 'error' AND connection_role = 'client'
-      AND connection_id IS NULL AND recorded_at <= now()
+    SELECT e.id, e.recorded_at, e.connection_id
+    FROM gamearena_analytics.public.session_telemetry_events e
+    JOIN processed_sessions p ON p.session_id = e.session_id
+    WHERE e.level::TEXT IN ('warn', 'error')
+      AND ((e.connection_id IS NOT NULL AND e.connection_role::TEXT = 'client')
+           OR (e.connection_id IS NULL AND e.source::TEXT = 'client'))
 )
-SELECT
-    (SELECT count(*) FROM raw) AS raw_unlinked,
-    (SELECT count(*) FROM unlinked_errors) AS derived_unlinked,
-    (SELECT count(*) FROM raw r WHERE NOT EXISTS (
-        SELECT 1 FROM unlinked_errors d WHERE d.id = r.id
-    )) AS missing,
-    (SELECT count(*) FROM unlinked_errors d WHERE NOT EXISTS (
-        SELECT 1 FROM raw r WHERE r.id = d.id
-    )) AS extra,
-    (SELECT count(*) FROM raw r JOIN unlinked_errors d ON r.id = d.id
-        WHERE d.session_id IS DISTINCT FROM r.session_id OR d.recorded_at IS DISTINCT FROM r.recorded_at
-           OR d.source IS DISTINCT FROM r.source OR d.event IS DISTINCT FROM r.event
-           OR d.code IS DISTINCT FROM r.code OR d.text IS DISTINCT FROM r.text) AS wrong;
+SELECT count(*) AS client_problem_events,
+       count(*) FILTER (WHERE s.id IS NULL) AS events_missing,
+       (SELECT count(*) FROM client_events x WHERE NOT EXISTS (SELECT 1 FROM raw WHERE raw.id = x.id)) AS events_extra,
+       count(*) FILTER (WHERE s.id IS NOT NULL AND r.connection_id IS NOT NULL
+                          AND (s.period = 'after_end') <> (o.ended_at IS NOT NULL AND r.recorded_at > o.ended_at)) AS after_end_wrong,
+       count(*) FILTER (WHERE s.id IS NOT NULL AND (r.connection_id IS NULL) <> (s.period = 'no_connection')) AS no_connection_wrong
+FROM raw r
+LEFT JOIN client_events s ON s.id = r.id
+LEFT JOIN client_outcomes o ON o.connection_id = r.connection_id;
 
--- 4. Session snapshots used to skip unchanged sessions.
-WITH raw AS (
-    SELECT session_id, count(*)::INT8 AS source_events, max(recorded_at) AS source_last_at
-    FROM gamearena_analytics.public.session_telemetry_events
-    WHERE recorded_at <= now() AND session_id IS NOT NULL AND connection_role = 'client'
-    GROUP BY session_id
-)
-SELECT
-    (SELECT count(*) FROM raw) AS raw_sessions,
-    (SELECT count(*) FROM pipeline_sessions) AS processed_sessions,
-    (SELECT count(*) FROM raw r WHERE NOT EXISTS (
-        SELECT 1 FROM pipeline_sessions p WHERE p.session_id = r.session_id
-    )) AS missing,
-    (SELECT count(*) FROM pipeline_sessions p WHERE NOT EXISTS (
-        SELECT 1 FROM raw r WHERE r.session_id = p.session_id
-    )) AS extra,
-    (SELECT count(*) FROM raw r JOIN pipeline_sessions p ON p.session_id = r.session_id
-        WHERE p.source_events <> r.source_events OR p.source_last_at <> r.source_last_at) AS changed;
+-- Check 3, processing: sessions with events newer than their last processing (they are picked up when ready again).
+SELECT count(*) AS processed_sessions,
+       count(*) FILTER (WHERE r.last_event_at > p.last_event_at) AS stale_sessions
+FROM processed_sessions p
+JOIN (SELECT session_id, max(recorded_at) AS last_event_at FROM gamearena_analytics.public.session_telemetry_events GROUP BY session_id) r
+  ON r.session_id = p.session_id;
+
+-- Check 4, rules coverage (information, not an error): client warn/error events no rule in pipeline/rules.py matches yet.
+SELECT signature, count(*) AS events, min(recorded_at) AS first_seen, max(recorded_at) AS last_seen
+FROM client_events
+WHERE category = 'uncategorized'
+GROUP BY signature
+ORDER BY events DESC
+LIMIT 20;
