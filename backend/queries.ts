@@ -40,25 +40,20 @@ export type EndReason = (typeof END_REASONS)[number];
 export const PERIODS = ["before_video", "during_video", "after_end", "no_connection"] as const;
 export type Period = (typeof PERIODS)[number];
 
+// One node of the pathway tree: video started or not, then (only the keys given) how far it got, how it ended, the error group, the exact message, the last stage.
+// A key given as null matches connections where that value is empty. Every connection is in exactly one leaf.
+export type PathKey = { video: boolean; reached?: string; reason?: EndReason; group?: string | null; detail?: string | null; stage?: string | null };
+
 // What a number counts; the same object picks its drill-down rows.
 export type Cohort =
   | { kind: "all" }
-  | { kind: "video"; started: boolean; reason?: EndReason }                           // video or not, optionally how it ended
-  | { kind: "cause"; cause: string; afterVideo?: boolean }                            // ended by this error category
-  | { kind: "pattern"; pattern: string }                                              // this problem pattern ("" = none logged)
-  | { kind: "rejoin" }                                                                // started right after another connection in its session ended
-  | { kind: "category"; category: string; signature?: string; period?: Period }       // logged this warn/error category (optionally one signature, one period)
-  | { kind: "day"; day: string };                                                     // started on this UTC day
+  | { kind: "path"; path: PathKey };
 
-export type Overview = { total: string; video: string; no_video: string; rejoins: string };
-export type EndingRow = { video: boolean; end_reason: EndReason; connections: string };
-export type CauseRow = { cause: string; connections: string; after_video: string };
-export type PatternRow = { pattern: string; connections: string; with_video: string };
-export type CategoryRow = { category: string; events: string; connections: string; before_video: string; during_video: string; after_end: string; no_connection: string };
-export type SignatureRow = CategoryRow & { signature: string };
-export type DayRow = { day: string; connections: string; video: string; ended_by_error: string; network_lost: string; server_closed: string };
+export type Overview = { total: string; video: string; no_video: string };
+export type PathRow = { video: boolean; reached: string; end_reason: EndReason; cause_group: string | null; end_detail: string | null; last_stage: string | null; connections: string };
 export type ConnectionRow = { session_id: string; connection_id: string; started_at: Date; video: boolean; end_reason: EndReason; cause: string | null };
-export type ConnectionDetail = ConnectionRow & { video_at: Date | null; ended_at: Date | null; pattern: string; rejoin_of: string | null };
+export type ConnectionDetail = ConnectionRow & { video_at: Date | null; ended_at: Date | null; pattern: string; rejoin_of: string | null;
+  reached: string; last_stage: string | null; end_detail: string | null; cause_group: string | null };
 export type ConnectionEventRow = { period: Period; category: string; signature: string; level: string; source: string; times: string };
 export type EventRow = { recorded_at: Date; source: string; level: string; event: string; code: string | null; error_text: string | null; reason: string | null; state: string | null; message: string | null; phase: string | null; stage: string | null };
 
@@ -70,47 +65,23 @@ const IN_RANGE = (column: string) =>
 
 // Every client connection that started in the range (alias c), read through the started_at index, which stores these columns.
 const CONNS = `(
-  SELECT connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of
+  SELECT connection_id, session_id, started_at, video_at, end_reason, cause, reached, last_stage, end_detail, cause_group
   FROM client_outcomes
   WHERE ${IN_RANGE("started_at")}) c`;
-
-// The client warn/error events in the range (alias e): those of a connection that started in the range, plus client events with no connection ID recorded in it.
-const EVENTS = `(
-  SELECT x.category, x.signature, x.period, x.connection_id, x.session_id
-  FROM client_events x JOIN client_outcomes o ON o.connection_id = x.connection_id
-  WHERE ${IN_RANGE("o.started_at")}
-  UNION ALL
-  SELECT category, signature, period, connection_id, session_id
-  FROM client_events
-  WHERE connection_id IS NULL AND ${IN_RANGE("recorded_at")}) e`;
-
-// Per-period event counts and distinct connections, for a GROUP BY over EVENTS.
-const EVENT_COUNTS = `count(*) AS events, count(DISTINCT e.connection_id) AS connections,
-  count(CASE WHEN e.period = 'before_video' THEN 1 END) AS before_video, count(CASE WHEN e.period = 'during_video' THEN 1 END) AS during_video,
-  count(CASE WHEN e.period = 'after_end' THEN 1 END) AS after_end, count(CASE WHEN e.period = 'no_connection' THEN 1 END) AS no_connection`;
 
 // ---------- Cohorts: one condition per number, for its count and its list ----------
 
 function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   // The WHERE on alias c and its extra parameters ($3…). Called by countCohort and listCohort
   const params: unknown[] = [];
   const next = (value: unknown) => `$${params.push(value) + 2}`;   // adds a parameter and returns its placeholder
-  const parts: string[] = [];
-  if (cohort.kind === "video") {
-    parts.push(cohort.started ? "c.video_at IS NOT NULL" : "c.video_at IS NULL");
-    if (cohort.reason) parts.push(`c.end_reason = ${next(cohort.reason)}`);
+  if (cohort.kind === "all") return { where: "true", params };
+  const path = cohort.path;
+  const parts = [path.video ? "c.video_at IS NOT NULL" : "c.video_at IS NULL"];
+  const columns = [["reached", "reached"], ["reason", "end_reason"], ["group", "cause_group"], ["detail", "end_detail"], ["stage", "last_stage"]] as const;
+  for (const [key, column] of columns) {
+    if (path[key] !== undefined) parts.push(`c.${column} IS NOT DISTINCT FROM ${next(path[key])}::STRING`);
   }
-  if (cohort.kind === "cause") {
-    parts.push(`c.end_reason = 'error' AND c.cause = ${next(cohort.cause)}`);
-    if (cohort.afterVideo) parts.push("c.video_at IS NOT NULL");
-  }
-  if (cohort.kind === "pattern") parts.push(`c.pattern = ${next(cohort.pattern)}`);
-  if (cohort.kind === "rejoin") parts.push("c.rejoin_of IS NOT NULL");
-  if (cohort.kind === "day") parts.push(`(c.started_at AT TIME ZONE 'UTC')::DATE = ${next(cohort.day)}::DATE`);
-  if (cohort.kind === "category") {
-    const extra = (cohort.signature !== undefined ? ` AND x.signature = ${next(cohort.signature)}` : "") + (cohort.period !== undefined ? ` AND x.period = ${next(cohort.period)}` : "");
-    parts.push(`EXISTS (SELECT 1 FROM client_events x WHERE x.connection_id = c.connection_id AND x.category = ${next(cohort.category)}${extra})`);
-  }
-  return { where: parts.length > 0 ? parts.join(" AND ") : "true", params };
+  return { where: parts.join(" AND "), params };
 }
 
 export const PAGE_SIZE = 50;
@@ -134,63 +105,18 @@ export async function listCohort(range: Range, cohort: Cohort, page: number): Pr
 
 // ---------- The page ----------
 
-export async function getOverview(range: Range): Promise<Overview> {   // Total connections, video or not, and rejoins. Called by frontend OutcomeCards.tsx and backend/verify.ts
+export async function getOverview(range: Range): Promise<Overview> {   // Total connections, video started or not. Called by frontend Pathway.tsx and backend/verify.ts
   const rows = await query<Overview>(`
-    SELECT count(*) AS total, count(c.video_at) AS video, count(*) - count(c.video_at) AS no_video, count(c.rejoin_of) AS rejoins
+    SELECT count(*) AS total, count(c.video_at) AS video, count(*) - count(c.video_at) AS no_video
     FROM ${CONNS}`, [range.from, range.to]);
   return rows[0];
 }
 
-export async function getEndings(range: Range): Promise<EndingRow[]> {   // Connections by video or not and how they ended; rows add up to each side. Called by frontend OutcomeCards.tsx and backend/verify.ts
-  return query<EndingRow>(`
-    SELECT c.video_at IS NOT NULL AS video, c.end_reason, count(*) AS connections
+export async function getPathway(range: Range): Promise<PathRow[]> {   // Connections counted by every pathway value at once; each connection is in exactly one row, and the tree's nodes are sums of these. Called by frontend Pathway.tsx and backend/verify.ts
+  return query<PathRow>(`
+    SELECT c.video_at IS NOT NULL AS video, c.reached, c.end_reason, c.cause_group, c.end_detail, c.last_stage, count(*) AS connections
     FROM ${CONNS}
-    GROUP BY 1, 2`, [range.from, range.to]);
-}
-
-export async function getCauses(range: Range): Promise<CauseRow[]> {   // Connections that ended because of an error: which error category, and how many after video started. Called by frontend Causes.tsx and backend/verify.ts
-  return query<CauseRow>(`
-    SELECT c.cause, count(*) AS connections, count(c.video_at) AS after_video
-    FROM ${CONNS}
-    WHERE c.end_reason = 'error'
-    GROUP BY c.cause
-    ORDER BY connections DESC, c.cause`, [range.from, range.to]);
-}
-
-export async function getPatterns(range: Range): Promise<PatternRow[]> {   // The 20 most common problem patterns ("" = no problem logged). Called by frontend Patterns.tsx and backend/verify.ts
-  return query<PatternRow>(`
-    SELECT c.pattern, count(*) AS connections, count(c.video_at) AS with_video
-    FROM ${CONNS}
-    GROUP BY c.pattern
-    ORDER BY connections DESC, c.pattern
-    LIMIT 20`, [range.from, range.to]);
-}
-
-export async function getCategories(range: Range): Promise<CategoryRow[]> {   // Every warn/error category: events by period and distinct connections. Called by frontend Problems.tsx and backend/verify.ts
-  return query<CategoryRow>(`
-    SELECT e.category, ${EVENT_COUNTS}
-    FROM ${EVENTS}
-    GROUP BY e.category
-    ORDER BY e.category = 'uncategorized' DESC, events DESC`, [range.from, range.to]);
-}
-
-export async function getSignatures(range: Range): Promise<SignatureRow[]> {   // Every warn/error signature in its category: events by period and distinct connections. Called by frontend Problems.tsx and backend/verify.ts
-  return query<SignatureRow>(`
-    SELECT e.category, e.signature, ${EVENT_COUNTS}
-    FROM ${EVENTS}
-    GROUP BY e.category, e.signature
-    ORDER BY events DESC`, [range.from, range.to]);
-}
-
-export async function getDays(range: Range): Promise<DayRow[]> {   // Connections per UTC day they started: video, and the problem endings. Called by frontend ByDay.tsx and backend/verify.ts
-  return query<DayRow>(`
-    SELECT (c.started_at AT TIME ZONE 'UTC')::DATE::STRING AS day, count(*) AS connections, count(c.video_at) AS video,
-           count(CASE WHEN c.end_reason = 'error' THEN 1 END) AS ended_by_error,
-           count(CASE WHEN c.end_reason = 'network_lost' THEN 1 END) AS network_lost,
-           count(CASE WHEN c.end_reason = 'server_closed' THEN 1 END) AS server_closed
-    FROM ${CONNS}
-    GROUP BY 1
-    ORDER BY 1 DESC`, [range.from, range.to]);
+    GROUP BY 1, 2, 3, 4, 5, 6`, [range.from, range.to]);
 }
 
 export async function getLatestRound(): Promise<{ started_at: Date; status: string; sessions: string; error: string | null } | undefined> {   // The pipeline's latest round, so the page can say when a round failed or is still running. Called by frontend page.tsx
@@ -211,7 +137,7 @@ export async function getDataDays(): Promise<{ first: string | null; last: strin
 export async function getConnection(connectionId: string): Promise<ConnectionDetail | undefined> {   // One connection's outcome. Called by frontend ConnectionView.tsx
   const rows = await query<ConnectionDetail>(`
     SELECT session_id::STRING AS session_id, connection_id::STRING AS connection_id, started_at, video_at IS NOT NULL AS video, video_at, ended_at,
-           end_reason, cause, pattern, rejoin_of::STRING AS rejoin_of
+           end_reason, cause, pattern, rejoin_of::STRING AS rejoin_of, reached, last_stage, end_detail, cause_group
     FROM client_outcomes
     WHERE connection_id = $1`, [connectionId]);
   return rows[0];

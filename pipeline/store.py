@@ -27,11 +27,14 @@ FROM unnest(%(id)s::UUID[], %(session_id)s::UUID[], %(connection_id)s::UUID[], %
 """
 
 INSERT_OUTCOMES_SQL = """
-INSERT INTO client_outcomes (connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of, round_id)
-SELECT connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of, %(round_id)s::UUID
+INSERT INTO client_outcomes (connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of,
+                             reached, last_stage, end_detail, cause_group, round_id)
+SELECT connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of,
+       reached, last_stage, end_detail, cause_group, %(round_id)s::UUID
 FROM unnest(%(connection_id)s::UUID[], %(session_id)s::UUID[], %(started_at)s::TIMESTAMPTZ[], %(video_at)s::TIMESTAMPTZ[],
-            %(ended_at)s::TIMESTAMPTZ[], %(end_reason)s::TEXT[], %(cause)s::TEXT[], %(pattern)s::TEXT[], %(rejoin_of)s::UUID[])
-     AS t(connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of)
+            %(ended_at)s::TIMESTAMPTZ[], %(end_reason)s::TEXT[], %(cause)s::TEXT[], %(pattern)s::TEXT[], %(rejoin_of)s::UUID[],
+            %(reached)s::TEXT[], %(last_stage)s::TEXT[], %(end_detail)s::TEXT[], %(cause_group)s::TEXT[])
+     AS t(connection_id, session_id, started_at, video_at, ended_at, end_reason, cause, pattern, rejoin_of, reached, last_stage, end_detail, cause_group)
 """
 
 INSERT_PROCESSED_SQL = """
@@ -51,7 +54,8 @@ WHERE round_id = %(round_id)s
 """
 
 EVENT_COLUMNS = ("id", "session_id", "connection_id", "recorded_at", "source", "level", "event", "signature", "category", "period")
-OUTCOME_COLUMNS = ("connection_id", "session_id", "started_at", "video_at", "ended_at", "end_reason", "cause", "pattern", "rejoin_of")
+OUTCOME_COLUMNS = ("connection_id", "session_id", "started_at", "video_at", "ended_at", "end_reason", "cause", "pattern", "rejoin_of",
+                   "reached", "last_stage", "end_detail", "cause_group")
 
 
 def start_round(conn):                                       # Closes rounds left running, adds a 'running' row and returns its round_id. Called by run_one_round

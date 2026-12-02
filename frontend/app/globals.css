@@ -237,3 +237,18 @@ a.row:hover { background: var(--surface-2); }
 .signature-row { background: var(--surface-2); font-size: 13px; }
 .signature-row .mono { padding-left: 26px; word-break: break-word; }
 @media (max-width: 900px) { .problem-row { grid-template-columns: minmax(0, 1fr) repeat(5, 64px); } }
+
+/* The pathway tree: one row per node, children indented under it */
+.tree { margin-top: 8px; overflow: hidden; }
+.tree-head { display: flex; justify-content: space-between; align-items: baseline; padding: 20px 22px 14px; font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--line); }
+.tree-head .num-link { font-size: 28px; letter-spacing: -0.02em; }
+.tree details > summary { list-style: none; cursor: pointer; }
+.tree details > summary::-webkit-details-marker { display: none; }
+.tree-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 90px; gap: 14px; align-items: center; padding: 10px 22px; border-top: 1px solid var(--line); font-size: 14px; font-variant-numeric: tabular-nums; }
+.tree > details > summary .tree-row { font-size: 16px; font-weight: 600; padding-top: 14px; padding-bottom: 14px; }
+.tree-row .num-link { text-align: right; }
+.tree summary:hover .tree-row, .tree-leaf .tree-row:hover { background: var(--surface-2); }
+.tree-label { display: flex; align-items: center; gap: 10px; min-width: 0; word-break: break-word; }
+.tree-label.mono { font-size: 12.5px; color: var(--text-2); }
+.dot.quiet { background: var(--text-3); }
+.tree-note { display: block; margin-top: 3px; font-size: 12.5px; font-weight: 400; color: var(--text-2); }

@@ -45,7 +45,7 @@ async function listPart(range: Range, view: View): Promise<SheetPart> {   // The
   if (!cohort) return { title: "List", body: <p className="empty">Unknown list.</p> };
   const page = view.page ?? 0;
   const [total, rows] = await Promise.all([countCohort(range, cohort), listCohort(range, cohort, page)]);
-  const signature = cohort.kind === "category" ? cohort.signature : undefined;
+  const message = cohort.kind === "path" ? cohort.path.detail : undefined;   // a message node shows its exact message above the list
 
   return {
     title: cohortTitle(cohort),
@@ -54,7 +54,7 @@ async function listPart(range: Range, view: View): Promise<SheetPart> {   // The
         <div className="sheet-total">
           <strong>{formatNumber(total)}</strong>
           <span>client connections</span>
-          {signature && <p className="signature-text mono">{signature}</p>}
+          {message && <p className="signature-text mono">{message}</p>}
         </div>
         {rows.length === 0 ? <p className="empty">No client connections match.</p> : (
           <ul className="rows">

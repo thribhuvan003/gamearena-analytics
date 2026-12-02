@@ -48,12 +48,30 @@ export function patternLabel(pattern: string): string {   // "ice_disconnected >
   return pattern === "" ? "No problem logged" : pattern.split(" > ").map(categoryLabel).join(" → ");
 }
 
-export function cohortTitle(cohort: Cohort): string {   // The sheet title for a drill-down, e.g. "Video started · Host left". Called by components/Sheet.tsx
-  if (cohort.kind === "video") return `${cohort.started ? "Video started" : "No video"}${cohort.reason ? ` · ${END_REASON_LABELS[cohort.reason]}` : ""}`;
-  if (cohort.kind === "cause") return `Ended by an error · ${categoryLabel(cohort.cause)}${cohort.afterVideo ? " · after video" : ""}`;
-  if (cohort.kind === "pattern") return `Pattern · ${patternLabel(cohort.pattern)}`;
-  if (cohort.kind === "rejoin") return "Rejoins";
-  if (cohort.kind === "day") return `Started on ${cohort.day}`;
-  if (cohort.kind === "category") return `Logged ${categoryLabel(cohort.category)}${cohort.period ? ` · ${PERIOD_LABELS[cohort.period].toLowerCase()}` : ""}`;
-  return "Client connections";
+// How far a connection got (pipeline/classify.py reached), for connections without video.
+export const REACHED_LABELS: Record<string, string> = {
+  server: "Client sent nothing (only the server recorded it)",
+  client: "Client spoke, ICE never gathered",
+  ice: "ICE gathered, no video",
+  video: "Video started",
+};
+
+// The four problem groups (pipeline/rules.py GROUPS).
+export const GROUP_LABELS: Record<string, string> = {
+  webrtc: "WebRTC", websocket_network: "WebSocket / network", host_session: "Host / session", media: "Media", uncategorized: "Uncategorized",
+};
+
+export function stageLabel(stage: string | null): string {   // "Last stage: Scream", or "No stage reported". Called by components/Pathway.tsx and cohortTitle
+  return stage ? `Last stage: ${stage}` : "No stage reported";
+}
+
+export function cohortTitle(cohort: Cohort): string {   // The sheet title for a drill-down: the pathway node's labels, e.g. "No video · ICE gathered, no video · Client closed · Last stage: Scream". Called by components/Sheet.tsx
+  if (cohort.kind === "all") return "Client connections";
+  const p = cohort.path;
+  const parts = [p.video ? "Video started" : "No video"];
+  if (p.reached !== undefined) parts.push(REACHED_LABELS[p.reached] ?? p.reached);
+  if (p.reason !== undefined) parts.push(END_REASON_LABELS[p.reason]);
+  if (p.group !== undefined) parts.push(GROUP_LABELS[p.group ?? ""] ?? "No group");
+  if (p.stage !== undefined) parts.push(stageLabel(p.stage));
+  return parts.join(" · ");
 }

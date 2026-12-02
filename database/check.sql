@@ -2,12 +2,15 @@
 -- and compares. Every *_missing, *_extra and *_wrong must be 0. stale_sessions is 0 when no session has events newer than its last processing.
 -- Run in the derived database. The raw table below is the default ANALYTICS_EVENTS_TABLE; change it here if yours differs.
 
--- Check 1, client connections: one outcome per client connection in a processed session; its video time, end time and host_left reason.
+-- Check 1, client connections: one outcome per client connection in a processed session; its video time, end time, host_left reason and how far it got.
 WITH conn AS (
     SELECT e.connection_id,
            e.session_id,
            min(e.recorded_at) FILTER (WHERE e.source::TEXT = 'client' AND e.payload->>'event' = 'media.first_decode') AS video_at,
-           max(e.recorded_at) FILTER (WHERE e.event_type::TEXT = 'client_disconnected') AS ended_at
+           max(e.recorded_at) FILTER (WHERE e.event_type::TEXT = 'client_disconnected') AS ended_at,
+           CASE WHEN bool_or(e.source::TEXT = 'client' AND e.payload->>'event' = 'media.first_decode') THEN 'video'
+                WHEN bool_or(e.source::TEXT = 'client' AND e.payload->>'event' = 'ice.gathering.complete') THEN 'ice'
+                WHEN bool_or(e.source::TEXT = 'client') THEN 'client' ELSE 'server' END AS reached
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN processed_sessions p ON p.session_id = e.session_id
     WHERE e.connection_role::TEXT = 'client' AND e.connection_id IS NOT NULL
@@ -26,7 +29,8 @@ SELECT count(*) AS client_connections,
        count(*) FILTER (WHERE o.video_at IS DISTINCT FROM c.video_at) AS video_wrong,
        count(*) FILTER (WHERE o.ended_at IS DISTINCT FROM c.ended_at) AS ended_wrong,
        count(*) FILTER (WHERE (c.ended_at IS NULL) <> (o.end_reason = 'no_end_recorded')) AS no_end_wrong,
-       count(*) FILTER (WHERE c.ended_at IS NOT NULL AND (h.connection_id IS NOT NULL) <> (o.end_reason = 'host_left')) AS host_left_wrong
+       count(*) FILTER (WHERE c.ended_at IS NOT NULL AND (h.connection_id IS NOT NULL) <> (o.end_reason = 'host_left')) AS host_left_wrong,
+       count(*) FILTER (WHERE o.reached IS DISTINCT FROM c.reached) AS reached_wrong
 FROM conn c
 LEFT JOIN client_outcomes o ON o.connection_id = c.connection_id
 LEFT JOIN host_end h ON h.connection_id = c.connection_id;

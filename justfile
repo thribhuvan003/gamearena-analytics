@@ -45,14 +45,6 @@ check:
 report:
     {{db}} < database/reports/report.sql
 
-# Every client warn/error signature by category and when it happened
-errors:
-    {{db}} < database/reports/errors.sql
-
-# Client connections per day: video or not, and the problem endings
-trends:
-    {{db}} < database/reports/trends.sql
-
 # Unit tests for the pipeline rules and classification (no database needed)
 test:
     {{python}} -m unittest discover -s pipeline/tests -t .

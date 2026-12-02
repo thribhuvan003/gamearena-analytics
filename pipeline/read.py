@@ -46,6 +46,7 @@ SELECT id,
        level::TEXT,
        coalesce(payload->>'event', event_type::TEXT) AS event,
        payload->>'state' AS state,
+       payload->>'stage' AS stage,
        coalesce(payload->>'code', payload->>'errorCode') AS code,
        coalesce(payload->>'reason', payload->>'errorText',
                 nullif(message, coalesce(payload->>'event', event_type::TEXT))) AS text,
@@ -55,7 +56,7 @@ WHERE session_id = ANY(%(ids)s::UUID[])
 ORDER BY session_id, recorded_at, id
 """
 
-EVENT_FIELDS = ("id", "session_id", "connection_id", "role", "source", "level", "event", "state", "code", "text", "at")
+EVENT_FIELDS = ("id", "session_id", "connection_id", "role", "source", "level", "event", "state", "stage", "code", "text", "at")
 
 
 def ready_sessions(conn, limit=None):                        # [(session_id, last_event_at, closed_by)] ready to classify, oldest first, at most limit. Called by classify_ready_sessions
