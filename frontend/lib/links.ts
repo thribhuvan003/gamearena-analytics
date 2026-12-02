@@ -1,8 +1,8 @@
 // links.ts: the URL holds everything (dates, which list is open, which connection). Used by app/page.tsx, every component that links, and backend/verify.ts.
 
-import { FAMILIES, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
+import { AGENT_DIMS, FAMILIES, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
 
-const LISTS = ["all", "video", "outcome", "step", "errors"] as const;
+const LISTS = ["all", "video", "outcome", "step", "errors", "agent"] as const;
 
 // What the side sheet shows: a list (list + its filters + page) or one connection from it (sess + conn + epage). Empty = closed.
 export type View = {
@@ -12,6 +12,8 @@ export type View = {
   step?: string;
   fam?: string;
   sig?: string;
+  dim?: string;
+  grp?: string;
   page?: number;
   sess?: string;
   conn?: string;
@@ -44,7 +46,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
   const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
   return {
     list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
-    fam: text("fam"), sig: text("sig"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    fam: text("fam"), sig: text("sig"), dim: text("dim"), grp: text("grp"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
 
@@ -65,6 +67,8 @@ export function toCohort(view: View): Cohort | null {   // The connection list a
     }
     case "errors":
       return errorsCohort(video, view.fam, view.sig);
+    case "agent":
+      return agentCohort(view);
     default:
       return null;
   }
@@ -79,6 +83,16 @@ function errorsCohort(video: boolean | undefined, fam: string | undefined, sig: 
   return sig.length > 0 && sig.length <= 1000 ? { kind: "errors", video, family, signature: sig } : null;   // reaches SQL only as a parameter
 }
 
+function agentCohort(view: View): Cohort | null {   // A device type, OS or browser (optionally one exact error in it), or null if a part is invalid. Called by toCohort
+  const dim = oneOf(view.dim, AGENT_DIMS);
+  const fits = (value: string | undefined, max: number) => value !== undefined && value.length > 0 && value.length <= max;   // reaches SQL only as a parameter
+  if (!dim || !fits(view.grp, 200)) return null;
+  const cohort: Cohort = { kind: "agent", dim, group: view.grp! };
+  if (view.fam === undefined && view.sig === undefined) return cohort;
+  const family = oneOf(view.fam, FAMILIES);
+  return family && fits(view.sig, 1000) ? { ...cohort, family, signature: view.sig } : null;
+}
+
 export function cohortView(cohort: Cohort): View {   // The URL part that opens a cohort's list. Called by every component that shows a number, and backend/verify.ts
   switch (cohort.kind) {
     case "all":
@@ -91,6 +105,8 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
       return { list: "step", step: cohort.step };
     case "errors":
       return { list: "errors", video: cohort.video ? "1" : "0", fam: cohort.family, sig: cohort.signature };
+    case "agent":
+      return { list: "agent", dim: cohort.dim, grp: cohort.group, fam: cohort.family, sig: cohort.signature };
   }
 }
 

@@ -24,7 +24,8 @@ EVENT_COLUMNS = {"id": "UUID", "session_id": "UUID", "connection_id": "UUID", "r
 OUTCOME_COLUMNS = {"connection_id": "UUID", "session_id": "UUID", "started_at": "TIMESTAMPTZ", "connected_at": "TIMESTAMPTZ",
                    "ice_gathered_at": "TIMESTAMPTZ", "video_at": "TIMESTAMPTZ", "disconnected_at": "TIMESTAMPTZ", "client_sent": "BOOL",
                    "has_errors": "BOOL", "error_count": "INT8", "lifecycle_complete": "BOOL", "outcome": "TEXT", "pattern": "TEXT",
-                   "reconnects": "INT8", "possible_rejoin_of": "UUID"}
+                   "reconnects": "INT8", "possible_rejoin_of": "UUID", "user_agent": "TEXT", "device_type": "TEXT", "os_name": "TEXT",
+                   "os_version": "TEXT", "browser_name": "TEXT", "browser_version": "TEXT", "browser_engine": "TEXT"}
 PROCESSED_COLUMNS = {"session_id": "UUID", "last_event_at": "TIMESTAMPTZ", "event_count": "INT8", "closed_by": "TEXT", "rules_version": "INT8"}
 
 
