@@ -100,7 +100,7 @@ class WhatCountsAsAnError(unittest.TestCase):
                              system(600, "client_disconnected"), system(600.1, "ws_error", level="warn", text=TIMEOUT)]
         rows, outcomes = run(events)
         self.assertEqual([row["category"] for row in rows], ["websocket_abnormal_close", "websocket_timeout"])
-        self.assertEqual(rows[0]["signature"], "ws_error · client websocket read failed: websocket: close 1006 (abnormal closure): unexpected eof")
+        self.assertEqual(rows[0]["signature"], "ws_error · client websocket read failed: websocket: close 1006 (abnormal closure): unexpected EOF")
         self.assertEqual(outcomes["client-1"]["outcome"], "video_with_errors")
 
     def test_error_after_disconnect_still_counts(self):

@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import CloseOnEscape from "./CloseOnEscape";
 import ConnectionView from "./ConnectionView";
 import Pager from "./Pager";
-import { cohortTitle, formatNumber, OUTCOME_LABELS, patternLabel, shortId } from "@/lib/format";
+import { cohortTitle, formatNumber, OUTCOME_LABELS, shortId } from "@/lib/format";
 import { href, hrefString, isUuid, toCohort, type View } from "@/lib/links";
 import { countCohort, listCohort, PAGE_SIZE, type Range } from "@backend/queries";
 
@@ -61,7 +61,7 @@ async function listPart(range: Range, view: View): Promise<SheetPart> {   // The
                 <Link href={href(range, { ...view, sess: row.session_id, conn: row.connection_id })} prefetch={false} scroll={false} className="row">
                   <span className="row-main">
                     <span className="mono">{shortId(row.connection_id)}</span>
-                    <small>{OUTCOME_LABELS[row.outcome]}{row.pattern && ` · ${patternLabel(row.pattern)}`}</small>
+                    <small>{OUTCOME_LABELS[row.outcome]}{Number(row.error_count) > 0 && ` · ${formatNumber(row.error_count)} ${row.error_count === "1" ? "error" : "errors"} logged`}</small>
                   </span>
                   <span className="chevron" aria-hidden="true">›</span>
                 </Link>

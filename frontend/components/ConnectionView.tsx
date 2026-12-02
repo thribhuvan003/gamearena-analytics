@@ -1,10 +1,10 @@
 // ConnectionView.tsx: one client connection: its outcome, its milestones (actual events, missing ones shown as missing), its errors by
-// plain name with the client stage and time they were logged, its warnings and activity (not errors), and its full raw timeline.
+// exact text as logged, with the client stage and time, its warnings and activity (not errors), and its full raw timeline.
 // Used by Sheet.tsx.
 
 import Link from "next/link";
 import Timeline from "./Timeline";
-import { CATEGORY_LABELS, errorLabel, FAMILY_LABELS, formatClock, formatNumber, OUTCOME_LABELS, patternLabel, shortId } from "@/lib/format";
+import { FAMILY_LABELS, formatClock, formatNumber, OUTCOME_LABELS, shortId } from "@/lib/format";
 import type { href } from "@/lib/links";
 import { countTimeline, getConnection, getConnectionEvents, getTimeline, type ConnectionEventRow } from "@backend/queries";
 
@@ -32,7 +32,7 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
         <div><dt>ICE gathering complete</dt><dd>{milestone(detail.ice_gathered_at)}</dd></div>
         <div><dt>First video decoded</dt><dd>{milestone(detail.video_at)}</dd></div>
         <div><dt>Final disconnect</dt><dd>{milestone(detail.disconnected_at)}</dd></div>
-        <div><dt>Errors</dt><dd>{formatNumber(detail.error_count)} · {patternLabel(detail.pattern)}</dd></div>
+        <div><dt>Errors</dt><dd>{formatNumber(detail.error_count)} logged</dd></div>
         <div><dt>Reconnects</dt><dd>{formatNumber(detail.reconnects)}</dd></div>
         {detail.possible_rejoin_of && <div><dt>Possible rejoin of</dt><dd><Link href={connectionHref(detail.session_id, detail.possible_rejoin_of)} prefetch={false} scroll={false} className="text-link mono">{shortId(detail.possible_rejoin_of)} ›</Link> <span className="muted">a guess: it started within 10 s of that one disconnecting</span></dd></div>}
       </dl>
@@ -45,12 +45,7 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
   );
 }
 
-function eventName(row: ConnectionEventRow): string {   // An event in plain words: its common error or activity, else "Other <Family> errors" or "Warning". Called by EventGroup
-  if (row.kind === "error") return errorLabel(row.category, row.family);
-  return CATEGORY_LABELS[row.category] ?? "Warning";
-}
-
-function EventGroup({ title, rows }: { title: string; rows: ConnectionEventRow[] }) {   // One kind of event (errors, warnings, activity): each with its stage, first time and how often. Called by ConnectionView
+function EventGroup({ title, rows }: { title: string; rows: ConnectionEventRow[] }) {   // One kind of event (errors, warnings, activity): each exactly as logged, with its stage, first time and how often. Called by ConnectionView
   if (rows.length === 0) return null;
   const times = rows.reduce((sum, row) => sum + Number(row.times), 0);
   return (
@@ -58,11 +53,10 @@ function EventGroup({ title, rows }: { title: string; rows: ConnectionEventRow[]
       <h3 className="sheet-h3">{title} <span className="muted">{formatNumber(times)} logged</span></h3>
       <ul className="rows">
         {rows.map((row) => (
-          <li key={`${row.category}|${row.signature}|${row.stage}|${row.level}|${row.source}`} className="row">
+          <li key={`${row.signature}|${row.stage}|${row.level}|${row.source}`} className="row">
             <span className="row-main">
-              <span>{eventName(row)} <span className="times">×{formatNumber(row.times)}</span></span>
+              <span className="mono error-text">{row.signature} <span className="times">×{formatNumber(row.times)}</span></span>
               <small>{FAMILY_LABELS[row.family] ?? row.family}{row.stage && ` · stage ${row.stage}`} · {Number(row.times) > 1 ? "first at " : ""}{formatClock(row.first_at)} · logged as {row.level} by {row.source}</small>
-              <small className="mono">{row.signature}</small>
             </span>
           </li>
         ))}

@@ -5,7 +5,7 @@
 // family lists is exactly the connections with errors, and in each family the union of its common errors is exactly the family. The error rules themselves are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { closePool, countCohort, getCategories, getFamilies, getOverview, listCohort, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type Range } from "./queries.ts";
+import { closePool, countCohort, getErrors, getFamilies, getOverview, listCohort, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type Range } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 
 // The raw telemetry (its own connection, nothing through the pipeline) and the derived database (only for which sessions were classified).
@@ -71,7 +71,7 @@ function same(label: string, actual: Set<string>, expected: Set<string>) {   // 
 async function verifyRange(range: Range) {   // Every number on the page for one date range, against raw and against its list. Called by main
   console.log(`\n=== Range ${range.from ?? "start"} to ${range.to ?? "end"}`);
   const ind = await independent(range);
-  const [overview, families, categories] = await Promise.all([getOverview(range), getFamilies(range), getCategories(range)]);
+  const [overview, families, errors] = await Promise.all([getOverview(range), getFamilies(range), getErrors(range)]);
 
   // Totals and lifecycle against raw
   same("all vs raw", await drillDown(range, { kind: "all" }, overview.total, "total"), ind.all);
@@ -88,7 +88,7 @@ async function verifyRange(range: Range) {   // Every number on the page for one
   for (const step of STEPS) await drillDown(range, { kind: "step", step }, overview[step], `step ${step}`);
 
   // Errors: on each side the error list is the outcome's list, the union of its families is exactly that list,
-  // and within each family the union of its common errors is exactly the family's list
+  // and within each family the union of its exact errors is exactly the family's list
   for (const video of [true, false]) {
     const side = video ? "video" : "no video";
     const withErrors = await drillDown(range, { kind: "errors", video }, video ? overview.video_with_errors : overview.no_video_with_errors, `${side} with errors`);
@@ -97,16 +97,16 @@ async function verifyRange(range: Range) {   // Every number on the page for one
     for (const row of families.filter((family) => family.video === video)) {
       const family = await drillDown(range, { kind: "errors", video, family: row.family }, row.connections, `${side} ${row.family}`);
       family.forEach((id) => familyUnion.add(id));
-      const categoryUnion = new Set<string>();
-      for (const category of categories.filter((one) => one.video === video && one.family === row.family)) {
-        const ids = await drillDown(range, { kind: "errors", video, family: row.family, category: category.category }, category.connections, `${side} ${row.family} ${category.category}`);
-        ids.forEach((id) => categoryUnion.add(id));
+      const errorUnion = new Set<string>();
+      for (const error of errors.filter((one) => one.video === video && one.family === row.family)) {
+        const ids = await drillDown(range, { kind: "errors", video, family: row.family, signature: error.signature }, error.connections, `${side} ${row.family} ${error.signature}`);
+        ids.forEach((id) => errorUnion.add(id));
       }
-      same(`${side} ${row.family} common errors union vs family`, categoryUnion, family);
+      same(`${side} ${row.family} errors union vs family`, errorUnion, family);
     }
     same(`${side} family union vs with errors`, familyUnion, withErrors);
   }
-  console.log(`Total ${overview.total} · clean ${overview.completed_without_errors} · video with errors ${overview.video_with_errors} · no video with errors ${overview.no_video_with_errors} · ${families.length} family rows, ${categories.length} common-error rows`);
+  console.log(`Total ${overview.total} · clean ${overview.completed_without_errors} · video with errors ${overview.video_with_errors} · no video with errors ${overview.no_video_with_errors} · ${families.length} family rows, ${errors.length} error rows`);
 }
 
 async function main() {   // Runs the checks for all data, one sub-range and an empty range, then exits with the result. Called when the script starts

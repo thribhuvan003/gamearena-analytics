@@ -39,50 +39,7 @@ export const FAMILY_LABELS: Record<string, string> = {
   webrtc: "WebRTC (incl. ICE)", websocket: "WebSocket", media: "Media decoding", uncategorized: "Uncategorized",
 };
 
-// Every common error and activity (pipeline/rules.py RULES categories) by its plain name.
-export const CATEGORY_LABELS: Record<string, string> = {
-  webrtc_failed: "WebRTC connection failed",
-  ice_failed: "ICE connection failed",
-  stun_lookup_failed: "STUN host lookup failed (701)",
-  stun_binding_timeout: "STUN binding timed out (701)",
-  ice_candidate_error: "Other ICE candidate error (701)",
-  websocket_abnormal_close: "Socket closed abnormally (1006)",
-  websocket_timeout: "Network timed out",
-  websocket_retries_exhausted: "Reconnect retries exhausted",
-  websocket_init_failed: "WebSocket could not start",
-  host_not_ready: "Host not ready",
-  session_ended: "Session had already ended",
-  handshake_timeout: "Handshake timed out",
-  join_rejected: "Join rejected",
-  media_decode_error: "Video decode error (415)",
-  socket_closed: "Socket closed after use",
-  ws_disconnected: "WebSocket disconnected",
-  ws_retry: "WebSocket reconnect attempt",
-  ice_disconnected: "ICE disconnected",
-  webrtc_disconnected: "WebRTC disconnected",
-};
-
-function titleCase(key: string): string {   // "some_new_error" -> "Some new error", for a category with no plain name yet. Called by errorLabel
-  const text = key.replaceAll("_", " ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-export function errorLabel(category: string, family: string): string {   // A common error's plain name; with no specific rule, "Other <family> error". Called by ErrorFamilies.tsx, ConnectionView.tsx, patternLabel and cohortTitle
-  if (category === "uncategorized") return family === "uncategorized" ? "Other error" : `Other ${FAMILY_LABELS[family] ?? family} error`;
-  return CATEGORY_LABELS[category] ?? titleCase(category);
-}
-
-export function patternLabel(pattern: string): string {   // "ice_failed > webrtc_failed" -> "ICE connection failed → WebRTC connection failed"; "" -> "No errors". Called by components/Sheet.tsx and ConnectionView.tsx
-  if (pattern === "") return "No errors";
-  return pattern.split(" > ").map(patternName).join(" → ");
-}
-
-function patternName(name: string): string {   // One error name in a pattern: a category, or "<family>_error" for an error with no specific rule. Called by patternLabel
-  const family = name.replace(/_error$/, "");
-  return !CATEGORY_LABELS[name] && name.endsWith("_error") && FAMILY_LABELS[family] ? errorLabel("uncategorized", family) : errorLabel(name, "uncategorized");
-}
-
-export function cohortTitle(cohort: Cohort): string {   // The sheet title for a list, e.g. "No video, with errors · WebSocket errors · Network timed out". Called by components/Sheet.tsx
+export function cohortTitle(cohort: Cohort): string {   // The sheet title for a list, e.g. "No video, with errors · WebSocket · ws_error · client websocket read failed: …". Called by components/Sheet.tsx
   switch (cohort.kind) {
     case "all":
       return "Client connections";
@@ -94,8 +51,8 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       return `No video, no recorded errors · ${STEP_LABELS[cohort.step]}`;
     case "errors": {
       const parts = [cohort.video ? "Video with errors" : "No video, with errors"];
-      if (cohort.family !== undefined) parts.push(`${FAMILY_LABELS[cohort.family] ?? cohort.family} errors`);
-      if (cohort.family !== undefined && cohort.category !== undefined) parts.push(errorLabel(cohort.category, cohort.family));
+      if (cohort.family !== undefined) parts.push(FAMILY_LABELS[cohort.family] ?? cohort.family);
+      if (cohort.signature !== undefined) parts.push(cohort.signature);
       return parts.join(" · ");
     }
   }

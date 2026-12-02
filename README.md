@@ -70,7 +70,7 @@ After changing `pipeline/rules.py`, bump `RULES_VERSION`: the next run reclassif
 | Activity | `ws.disconnect`, `ws.reconnect.attempt`, ICE / WebRTC `disconnected`, server "use of closed network connection" | Reconnects and normal closes; a real failure is logged separately |
 | Fallback | No rule matches: a `failed` state, an event ending `.failure` / `.error` / `.exhausted` / `.failed`, or level error is an **error** (`uncategorized`, family from its name); any other warning is a warning; info is a fact | A new kind of failure is never hidden, and a new info event is never an error |
 
-Every error gets a plain name (its category), e.g. WebRTC connection failed, STUN host lookup failed, Socket closed abnormally, Host not ready. Families: WebRTC (including ICE, part of the same connection), WebSocket, media. An error that belongs to none of them (e.g. host not ready, session already ended, handshake timed out) is in **Uncategorized**, still with its plain name. An error no rule names yet still counts, as `uncategorized`, with its exact signature kept.
+Every error is shown **exactly as it was logged**: `event · state · code · message` from the payload, with only IP addresses and IDs masked so the same error groups together (e.g. `ws_error · client websocket read failed: websocket: close 1006 (abnormal closure): unexpected EOF`). Families: WebRTC (including ICE, part of the same connection), WebSocket, media. An error that belongs to none of them (e.g. `pipeline.connection.dropped · 400 · Session has ended`) is in **Uncategorized**. The rules' category names (`pipeline/rules.py`) are internal: they decide what is an error and its family, and are never shown.
 
 **Per client connection** (`client_outcomes`):
 

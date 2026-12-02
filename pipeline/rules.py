@@ -5,7 +5,7 @@
 import re
 from collections import namedtuple
 
-RULES_VERSION = 5            # bump after changing anything in this file: every processed session is classified again on the next run
+RULES_VERSION = 6            # bump after changing anything in this file: every processed session is classified again on the next run
 
 FAMILIES = ("webrtc", "websocket", "media", "uncategorized")   # ICE is part of the WebRTC connection; an error that is none of the three is uncategorized
 UNCATEGORIZED = "uncategorized"
@@ -67,15 +67,15 @@ PIPELINE_TEXT_FAMILIES = (("host not ready", "uncategorized"), ("webrtc", "webrt
 Meaning = namedtuple("Meaning", "kind family category")
 
 _IP = re.compile(r"\d{1,3}(\.\d{1,3}){3}(:\d+)?")
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_UUID_ANY_CASE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 _LONG_NUMBER = re.compile(r"\d{5,}")
 _SPACES = re.compile(r"\s+")
 
 
-def normalize(text):                                         # Lower-case text with addresses, IDs and long numbers replaced, so the same message always reads the same
-    text = (text or "").lower()
+def normalize(text):                                         # The text as logged, with addresses, IDs and long numbers masked, so the same message always groups together
+    text = text or ""
     text = _IP.sub("<ip>", text)
-    text = _UUID.sub("<id>", text)
+    text = _UUID_ANY_CASE.sub("<id>", text)
     text = _LONG_NUMBER.sub("<n>", text)
     return _SPACES.sub(" ", text).strip()
 
@@ -86,7 +86,7 @@ def signature(event):                                        # "event Â· state Â
 
 
 def meaning(event):                                          # Meaning(kind, family, category): the first matching rule, else the fallback by severity and failure words
-    text = signature(event)
+    text = signature(event).lower()                          # rules match whatever the case
     for rule in RULES:
         if event["event"] in rule.events and all(fragment in text for fragment in rule.fragments):
             return Meaning(rule.kind, rule.family, rule.category)
@@ -102,7 +102,7 @@ def family_of(event):                                        # The family of an 
         if event["event"].startswith(prefix):
             return family
     if event["event"].startswith("pipeline."):
-        text = normalize(event.get("text"))
+        text = normalize(event.get("text")).lower()
         for fragment, family in PIPELINE_TEXT_FAMILIES:
             if fragment in text:
                 return family

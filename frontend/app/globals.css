@@ -261,3 +261,6 @@ a.row:hover { background: var(--surface-2); }
 .family-name { font-weight: 600; margin-right: 8px; }
 .tree details > summary > .tree-row > .tree-label::before { content: "\25B8"; width: 10px; color: var(--text-3); }
 .tree details[open] > summary > .tree-row > .tree-label::before { content: "\25BE"; }
+
+/* An error exactly as logged (ErrorFamilies, ConnectionView): wraps, never overflows. */
+.error-text { font-size: 12.5px; word-break: break-word; margin-left: 6px; }

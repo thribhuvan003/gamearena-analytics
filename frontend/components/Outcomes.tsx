@@ -7,18 +7,18 @@ import ErrorFamilies from "./ErrorFamilies";
 import TreeRow, { Dropdown } from "./TreeRow";
 import { formatNumber, OUTCOME_LABELS, STEP_LABELS } from "@/lib/format";
 import { cohortView, href } from "@/lib/links";
-import { getCategories, getFamilies, getOverview, STEPS, type Outcome, type Range } from "@backend/queries";
+import { getErrors, getFamilies, getOverview, STEPS, type Outcome, type Range } from "@backend/queries";
 
 const TONES: Record<Outcome, string> = {
   completed_without_errors: "ok", video_with_errors: "bad", video_incomplete_without_errors: "quiet", no_video_with_errors: "bad", no_video_without_errors: "quiet",
 };
 
 export default async function Outcomes({ range }: { range: Range }) {   // Reads the numbers once and lays out the tree. Called by app/page.tsx
-  const [overview, families, categories] = await Promise.all([getOverview(range), getFamilies(range), getCategories(range)]);
+  const [overview, families, errors] = await Promise.all([getOverview(range), getFamilies(range), getErrors(range)]);
   const line = (outcome: Outcome) => <TreeRow range={range} label={OUTCOME_LABELS[outcome]} tone={TONES[outcome]} count={overview[outcome]} whole={overview.total} cohort={{ kind: "outcome", outcome }} depth={1} />;
   const withErrors = (video: boolean, outcome: Outcome) => (   // an outcome with errors, opening to its families
     <Dropdown row={line(outcome)}>
-      <ErrorFamilies range={range} video={video} families={families.filter((row) => row.video === video)} categories={categories.filter((row) => row.video === video)} />
+      <ErrorFamilies range={range} video={video} families={families.filter((row) => row.video === video)} errors={errors.filter((row) => row.video === video)} />
     </Dropdown>
   );
 

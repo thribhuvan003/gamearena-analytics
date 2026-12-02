@@ -11,7 +11,7 @@ export type View = {
   outcome?: string;
   step?: string;
   fam?: string;
-  cat?: string;
+  sig?: string;
   page?: number;
   sess?: string;
   conn?: string;
@@ -20,7 +20,6 @@ export type View = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const CATEGORY = /^[a-z0-9_]{1,64}$/;
 
 export function isUuid(value: string | undefined): value is string {   // True for a full UUID; checked before an ID from the URL reaches SQL. Called by components/Sheet.tsx
   return value !== undefined && UUID.test(value);
@@ -45,7 +44,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
   const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
   return {
     list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
-    fam: text("fam"), cat: text("cat"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    fam: text("fam"), sig: text("sig"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
 
@@ -65,19 +64,19 @@ export function toCohort(view: View): Cohort | null {   // The connection list a
       return step ? { kind: "step", step } : null;
     }
     case "errors":
-      return errorsCohort(video, view.fam, view.cat);
+      return errorsCohort(video, view.fam, view.sig);
     default:
       return null;
   }
 }
 
-function errorsCohort(video: boolean | undefined, fam: string | undefined, cat: string | undefined): Cohort | null {   // The errors list (video or not, optional family, optional common error within it), or null if a part is invalid. Called by toCohort
+function errorsCohort(video: boolean | undefined, fam: string | undefined, sig: string | undefined): Cohort | null {   // The errors list (video or not, optional family, optional exact error within it), or null if a part is invalid. Called by toCohort
   if (video === undefined) return null;
-  if (fam === undefined) return cat === undefined ? { kind: "errors", video } : null;
+  if (fam === undefined) return sig === undefined ? { kind: "errors", video } : null;
   const family = oneOf(fam, FAMILIES);
   if (!family) return null;
-  if (cat === undefined) return { kind: "errors", video, family };
-  return CATEGORY.test(cat) ? { kind: "errors", video, family, category: cat } : null;
+  if (sig === undefined) return { kind: "errors", video, family };
+  return sig.length > 0 && sig.length <= 1000 ? { kind: "errors", video, family, signature: sig } : null;   // reaches SQL only as a parameter
 }
 
 export function cohortView(cohort: Cohort): View {   // The URL part that opens a cohort's list. Called by every component that shows a number, and backend/verify.ts
@@ -91,7 +90,7 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
     case "step":
       return { list: "step", step: cohort.step };
     case "errors":
-      return { list: "errors", video: cohort.video ? "1" : "0", fam: cohort.family, cat: cohort.category };
+      return { list: "errors", video: cohort.video ? "1" : "0", fam: cohort.family, sig: cohort.signature };
   }
 }
 
