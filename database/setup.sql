@@ -11,6 +11,8 @@ DROP TABLE IF EXISTS pipeline_runs;
 -- client_outcomes: one row per client connection. video_at = the client's media.first_decode (NULL = no video); ended_at = its last client_disconnected.
 -- end_reason (first that applies, pipeline/classify.py end_reason): no_end_recorded, host_left, error (cause = that error's category), network_lost,
 -- client_vanished, server_closed, client_closed. pattern = its problem categories in first-seen order up to its end ('' = none). rejoin_of = the connection it replaced.
+-- reached = how far it got: video / ice (gathered ICE candidates) / client (sent something) / server (only the server recorded it); last_stage = the last stage the client
+-- reported up to its end; end_detail = the signature of the event that decided a problem ending; cause_group = the group of cause (pipeline/rules.py GROUPS).
 CREATE TABLE IF NOT EXISTS client_outcomes (
     connection_id UUID PRIMARY KEY,
     session_id UUID NOT NULL,
@@ -22,11 +24,23 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
     cause STRING NULL,
     pattern STRING NOT NULL,
     rejoin_of UUID NULL,
+    reached STRING NULL,
+    last_stage STRING NULL,
+    end_detail STRING NULL,
+    cause_group STRING NULL,
     round_id UUID NULL,
     INDEX client_outcomes_session (session_id),
     -- The dashboard filters by started_at and counts these columns without reading the table rows.
-    INDEX client_outcomes_started (started_at) STORING (session_id, video_at, ended_at, end_reason, cause, pattern, rejoin_of)
+    INDEX client_outcomes_by_start (started_at) STORING (session_id, video_at, end_reason, reached, last_stage, end_detail, cause_group)
 );
+-- Columns and index added after the first version (safe to run again; run just reclassify and just run once to fill them).
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS reached STRING NULL;
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS last_stage STRING NULL;
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS end_detail STRING NULL;
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS cause_group STRING NULL;
+CREATE INDEX IF NOT EXISTS client_outcomes_by_start ON client_outcomes (started_at)
+    STORING (session_id, video_at, end_reason, reached, last_stage, end_detail, cause_group);
+DROP INDEX IF EXISTS client_outcomes@client_outcomes_started;
 
 -- client_events: every warn/error event on the client side (a client connection's events, or client events with no connection ID), with what the pipeline made of it.
 -- signature = event · state · code · normalized text; category = the first rule in pipeline/rules.py that matches, else 'uncategorized'.

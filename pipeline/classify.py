@@ -47,35 +47,52 @@ def connection_outcome(connection_id, events, host_ends):    # One client connec
         "video_at": decodes[0] if decodes else None,
         "rejoin_of": None,
     }
-    outcome["end_reason"], outcome["cause"] = end_reason(outcome, events, host_ends)
+    outcome["end_reason"], outcome["cause"], outcome["end_detail"] = end_reason(outcome, events, host_ends)
+    outcome["cause_group"] = rules.group(outcome["cause"]) if outcome["cause"] else None
+    outcome["reached"] = reached(outcome, events)
+    outcome["last_stage"] = last_stage(outcome, events)
     outcome["pattern"] = pattern(outcome, events)
     return outcome
 
 
-def end_reason(outcome, events, host_ends):                  # (end_reason, cause): how the connection ended, checked in this order
+def reached(outcome, events):                                # How far the connection got: video, ice (the client gathered ICE candidates), client (the client sent something), or server (only the server recorded it)
+    client = [e for e in events if e["source"] == "client"]
+    if outcome["video_at"] is not None:
+        return "video"
+    if any(e["event"] == "ice.gathering.complete" for e in client):
+        return "ice"
+    return "client" if client else "server"
+
+
+def last_stage(outcome, events):                             # The last stage the client reported up to its end (e.g. Scream, Video), or None
+    end = outcome["ended_at"]
+    stages = [e["stage"] for e in events if e["source"] == "client" and e.get("stage") and (end is None or e["at"] <= end)]
+    return stages[-1] if stages else None
+
+
+def end_reason(outcome, events, host_ends):                  # (end_reason, cause, end_detail): how the connection ended, checked in this order; end_detail = the signature of the event that decided a problem ending
     end = outcome["ended_at"]
     if end is None:
-        return "no_end_recorded", None
+        return "no_end_recorded", None, None
 
     near = timedelta(seconds=rules.HOST_LEFT_WITHIN)
     if any(end - near <= t <= end + near for t in host_ends):
-        return "host_left", None
+        return "host_left", None, None
 
     since = end - timedelta(seconds=rules.ERROR_BEFORE_END)
     errors = [e for e in events if e["source"] == "client" and e["level"] == "error" and since <= e["at"] <= end
               and rules.category(e) not in rules.NOT_PROBLEMS]
     if errors:
-        return "error", rules.category(errors[-1])
+        return "error", rules.category(errors[-1]), rules.signature(errors[-1])
 
     before, after = (timedelta(seconds=s) for s in rules.WS_ERROR_AROUND_END)
-    closes = {rules.category(e) for e in events if e["event"] == "ws_error" and end - before <= e["at"] <= end + after}
-    if closes & {"network_timeout", "network_reset"}:
-        return "network_lost", None
-    if "socket_closed_abruptly" in closes:
-        return "client_vanished", None
-    if "socket_closed" in closes:
-        return "server_closed", None
-    return "client_closed", None
+    closes = [e for e in events if e["event"] == "ws_error" and end - before <= e["at"] <= end + after]
+    for reason, categories in (("network_lost", {"network_timeout", "network_reset"}), ("client_vanished", {"socket_closed_abruptly"}),
+                               ("server_closed", {"socket_closed"})):
+        matching = [e for e in closes if rules.category(e) in categories]
+        if matching:
+            return reason, None, rules.signature(matching[-1])
+    return "client_closed", None, None
 
 
 def pattern(outcome, events):                                # The connection's problem categories in first-seen order, up to its end ("" = none)

@@ -205,5 +205,47 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(client_events, [])
 
 
+class PathwayFacts(unittest.TestCase):                       # the fields the dashboard tree is built from: reached, last stage, the message behind a problem ending, its group
+    def staged(self, seconds, event, stage, **kw):           # a client event with a payload stage
+        e = ev(seconds, event, **kw)
+        e["stage"] = stage
+        return e
+
+    def test_how_far_it_got(self):
+        cases = [([system(0, "client_connected"), system(1, "client_disconnected")], "server"),
+                 ([system(0, "client_connected"), ev(1, "ws.connect"), system(2, "client_disconnected")], "client"),
+                 ([system(0, "client_connected"), ev(1, "ice.gathering.complete"), system(30, "client_disconnected")], "ice"),
+                 (played() + [system(60, "client_disconnected")], "video")]
+        for events, expected in cases:
+            with self.subTest(expected=expected):
+                _, outcomes = run(events)
+                self.assertEqual(outcomes["client-1"]["reached"], expected)
+
+    def test_last_stage_before_the_end(self):                # the real no-video shape: ICE gathered in Scream, nothing decoded, closed
+        events = [system(0, "client_connected"), self.staged(1, "ice.gathering.complete", "Scream"), system(30, "client_disconnected"),
+                  self.staged(35, "ws.connect", "Session")]
+        _, outcomes = run(events)
+        outcome = outcomes["client-1"]
+        self.assertEqual((outcome["reached"], outcome["end_reason"], outcome["last_stage"]), ("ice", "client_closed", "Scream"))
+
+    def test_the_message_behind_a_problem_ending(self):      # the signature that decided it, with addresses normalized
+        events = played() + [system(600, "client_disconnected"), system(600.03, "ws_error", level="warn", text=VANISHED)]
+        _, outcomes = run(events)
+        outcome = outcomes["client-1"]
+        self.assertEqual((outcome["end_reason"], outcome["end_detail"], outcome["cause_group"]),
+                         ("client_vanished", "ws_error · client websocket read failed: websocket: close 1006 (abnormal closure): unexpected eof", None))
+
+    def test_an_error_ending_has_its_group(self):            # ICE failed is under WebRTC; a normal end has no message or group
+        events = played() + [ev(40, "ice.connection.state", level="error", state="failed"), system(41, "client_disconnected")]
+        _, outcomes = run(events)
+        outcome = outcomes["client-1"]
+        self.assertEqual((outcome["cause"], outcome["cause_group"], outcome["end_detail"]), ("ice_failed", "webrtc", "ice.connection.state · failed"))
+        _, outcomes = run(played() + [system(50, "client_disconnected")])
+        self.assertEqual((outcomes["client-1"]["end_detail"], outcomes["client-1"]["cause_group"]), (None, None))
+
+    def test_every_category_has_a_group(self):               # no rule category falls outside the four groups
+        self.assertEqual([c for c, _, _ in rules.RULES if rules.group(c) == rules.UNCATEGORIZED], [])
+
+
 if __name__ == "__main__":
     unittest.main()

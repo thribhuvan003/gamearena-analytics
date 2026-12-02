@@ -46,6 +46,16 @@ NOT_PROBLEMS = {"ice_candidate_noise", "socket_closed", "socket_closed_abruptly"
 
 UNCATEGORIZED = "uncategorized"
 
+# The four groups the dashboard shows, one per category (uncategorized stays its own group, so a new problem is never hidden).
+GROUPS = {
+    "webrtc": {"ice_candidate_noise", "ice_disconnected", "ice_failed", "webrtc_disconnected", "webrtc_failed"},
+    "websocket_network": {"socket_closed", "socket_closed_abruptly", "network_timeout", "network_reset",
+                          "ws_disconnected", "ws_retry", "ws_retries_exhausted"},
+    "host_session": {"host_not_ready", "session_ended", "join_rejected", "handshake_timeout", "host_not_responding",
+                     "device_resolution_failed", "session_acquisition_failed", "websocket_error"},
+    "media": {"decode_error"},
+}
+
 # How a connection's end is read (seconds).
 HOST_LEFT_WITHIN = 5          # host_disconnected or session_ended this close to the client's final disconnect = the host left
 ERROR_BEFORE_END = 60         # a real client error this soon before the final disconnect = it dropped because of that error
@@ -79,4 +89,11 @@ def category(event):                                         # The first rule th
             continue
         if all(fragment in sig for fragment in fragments):
             return rule_category
+    return UNCATEGORIZED
+
+
+def group(category_name):                                    # The dashboard group of a category: webrtc, websocket_network, host_session, media, or uncategorized
+    for name, members in GROUPS.items():
+        if category_name in members:
+            return name
     return UNCATEGORIZED

@@ -1,6 +1,6 @@
 # GameArena Analytics
 
-One pipeline and one dashboard for GameArena client connections: did video start, how each connection ended (and which error ended it), the problems it logged, and every warning and error by category, with the exact connections behind every number.
+One pipeline and one dashboard for GameArena client connections, shown as one tree where every connection is in exactly one place: video started or not, how far it got (client sent nothing / client spoke / ICE gathered), how it ended (normal ends green, problem ends red), and for problem ends the group (WebRTC, WebSocket / network, Host / session, Media) and the exact message. Every number opens the exact connections behind it.
 
 ```text
 raw telemetry (read-only)  ──►  pipeline/ (Python)  ──►  derived tables (database/)  ──►  backend/ (SQL)  ──►  frontend/ (Next.js)
@@ -41,7 +41,7 @@ just dev        # terminal 2: the dashboard at http://127.0.0.1:3000
 | `just reclassify` | Forget which sessions were classified, so the next `just run` redoes all of them (after changing a rule) |
 | `just status` | How connections ended, uncategorized events, sessions waiting, last rounds |
 | `just check` | Re-derive the results from raw telemetry in SQL and compare |
-| `just report` / `just errors` / `just trends` | The same pictures as the dashboard, in the terminal |
+| `just report` | The outcome summary in the terminal |
 | `just test` | Unit tests for the rules and classification |
 | `just install` / `just dev` | Install Node dependencies / start the dashboard |
 | `just verify` / `just typecheck` | Dashboard numbers vs lists and raw / type-check |
@@ -62,7 +62,9 @@ Each round (every `ANALYTICS_WAIT_SECONDS`):
 - **Per client connection** (`client_outcomes`):
   - **Video started** = the client logged `media.first_decode`.
   - **How it ended**, read at its final `client_disconnected`, first that applies: no end recorded → host left (host disconnected or the session ended within 5 s) → ended by an error (a client error in the last 60 s; its category is the **cause**) → network lost → client vanished (socket closed abruptly) → server closed it → client closed.
-  - **Pattern**: its problem categories in first-seen order, up to its end.
+  - **Pattern**: its problem categories in first-seen order, up to its end (shown on the connection page).
+  - **How far it got** (`reached`): video, ice (the client gathered ICE candidates), client (the client sent something) or server (only the server recorded it); **last stage**: the last stage the client reported before its end.
+  - **What ended it** (`end_detail`): the signature of the error, or of the server's socket message, that decided a problem ending; `cause_group` = its group in `rules.py` GROUPS.
   - **Rejoin of**: a connection that started within 10 s of another one in its session ending.
 - **Every client warning and error** (`client_events`) with its signature (event · state · code · normalized text), category and when it happened: before video, during video, after the end (never counted as a failure), or no connection ID.
 
@@ -97,13 +99,13 @@ pipeline/            Python: reads raw telemetry, writes the derived tables
 database/
   setup.sql            client_outcomes, client_events, processed_sessions, pipeline_rounds
   check.sql            results re-derived from raw in SQL
-  reports/             report.sql, errors.sql, trends.sql (just report | errors | trends)
+  reports/             report.sql (just report)
 backend/
   queries.ts           every SQL the dashboard runs; a number and its list share one WHERE
   verify.ts            every number vs its list; totals vs raw telemetry
 frontend/            Next.js dashboard
   app/                 page, layout, styles
-  components/          outcome cards, causes, patterns, warnings and errors, by day, side sheet, connection page
+  components/          Pathway (the tree), side sheet, connection page
   lib/                 URL state (links.ts), screen text (format.ts)
 justfile             every command
 ```

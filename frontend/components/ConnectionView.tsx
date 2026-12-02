@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import Pager from "./Pager";
-import { categoryLabel, END_REASON_LABELS, formatClock, formatNumber, patternLabel, PERIOD_LABELS, shortId } from "@/lib/format";
+import { categoryLabel, END_REASON_LABELS, formatClock, formatNumber, GROUP_LABELS, patternLabel, PERIOD_LABELS, REACHED_LABELS, shortId } from "@/lib/format";
 import type { href } from "@/lib/links";
 import { countTimeline, EVENT_PAGE_SIZE, getConnection, getConnectionEvents, getTimeline, PERIODS } from "@backend/queries";
 
@@ -26,9 +26,11 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
     <div className="sheet-body">
       <div className="conn-outcome pills">
         <span className={`pill ${detail.video ? "ok" : "bad"}`}>{detail.video ? "Video started" : "No video"}</span>
-        <span className={`pill ${detail.end_reason === "error" ? "bad" : "quiet"}`}>{END_REASON_LABELS[detail.end_reason]}{detail.cause && `: ${categoryLabel(detail.cause)}`}</span>
+        <span className={`pill ${detail.end_reason === "error" ? "bad" : "quiet"}`}>{END_REASON_LABELS[detail.end_reason]}{detail.cause_group && `: ${GROUP_LABELS[detail.cause_group] ?? detail.cause_group}`}</span>
       </div>
       <dl className="facts">
+        <div><dt>How far it got</dt><dd>{REACHED_LABELS[detail.reached] ?? detail.reached}{detail.last_stage && ` · last stage ${detail.last_stage}`}</dd></div>
+        {detail.end_detail && <div><dt>What ended it</dt><dd className="mono">{detail.end_detail}{detail.cause && <span className="field">{categoryLabel(detail.cause)}</span>}</dd></div>}
         <div><dt>Problems logged</dt><dd>{patternLabel(detail.pattern)}</dd></div>
         {detail.rejoin_of && <div><dt>Rejoin of</dt><dd><Link href={connectionHref(detail.session_id, detail.rejoin_of)} prefetch={false} scroll={false} className="text-link mono">{shortId(detail.rejoin_of)} ›</Link></dd></div>}
       </dl>

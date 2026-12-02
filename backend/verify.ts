@@ -1,12 +1,12 @@
 // verify.ts (npm run verify): checks the dashboard two ways. (1) From the RAW telemetry, independently of the pipeline: which client connections
-// exist in the classified sessions, when each started and whether video started; compared with the cards and their lists. (2) Every number on the
-// page equals the drill-down list it opens (paged to the end, no duplicates) and its link reopens the same list. The rules themselves
-// (how a connection ended, categories, periods) are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
+// exist in the classified sessions, when each started and whether video started; compared with the pathway's totals and their lists. (2) Every
+// node of the pathway tree equals the list it opens (paged to the end, no duplicates), its link reopens the same list, and the nodes under it add
+// up to it. The rules themselves (how a connection ended, how far it got, categories) are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
 
 import pg from "pg";
 import {
-  END_REASONS, closePool, countCohort, getCategories, getCauses, getDays, getEndings, getOverview, getPatterns, getSignatures, listCohort, PAGE_SIZE,
-  type Cohort, type Range,
+  closePool, countCohort, getOverview, getPathway, listCohort, PAGE_SIZE,
+  type Cohort, type PathKey, type PathRow, type Range,
 } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 
@@ -61,42 +61,46 @@ async function drillDown(range: Range, cohort: Cohort, shown: string | number, l
   }
 }
 
-async function verifyRange(range: Range) {   // Every number on the page for one date range, and every drill-down. Called by main
-  console.log(`\n=== Range ${range.from ?? "start"} to ${range.to ?? "end"}`);
-  const ind = await independent(range);
-  const [overview, endings, causes, patterns, categories, signatures, days] = await Promise.all([
-    getOverview(range), getEndings(range), getCauses(range), getPatterns(range), getCategories(range), getSignatures(range), getDays(range)]);
+// The pathway's levels in the order the tree opens them: video connections by how they ended, no-video connections by how far they got first.
+const LEVELS: Record<"video" | "none", (keyof PathKey)[]> = { video: ["reason", "group", "detail", "stage"], none: ["reached", "reason", "group", "detail", "stage"] };
+const VALUE: Record<string, (row: PathRow) => string | null> = {   // a pathway row's value for one level
+  reached: (row) => row.reached, reason: (row) => row.end_reason, group: (row) => row.cause_group, detail: (row) => row.end_detail, stage: (row) => row.last_stage,
+};
 
-  // Cards: totals from raw, and the ending lines add up to their card
+async function verifyRange(range: Range) {   // The totals against raw, then every node of the pathway tree against its list and its children. Called by main
+  console.log(`
+=== Range ${range.from ?? "start"} to ${range.to ?? "end"}`);
+  const ind = await independent(range);
+  const [overview, rows] = await Promise.all([getOverview(range), getPathway(range)]);
   const noVideo = new Set([...ind.all].filter((id) => !ind.video.has(id)));
   check("total vs raw", overview.total, ind.all.size);
   check("video started vs raw", overview.video, ind.video.size);
   check("no video vs raw", overview.no_video, noVideo.size);
+  check("pathway rows add up to total", rows.reduce((sum, row) => sum + Number(row.connections), 0), overview.total);
   await drillDown(range, { kind: "all" }, overview.total, "total", ind.all);
-  await drillDown(range, { kind: "video", started: true }, overview.video, "video started", ind.video);
-  await drillDown(range, { kind: "video", started: false }, overview.no_video, "no video", noVideo);
-  await drillDown(range, { kind: "rejoin" }, overview.rejoins, "rejoins");
-  for (const started of [true, false]) {
-    const side = endings.filter((row) => row.video === started);
-    check(`${started ? "video" : "no video"} endings add up`, side.reduce((sum, row) => sum + Number(row.connections), 0), started ? overview.video : overview.no_video);
-    for (const row of side) {
-      check(`ending ${row.end_reason} is known`, END_REASONS.includes(row.end_reason), true);
-      await drillDown(range, { kind: "video", started, reason: row.end_reason }, row.connections, `${started ? "video" : "no video"} · ${row.end_reason}`);
+  await drillDown(range, { kind: "path", path: { video: true } }, overview.video, "video started", ind.video);
+  await drillDown(range, { kind: "path", path: { video: false } }, overview.no_video, "no video", noVideo);
+
+  // Every prefix of every row's levels is a node; its count is the sum of the rows under it, and its children add up to it.
+  const nodes = new Map<string, { path: PathKey; count: number; children: number }>();
+  for (const row of rows) {
+    const levels = LEVELS[row.video ? "video" : "none"];
+    let path: PathKey = { video: row.video };
+    for (let depth = 0; depth < levels.length; depth++) {
+      path = { ...path, [levels[depth]]: VALUE[levels[depth]](row) };
+      const key = JSON.stringify(path);
+      const node = nodes.get(key) ?? { path, count: 0, children: 0 };
+      node.count += Number(row.connections);
+      nodes.set(key, node);
     }
   }
-
-  // Ended by an error, patterns, categories, signatures, days: each number equals its list
-  for (const row of causes) {
-    await drillDown(range, { kind: "cause", cause: row.cause }, row.connections, `cause ${row.cause}`);
-    if (row.after_video !== "0") await drillDown(range, { kind: "cause", cause: row.cause, afterVideo: true }, row.after_video, `cause ${row.cause} after video`);
+  for (const node of nodes.values()) {
+    const depthKeys = Object.keys(node.path).length;
+    const children = [...nodes.values()].filter((child) => Object.keys(child.path).length === depthKeys + 1 && Object.entries(node.path).every(([k, v]) => (child.path as Record<string, unknown>)[k] === v));
+    if (children.length > 0) check(`children add up ${JSON.stringify(node.path)}`, children.reduce((sum, child) => sum + child.count, 0), node.count);
+    await drillDown(range, { kind: "path", path: node.path }, node.count, JSON.stringify(node.path));
   }
-  check("causes add up to ended by an error", causes.reduce((sum, row) => sum + Number(row.connections), 0), endings.filter((row) => row.end_reason === "error").reduce((sum, row) => sum + Number(row.connections), 0));
-  for (const row of patterns) await drillDown(range, { kind: "pattern", pattern: row.pattern }, row.connections, `pattern ${row.pattern || "(none)"}`);
-  for (const row of categories) await drillDown(range, { kind: "category", category: row.category }, row.connections, `category ${row.category}`);
-  for (const row of signatures) await drillDown(range, { kind: "category", category: row.category, signature: row.signature }, row.connections, `signature ${row.signature}`);
-  check("days add up to total", days.reduce((sum, row) => sum + Number(row.connections), 0), overview.total);
-  for (const row of days) await drillDown(range, { kind: "day", day: row.day }, row.connections, `day ${row.day}`);
-  console.log(`Total ${overview.total} · video ${overview.video} · no video ${overview.no_video} · ${causes.length} causes, ${patterns.length} patterns, ${categories.length} categories, ${signatures.length} signatures, ${days.length} days checked`);
+  console.log(`Total ${overview.total} · video ${overview.video} · no video ${overview.no_video} · ${nodes.size} pathway nodes checked`);
 }
 
 async function main() {   // Runs the checks for all data and for one sub-range, then exits with the result. Called when the script starts
