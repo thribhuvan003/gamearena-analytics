@@ -5,10 +5,11 @@
 import re
 from collections import namedtuple
 
-RULES_VERSION = 4            # bump after changing anything in this file: every processed session is classified again on the next run
+RULES_VERSION = 5            # bump after changing anything in this file: every processed session is classified again on the next run
 
-FAMILIES = ("webrtc", "websocket", "media", "session", "other")   # ICE is part of the WebRTC connection, so it is in the webrtc family
+FAMILIES = ("webrtc", "websocket", "media", "uncategorized")   # ICE is part of the WebRTC connection; an error that is none of the three is uncategorized
 UNCATEGORIZED = "uncategorized"
+BLIP_SECONDS = 2             # a connection whose client_connected and final client_disconnected are this close is a blip: not stored or counted (user decision 2026-12-02)
 REJOIN_WITHIN = 10           # seconds: a connection starting this soon after another one in its session ended is a *possible* rejoin (a guess from timing)
 
 # The two app events that carry a failure cause in their text.
@@ -35,12 +36,13 @@ RULES = [
     Rule("websocket_retries_exhausted", "error", "websocket", ("ws.reconnect.exhausted",), (), "Client ran out of reconnect attempts (19 connections)"),
     Rule("websocket_retries_exhausted", "error", "websocket", PIPELINE, ("max retries exceeded",), "The app's own report of the same (19 connections)"),
 
-    # Errors: session / host (checked before the generic WebSocket start failure: "host not ready" arrives as a WebSocket start failure)
-    Rule("host_not_ready", "error", "session", PIPELINE, ("host not ready",), "The host had no active connection when the client joined (24 connections)"),
-    Rule("host_not_ready", "error", "session", PIPELINE, ("system info request timeout",), "The host did not answer the system info request (5 connections)"),
-    Rule("session_ended", "error", "session", PIPELINE, ("session has ended",), "Client tried to join or stay in a session that had ended (about 40 connections)"),
-    Rule("handshake_timeout", "error", "session", PIPELINE, ("handshake timeout",), "Connect or join handshake with the server timed out (about 35 connections)"),
-    Rule("join_rejected", "error", "session", PIPELINE, ("join rejected",), "The server refused the client's join"),
+    # Errors in no family of the client connection (uncategorized), named by their message. Checked before the generic WebSocket start
+    # failure: "host not ready" arrives as a WebSocket start failure
+    Rule("host_not_ready", "error", "uncategorized", PIPELINE, ("host not ready",), "The host had no active connection when the client joined (24 connections)"),
+    Rule("host_not_ready", "error", "uncategorized", PIPELINE, ("system info request timeout",), "The host did not answer the system info request (5 connections)"),
+    Rule("session_ended", "error", "uncategorized", PIPELINE, ("session has ended",), "Client tried to join or stay in a session that had ended (about 40 connections)"),
+    Rule("handshake_timeout", "error", "uncategorized", PIPELINE, ("handshake timeout",), "Connect or join handshake with the server timed out (about 35 connections)"),
+    Rule("join_rejected", "error", "uncategorized", PIPELINE, ("join rejected",), "The server refused the client's join"),
     Rule("websocket_init_failed", "error", "websocket", PIPELINE, ("websocket initialization failed",), "The client's WebSocket could not start (14 connections)"),
 
     # Errors: media
@@ -60,8 +62,7 @@ FAILURE_EVENT_ENDINGS = (".failure", ".error", ".exhausted", ".failed")
 
 # Family from the event name; pipeline.* events say it in their text (first fragment found wins).
 FAMILY_PREFIXES = (("webrtc.", "webrtc"), ("ice.", "webrtc"), ("media.", "media"), ("ws", "websocket"))
-PIPELINE_TEXT_FAMILIES = (("host not ready", "session"), ("session", "session"), ("join", "session"), ("system info", "session"),
-                          ("device resolution", "session"), ("webrtc", "webrtc"), ("websocket", "websocket"))
+PIPELINE_TEXT_FAMILIES = (("host not ready", "uncategorized"), ("webrtc", "webrtc"), ("websocket", "websocket"))
 
 Meaning = namedtuple("Meaning", "kind family category")
 
@@ -105,5 +106,5 @@ def family_of(event):                                        # The family of an 
         for fragment, family in PIPELINE_TEXT_FAMILIES:
             if fragment in text:
                 return family
-        return "session"
-    return "other"
+        return "uncategorized"
+    return "uncategorized"

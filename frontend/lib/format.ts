@@ -36,7 +36,7 @@ export const STEP_LABELS: Record<Step, string> = {
 
 // Error families (pipeline/rules.py FAMILIES); ICE is part of WebRTC.
 export const FAMILY_LABELS: Record<string, string> = {
-  webrtc: "WebRTC (incl. ICE)", websocket: "WebSocket", media: "Media decoding", session: "Session / host", other: "Other",
+  webrtc: "WebRTC (incl. ICE)", websocket: "WebSocket", media: "Media decoding", uncategorized: "Uncategorized",
 };
 
 // Every common error and activity (pipeline/rules.py RULES categories) by its plain name.
@@ -68,7 +68,7 @@ function titleCase(key: string): string {   // "some_new_error" -> "Some new err
 }
 
 export function errorLabel(category: string, family: string): string {   // A common error's plain name; with no specific rule, "Other <family> error". Called by ErrorFamilies.tsx, ConnectionView.tsx, patternLabel and cohortTitle
-  if (category === "uncategorized") return family === "other" ? "Other error" : `Other ${FAMILY_LABELS[family] ?? family} error`;
+  if (category === "uncategorized") return family === "uncategorized" ? "Other error" : `Other ${FAMILY_LABELS[family] ?? family} error`;
   return CATEGORY_LABELS[category] ?? titleCase(category);
 }
 
@@ -79,7 +79,7 @@ export function patternLabel(pattern: string): string {   // "ice_failed > webrt
 
 function patternName(name: string): string {   // One error name in a pattern: a category, or "<family>_error" for an error with no specific rule. Called by patternLabel
   const family = name.replace(/_error$/, "");
-  return !CATEGORY_LABELS[name] && name.endsWith("_error") && FAMILY_LABELS[family] ? errorLabel("uncategorized", family) : errorLabel(name, "other");
+  return !CATEGORY_LABELS[name] && name.endsWith("_error") && FAMILY_LABELS[family] ? errorLabel("uncategorized", family) : errorLabel(name, "uncategorized");
 }
 
 export function cohortTitle(cohort: Cohort): string {   // The sheet title for a list, e.g. "No video, with errors · WebSocket errors · Network timed out". Called by components/Sheet.tsx

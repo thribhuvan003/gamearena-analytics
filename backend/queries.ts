@@ -40,7 +40,7 @@ export type Outcome = (typeof OUTCOMES)[number];
 export const STEPS = ["ice", "client", "nothing"] as const;
 export type Step = (typeof STEPS)[number];
 // Error families (pipeline/rules.py FAMILIES).
-export const FAMILIES = ["webrtc", "websocket", "media", "session", "other"] as const;
+export const FAMILIES = ["webrtc", "websocket", "media", "uncategorized"] as const;
 
 // What a number counts; the same object picks its list.
 export type Cohort =

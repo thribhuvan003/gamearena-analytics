@@ -16,6 +16,7 @@ def classify_session(events):                                # events: one sessi
         if event["role"] == "client" and event["connection_id"] is not None:
             by_connection.setdefault(event["connection_id"], []).append(event)
     outcomes = {connection_id: milestones(connection_id, connection_events) for connection_id, connection_events in by_connection.items()}
+    outcomes = {connection_id: outcome for connection_id, outcome in outcomes.items() if not is_blip(outcome)}   # blips and their events are dropped
 
     client_events = []
     for event in events:
@@ -47,6 +48,11 @@ def milestones(connection_id, events):                       # What actually hap
         "reconnects": len(times("client_reconnected")),
         "possible_rejoin_of": None,
     }
+
+
+def is_blip(outcome):                                        # Connected and finally disconnected within BLIP_SECONDS: a connect/disconnect blip, not a real connection
+    connected, disconnected = outcome["connected_at"], outcome["disconnected_at"]
+    return connected is not None and disconnected is not None and disconnected - connected <= timedelta(seconds=rules.BLIP_SECONDS)
 
 
 def event_row(event, outcome):                               # One client_events row, or None for info events and events that belong to no client connection

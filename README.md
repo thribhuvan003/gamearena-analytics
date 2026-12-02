@@ -70,7 +70,7 @@ After changing `pipeline/rules.py`, bump `RULES_VERSION`: the next run reclassif
 | Activity | `ws.disconnect`, `ws.reconnect.attempt`, ICE / WebRTC `disconnected`, server "use of closed network connection" | Reconnects and normal closes; a real failure is logged separately |
 | Fallback | No rule matches: a `failed` state, an event ending `.failure` / `.error` / `.exhausted` / `.failed`, or level error is an **error** (`uncategorized`, family from its name); any other warning is a warning; info is a fact | A new kind of failure is never hidden, and a new info event is never an error |
 
-Every error gets a plain name (its category), e.g. WebRTC connection failed, STUN host lookup failed, Socket closed abnormally, Host not ready. Families: WebRTC (including ICE, part of the same connection), WebSocket, media, session / host, other. An error no rule names yet still counts, as `uncategorized`, with its exact signature kept.
+Every error gets a plain name (its category), e.g. WebRTC connection failed, STUN host lookup failed, Socket closed abnormally, Host not ready. Families: WebRTC (including ICE, part of the same connection), WebSocket, media. An error that belongs to none of them (e.g. host not ready, session already ended, handshake timed out) is in **Uncategorized**, still with its plain name. An error no rule names yet still counts, as `uncategorized`, with its exact signature kept.
 
 **Per client connection** (`client_outcomes`):
 
@@ -89,6 +89,8 @@ Every error gets a plain name (its category), e.g. WebRTC connection failed, STU
 - **Patterns**: error categories in first-seen order, reconnects, and a *possible* rejoin (it started within 10 s of another connection in its session disconnecting, a guess from timing).
 
 **Connection level only:** events with no connection ID are not stored or shown.
+
+**Blips are dropped:** a connection whose `client_connected` and final `client_disconnected` are 2 seconds or less apart (`BLIP_SECONDS` in `rules.py`) is not stored or counted, nor are its events. In the data of 2026-10-17 that is 113 connections, none of which got video.
 
 Streaming quality statistics are not used.
 

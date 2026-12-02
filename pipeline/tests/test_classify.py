@@ -116,6 +116,15 @@ class WhatCountsAsAnError(unittest.TestCase):
         rows, _ = run(events)
         self.assertEqual([row["category"] for row in rows], ["host_not_ready", "websocket_init_failed", "websocket_retries_exhausted", "media_decode_error"])
 
+    def test_connect_and_disconnect_within_two_seconds_is_dropped(self):
+        failure = ev(1, "webrtc.connection.state", level="error", state="failed")
+        rows, outcomes = run([system(0, "client_connected"), failure, system(2, "client_disconnected")])
+        self.assertEqual((rows, outcomes), ([], {}))
+
+    def test_a_connection_just_over_two_seconds_is_kept(self):
+        _, outcomes = run([system(0, "client_connected"), system(2.5, "client_disconnected")])
+        self.assertEqual(outcomes["client-1"]["outcome"], "no_video_without_errors")
+
     def test_error_keeps_the_client_stage(self):
         failure = ev(50, "webrtc.connection.state", level="error", state="failed")
         failure["stage"] = "Video"
@@ -168,9 +177,9 @@ class Rules(unittest.TestCase):
                 self.assertTrue(rule.reason)
 
     def test_pipeline_failures_get_a_family_from_their_text(self):
-        cases = [("websocket initialization failed: host not ready: no active connection after 30s", "session"),
+        cases = [("websocket initialization failed: host not ready: no active connection after 30s", "uncategorized"),
                  ("websocket connection lost and max retries exceeded", "websocket"),
-                 ("webrtc connection failed", "webrtc"), ("device resolution failed: failed to fetch", "session")]
+                 ("webrtc connection failed", "webrtc"), ("device resolution failed: failed to fetch", "uncategorized")]
         for text, family in cases:
             with self.subTest(text=text):
                 self.assertEqual(rules.meaning(ev(1, "pipeline.connect.failure", level="error", code="500", text=text)).family, family)

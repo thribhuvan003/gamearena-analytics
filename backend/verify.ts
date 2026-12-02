@@ -28,8 +28,9 @@ function check(label: string, actual: unknown, expected: unknown) {   // Records
 
 async function independent(range: Range) {   // From raw rows: client connections in classified sessions that started in the range, those with video, and those with a complete lifecycle. Called by verifyRange
   const { rows: processed } = await derived.query<{ id: string }>(`SELECT session_id::STRING AS id FROM processed_sessions`);
-  const { rows } = await raw.query<{ id: string; started: Date; video: boolean; complete: boolean }>(`
-    SELECT id, started, decoded IS NOT NULL AS video, coalesce(connected <= decoded AND decoded <= disconnected, false) AS complete
+  const { rows: all } = await raw.query<{ id: string; started: Date; video: boolean; complete: boolean; blip: boolean }>(`
+    SELECT id, started, decoded IS NOT NULL AS video, coalesce(connected <= decoded AND decoded <= disconnected, false) AS complete,
+           coalesce(disconnected - connected <= INTERVAL '2 seconds', false) AS blip
     FROM (SELECT connection_id::STRING AS id,
                  min(recorded_at) FILTER (WHERE event_type::STRING = 'client_connected') AS connected,
                  coalesce(min(recorded_at) FILTER (WHERE event_type::STRING = 'client_connected'), min(recorded_at)) AS started,
@@ -38,6 +39,7 @@ async function independent(range: Range) {   // From raw rows: client connection
           FROM ${SOURCE_TABLE}
           WHERE connection_role::STRING = 'client' AND connection_id IS NOT NULL AND session_id = ANY($1::UUID[])
           GROUP BY connection_id) t`, [processed.map((row) => row.id)]);
+  const rows = all.filter((row) => !row.blip);   // connected and finally disconnected within 2 seconds: not counted (pipeline/rules.py BLIP_SECONDS)
   const from = range.from ? Date.parse(range.from + "T00:00:00Z") : -Infinity;
   const to = range.to ? Date.parse(range.to + "T00:00:00Z") + 86_400_000 : Infinity;
   const inRange = rows.filter((row) => row.started.getTime() >= from && row.started.getTime() < to);

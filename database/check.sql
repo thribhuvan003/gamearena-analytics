@@ -1,7 +1,8 @@
 -- check.sql (just check): works the client-level results out again from the raw events in plain SQL, independently of the Python,
 -- and compares. Every *_missing, *_extra and *_wrong must be 0. Run in the derived database. The raw table below is the default
 -- ANALYTICS_EVENTS_TABLE, change it here if yours differs. The error test here is written separately from pipeline/rules.py on purpose:
--- an error is level error, a 'failed' state, or the server's close 1006 / i/o timeout.
+-- an error is level error, a 'failed' state, or the server's close 1006 / i/o timeout. A connection whose client_connected and
+-- final client_disconnected are at most 2 seconds apart is a blip: not stored, so not expected here either.
 
 -- Check 1, connections: one outcome per client connection in a processed session, its milestones, its error flag and its outcome.
 WITH ev AS (
@@ -20,6 +21,7 @@ conn AS (
                             OR (event = 'ws_error' AND (message LIKE '%close 1006%' OR message LIKE '%i/o timeout%'))), false) AS has_errors
     FROM ev
     GROUP BY connection_id
+    HAVING NOT coalesce(max(t) FILTER (WHERE event = 'client_disconnected') - min(t) FILTER (WHERE event = 'client_connected') <= INTERVAL '2 seconds', false)
 ),
 expected AS (
     SELECT *, CASE WHEN video_at IS NOT NULL AND has_errors THEN 'video_with_errors'
@@ -51,6 +53,13 @@ WITH raw AS (
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN processed_sessions p ON p.session_id = e.session_id
     WHERE e.connection_id IS NOT NULL AND e.connection_role::TEXT = 'client' AND (e.level::TEXT IN ('warn', 'error') OR e.payload->>'state' = 'failed')
+      AND e.connection_id NOT IN (   -- blips (connected and finally disconnected within 2 seconds) are not stored
+          SELECT b.connection_id FROM gamearena_analytics.public.session_telemetry_events b
+          JOIN processed_sessions bp ON bp.session_id = b.session_id
+          WHERE b.connection_role::TEXT = 'client' AND b.connection_id IS NOT NULL
+          GROUP BY b.connection_id
+          HAVING max(b.recorded_at) FILTER (WHERE b.event_type::TEXT = 'client_disconnected')
+                 - min(b.recorded_at) FILTER (WHERE b.event_type::TEXT = 'client_connected') <= INTERVAL '2 seconds')
 )
 SELECT count(*) AS raw_events,
        count(*) FILTER (WHERE s.id IS NULL) AS events_missing,
