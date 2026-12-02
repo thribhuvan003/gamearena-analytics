@@ -29,10 +29,10 @@ def run_command(args):                                       # Runs one round, o
             try:
                 with db.connect() as conn:
                     run_one_round(conn, force_full=args.all)
-            except psycopg.OperationalError as error:
+            except (psycopg.OperationalError, psycopg.errors.SerializationFailure) as error:
                 if once:
                     raise
-                print(f"Database not reachable, will try again: {error}")
+                print(f"Database round failed, will try again: {error}")
             if once:
                 break
             time.sleep(config.WAIT_SECONDS)
@@ -43,7 +43,7 @@ def run_command(args):                                       # Runs one round, o
 def run_one_round(conn, force_full=False):                   # Processes new or changed sessions (all on a full rebuild) batch by batch and records the run; writes nothing when nothing changed. Called by run_command
     since, full = store.plan(conn, force_full)
     until = read.newest_event(conn)
-    snapshots = read.changed_sessions(conn, since, force_full=full)
+    snapshots = read.changed_sessions(conn, since, until, force_full=full)
     if not snapshots and not full:
         print("No new or changed sessions")
         return 0
@@ -53,7 +53,7 @@ def run_one_round(conn, force_full=False):                   # Processes new or 
     try:
         for start in range(0, len(snapshots), config.BATCH_SIZE):
             batch = snapshots[start:start + config.BATCH_SIZE]
-            process_batch(conn, batch, run_id)
+            process_batch(conn, batch, run_id, until)
             conn.commit()
             done += len(batch)
         if full:
@@ -69,9 +69,9 @@ def run_one_round(conn, force_full=False):                   # Processes new or 
     return done
 
 
-def process_batch(conn, snapshots, run_id):                  # Reads these sessions' client events, summarizes each connection and saves the rows. Called by run_one_round
+def process_batch(conn, snapshots, run_id, until):                  # Reads these sessions' client events, summarizes each connection and saves the rows. Called by run_one_round
     session_ids = [row[0] for row in snapshots]
-    by_connection, unlinked = read.client_events(conn, session_ids)
+    by_connection, unlinked = read.client_events(conn, session_ids, until)
     connections = []
     for (session_id, connection_id), events in by_connection.items():
         row, errors = rules.summarize_connection(events)

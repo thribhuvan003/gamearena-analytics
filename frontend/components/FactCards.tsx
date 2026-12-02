@@ -11,17 +11,17 @@ export default async function FactCards({ range }: { range: Range }) {   // Read
 
   return (
     <section className="summary flow" aria-label="Client connections">
-      <FactCard range={range} label="Total client connections" value={o.total} to={cohortView({ kind: "all", outcome: "all" })}
+      <FactCard range={range} label="Client connections with telemetry" value={o.total} to={cohortView({ kind: "all", outcome: "all" })}
         lines={[
-          { label: "First video frame recorded", value: o.first_frame, tone: "ok", to: cohortView({ kind: "frame", recorded: true, outcome: "all" }) },
-          { label: "First video frame not recorded", value: o.no_first_frame, tone: "bad", to: cohortView({ kind: "frame", recorded: false, outcome: "all" }) },
+          { label: "First decode recorded", value: o.first_frame, tone: "quiet", to: cohortView({ kind: "frame", recorded: true, outcome: "all" }) },
+          { label: "First decode not recorded", value: o.no_first_frame, tone: "quiet", to: cohortView({ kind: "frame", recorded: false, outcome: "all" }) },
         ]} />
-      <FactCard range={range} label="Connections with errors, by when" note="A connection can have errors in more than one."
-        lines={PERIODS.map((period) => ({ label: PERIOD_LABELS[period], value: inPeriod(period), tone: "bad", to: { list: "period_errors", period } }))} />
-      <FactCard range={range} label="Disconnects"
+      <FactCard range={range} label="Connections with error-level events" value={o.with_errors} to={cohortView({ kind: "errors", outcome: "all" })} note="Timing counts overlap."
+        lines={PERIODS.map((period) => ({ label: PERIOD_LABELS[period], value: inPeriod(period), tone: "quiet", to: { list: "period_errors", period } }))} />
+      <FactCard range={range} label="System client disconnect events"
         lines={[
-          { label: "Disconnected more than once", value: o.several_disconnects, tone: "warn", to: cohortView({ kind: "disconnects", which: "several", outcome: "all" }) },
-          { label: "No disconnect recorded", value: o.no_disconnect, tone: "quiet", to: cohortView({ kind: "disconnects", which: "none", outcome: "all" }) },
+          { label: "Multiple recorded", value: o.several_disconnects, tone: "quiet", to: cohortView({ kind: "disconnects", which: "several", outcome: "all" }) },
+          { label: "None recorded", value: o.no_disconnect, tone: "quiet", to: cohortView({ kind: "disconnects", which: "none", outcome: "all" }) },
         ]} />
     </section>
   );
@@ -31,16 +31,17 @@ function FactCard({ range, label, value, to, note, lines }: { range: Range; labe
   return (
     <div className="card summary-card errors-card">
       {value !== undefined && to ? (
-        <Link href={href(range, to)} scroll={false} className="card-link">
+        <Link href={href(range, to)} prefetch={false} scroll={false} className="card-link">
           <span className="card-label">{label}</span>
           <strong className="card-value">{formatNumber(value)}</strong>
         </Link>
       ) : (
         <div className="card-head"><span className="card-label">{label}</span>{note && <small className="muted">{note}</small>}</div>
       )}
+      {value !== undefined && note && <small className="muted">{note}</small>}
       <div className="split-legend">
         {lines.map((line) => (
-          <Link key={line.label} href={href(range, line.to)} scroll={false} className={`legend ${line.tone}`}>
+          <Link key={line.label} href={href(range, line.to)} prefetch={false} scroll={false} className={`legend ${line.tone}`}>
             <span>{line.label}</span><strong>{formatNumber(line.value)}</strong>
           </Link>
         ))}

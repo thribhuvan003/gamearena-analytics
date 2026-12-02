@@ -1,10 +1,10 @@
 // links.ts: the URL holds everything (dates, which drill-down is open, which connection). Used by app/page.tsx and every component that links.
 
-import { CATEGORIES, PERIODS, type Category, type Cohort, type Outcome, type Period, type Range } from "@backend/queries";
+import { CATEGORIES, PERIODS, type Category, type Cohort, type Outcome, type Period, type Range } from "../../backend/queries.ts";
 
 // What the side sheet shows: one period's errors (list=period_errors), a list of connections (list + its filter + page), and/or one connection (sess + conn + epage). Empty = closed.
 export type View = {
-  list?: "all" | "frame" | "disconnects" | "period" | "period_errors" | "category" | "signature" | "group";
+  list?: "all" | "errors" | "frame" | "disconnects" | "period" | "period_errors" | "category" | "signature" | "group";
   out?: Outcome;
   rec?: "yes" | "no";              // list=frame: first video frame recorded or not
   which?: "several" | "none";      // list=disconnects: more than once, or none recorded
@@ -14,14 +14,14 @@ export type View = {
   code?: string;
   text?: string;
   key?: string;
-  from?: "period";                 // the list was opened from a period's errors, so Back returns there
+  origin?: "period";                 // the list was opened from a period's errors, so Back returns there
   page?: number;
   sess?: string;
   conn?: string;
   epage?: number;
 };
 
-const LISTS = ["all", "frame", "disconnects", "period", "period_errors", "category", "signature", "group"] as const;
+const LISTS = ["all", "errors", "frame", "disconnects", "period", "period_errors", "category", "signature", "group"] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -53,7 +53,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
     which: which === "several" || which === "none" ? which : undefined,
     period: PERIODS.find((name) => name === period),
     cat: text("cat"), ev: text("ev"), code: text("code"), text: text("text"), key: text("key"),
-    from: text("from") === "period" ? "period" : undefined,
+    origin: text("origin") === "period" ? "period" : undefined,
     page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
@@ -69,11 +69,12 @@ export function isGroupKey(key: string | undefined): key is string {   // True f
 
 export function toCohort(view: View): Cohort | null {   // The cohort a drill-down URL asks for, or null if the URL is incomplete. Called by components/Sheet.tsx
   const outcome = view.out ?? "all";
-  const signature = view.ev ? { event: view.ev, code: view.code ?? null, text: view.text ?? null } : undefined;
+  const signature = view.ev && (CATEGORIES as readonly string[]).includes(view.cat ?? "") ? { category: view.cat as Category, event: view.ev, code: view.code ?? null, text: view.text ?? null } : undefined;
   if (view.list === "all") return { kind: "all", outcome };
+  if (view.list === "errors") return { kind: "errors", outcome };
   if (view.list === "frame") return view.rec ? { kind: "frame", recorded: view.rec === "yes", outcome } : null;
   if (view.list === "disconnects") return view.which ? { kind: "disconnects", which: view.which, outcome } : null;
-  if (view.list === "period") return view.period ? { kind: "period", period: view.period, signature, outcome } : null;
+  if (view.list === "period") return view.period && (!view.ev || signature) ? { kind: "period", period: view.period, signature, outcome } : null;
   if (view.list === "group") return isGroupKey(view.key) ? { kind: "group", key: view.key, outcome } : null;
   if (view.list === "category") return (CATEGORIES as readonly string[]).includes(view.cat ?? "") ? { kind: "category", category: view.cat as Category, outcome } : null;
   if (view.list === "signature" && signature) return { kind: "signature", signature, outcome };
@@ -82,7 +83,7 @@ export function toCohort(view: View): Cohort | null {   // The cohort a drill-do
 
 export function cohortView(cohort: Cohort): View {   // The URL part that reopens a cohort's drill-down. Called by components/FactCards.tsx, Sheet.tsx and ErrorCategories.tsx
   const out = cohort.outcome === "all" ? undefined : cohort.outcome;
-  const sig = (s: { event: string; code: string | null; text: string | null } | undefined) => (s ? { ev: s.event, code: s.code ?? undefined, text: s.text ?? undefined } : {});   // a signature as URL parts
+  const sig = (s: { category: Category; event: string; code: string | null; text: string | null } | undefined) => (s ? { cat: s.category, ev: s.event, code: s.code ?? undefined, text: s.text ?? undefined } : {});   // a signature as URL parts
   if (cohort.kind === "frame") return { list: "frame", rec: cohort.recorded ? "yes" : "no", out };
   if (cohort.kind === "disconnects") return { list: "disconnects", which: cohort.which, out };
   if (cohort.kind === "period") return { list: "period", period: cohort.period, ...sig(cohort.signature), out };

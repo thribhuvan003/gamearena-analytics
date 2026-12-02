@@ -12,8 +12,8 @@ export default function Pager({ page, size, shown, total, pageHref }: { page: nu
     <nav className="pager" aria-label="Pages">
       <span>{shown > 0 ? `${formatNumber(from + 1)}–${formatNumber(from + shown)}` : "0"} of {formatNumber(total)}</span>
       <span className="pager-links">
-        {page > 0 ? <Link href={pageHref(Math.min(page - 1, last))} scroll={false}>‹ Previous</Link> : <span className="muted">‹ Previous</span>}
-        {page < last ? <Link href={pageHref(page + 1)} scroll={false}>Next ›</Link> : <span className="muted">Next ›</span>}
+        {page > 0 ? <Link href={pageHref(Math.min(page - 1, last))} prefetch={false} scroll={false}>‹ Previous</Link> : <span className="muted">‹ Previous</span>}
+        {page < last ? <Link href={pageHref(page + 1)} prefetch={false} scroll={false}>Next ›</Link> : <span className="muted">Next ›</span>}
       </span>
     </nav>
   );

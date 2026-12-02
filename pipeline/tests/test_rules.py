@@ -106,7 +106,7 @@ class PeriodTest(unittest.TestCase):
             event(5, "webrtc.connection.state", "error", source="client", state="failed"),
         ]), [("after_disconnect", "webrtc.connection.state"), ("after_frame", "ice.candidate.error")])
 
-    def test_only_the_final_disconnect_counts(self):         # an error between two disconnects is still during the connection
+    def test_only_the_final_disconnect_counts(self):         # a recovery-period error is before the last system disconnect, not proof of active streaming
         self.assertEqual(self.periods([
             event(1, rules.FIRST_FRAME), server(2, "client_disconnected"), event(3, "ws.reconnect.exhausted", "error"),
             server(4, "client_reconnected"), server(5, "client_disconnected"),
@@ -122,6 +122,39 @@ class PeriodTest(unittest.TestCase):
             event(304818, "ice.candidate.error", "error", eid=uuid.UUID(int=1)),
             event(304778, rules.FIRST_FRAME, eid=uuid.UUID(int=2)),
         ]), [("after_frame", "ice.candidate.error")])
+
+
+class EvidenceTest(unittest.TestCase):
+    def test_sender_specific_milestones(self):
+        row, _ = rules.summarize_connection([
+            event(1, rules.FIRST_FRAME, source="host"),
+            event(2, rules.SUCCESS, source="host"),
+            event(3, rules.DISCONNECTED, source="client"),
+            event(4, "ws.disconnect", level="warn"),
+        ])
+        self.assertIsNone(row["first_frame_at"])
+        self.assertFalse(row["connected"])
+        self.assertEqual(row["disconnects"], 0)
+        self.assertEqual(row["ws_disconnects"], 1)
+        self.assertEqual(row["warnings"], 1)
+
+    def test_message_fallback_and_original_level(self):
+        warning = event(1, "ws.disconnect", level="warn")
+        failure = event(2, event_type="ws_error", level="error")
+        failure["message"] = "socket read failed"
+        row, errors = rules.summarize_connection([warning, failure])
+        self.assertEqual(row["warnings"], 1)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["text"], "socket read failed")
+        self.assertIsNone(rules.error_text(None, None, None, "ws_error", "ws_error"))
+
+    def test_same_signature_different_categories(self):
+        _, errors = rules.summarize_connection([
+            event(1, "custom.failure", "error", category="ice"),
+            event(2, "custom.failure", "error", category="ws"),
+        ])
+        self.assertEqual(len(errors), 2)
+        self.assertEqual({e["category"] for e in errors}, {"WebRTC", "WebSocket"})
 
 
 if __name__ == "__main__":

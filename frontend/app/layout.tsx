@@ -6,7 +6,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Client Connections",
-  description: "Client connection outcomes and errors, read directly from the telemetry database",
+  description: "Recorded client connection milestones and error-level events from telemetry",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {   // Wraps every page in <html> and <body>. Called by Next.js

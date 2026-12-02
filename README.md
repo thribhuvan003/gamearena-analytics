@@ -1,6 +1,6 @@
 # GameArena Analytics
 
-A pipeline that turns GameArena telemetry into derived client-connection tables, and a dashboard that reads them: how many client connections connected, which errors they recorded, and the exact connections behind every number.
+A pipeline that turns GameArena telemetry into derived client-connection tables, and a dashboard that reads them: which connection milestones and errors were recorded, and the connection records behind each count.
 
 ```text
 raw telemetry (read-only)  ──►  pipeline/ (Python)  ──►  derived tables (database/)  ──►  backend/ (SQL)  ──►  frontend/ (Next.js)
@@ -19,7 +19,7 @@ npm ci
 just setup      # create the gamearena_derived database and its tables
 just test       # pipeline unit tests (no database)
 just rebuild    # process every session once
-just check      # derived tables vs raw telemetry: every missing / extra / wrong count must be 0
+just check      # derived tables vs raw telemetry: missing / extra / wrong counts must be 0
 ```
 
 The dashboard refreshes its data every 30 seconds while it is open. The dashboard skips refreshes while its browser tab is hidden and refreshes once when you return. The pipeline polls every 30 seconds by default; change `ANALYTICS_WAIT_SECONDS` if you want a 2- or 5-minute interval.
@@ -31,7 +31,19 @@ just live       # terminal 1: the pipeline, a round every 30 s, full rebuild eve
 just dev        # terminal 2: the dashboard at http://127.0.0.1:3000
 ```
 
-`just verify` recounts every dashboard number straight from the raw telemetry (not through the pipeline) and checks each card, split, category, group and drill-down against it.
+`just verify` recounts every dashboard number straight from the raw telemetry (not through the pipeline) and checks each card, split, category, group and drill-down against it. It also checks date/filter URL round trips.
+
+### Existing native CockroachDB (no Docker)
+
+The `just setup` and `just check` recipes target the local container; they are not required to run the pipeline or dashboard. If you already have a native local CockroachDB instance, use its installed SQL client instead, with the same derived database and source table settings. For the default local insecure instance:
+
+```bash
+python -c "import pipeline.config"
+cockroach sql --insecure --host=127.0.0.1:26257 -e "CREATE DATABASE IF NOT EXISTS gamearena_derived"
+cockroach sql --insecure --host=127.0.0.1:26257 --database=gamearena_derived --file=database/setup.sql
+```
+
+Run `just test`, `just rebuild`, and `just verify` against the configured instance. To run the SQL check, use the same SQL client with `--file=database/check.sql`; change that file's source table if the source differs. On Windows use the full path to the installed `cockroach.exe` if it is not on PATH. Do not use these insecure defaults for a remote or production cluster.
 
 ## Commands
 
@@ -49,7 +61,7 @@ just dev        # terminal 2: the dashboard at http://127.0.0.1:3000
 | `just verify` | Recount every dashboard number from raw and check it |
 | `just typecheck` | Type-check the backend and frontend |
 
-Run only one pipeline at a time. This project is independent of the old gamearena-pipeline: it writes only to its own database (`gamearena_derived`), reads only `ANALYTICS_*` settings, and refuses to use the source database for its tables.
+Run the SQL checks and verifier on a quiet source with the pipeline caught up; separate queries can see different data if ingestion continues. Run only one pipeline at a time. This project is independent of the old gamearena-pipeline: it writes only to its own database (`gamearena_derived`), reads only `ANALYTICS_*` settings, and refuses to use the source database for its tables.
 
 ## How the pipeline works
 
@@ -59,9 +71,11 @@ Each round (every `ANALYTICS_WAIT_SECONDS`):
 2. For each, compare its client-event count and newest event time with `pipeline_sessions` (an internal checkpoint, not session analytics). Unchanged sessions are skipped; when nothing changed, the round writes nothing.
 3. For each changed session, read its whole client-event history, summarize every connection with the same rules (`pipeline/rules.py`), and replace that session's rows.
 
-A full rebuild runs every `ANALYTICS_REBUILD_HOURS`, after a full rebuild that did not finish, and when `ANALYTICS_EVENTS_TABLE` changes; it removes rows whose sessions are no longer in the source. Each round is a row in `pipeline_runs`. A stopped pipeline loses nothing: finished batches are kept and the next round picks up from the last good round.
+Run `just setup` before starting a new version of the pipeline; it adds any new derived columns. Rule changes trigger a full rebuild. Do not use the dashboard for review until the rebuild finishes.
 
-A quiet round reads about 1,200 raw rows on the current data (178,590 rows): the whole history of the 19 sessions active in the last hour, through the session index. The cost grows with sessions active in the lookback window, not with table size.
+A full rebuild runs every `ANALYTICS_REBUILD_HOURS`, after a full rebuild that did not finish, and when `ANALYTICS_EVENTS_TABLE` changes; it removes rows whose sessions are no longer in the source. A round that processes sessions is a row in `pipeline_runs`. Each round uses one recorded-time upper boundary. Finished batches are kept; the next round starts from the last good round. A running or failed full rebuild can leave a mix of older and newer derived rows until it completes.
+
+Quiet rounds still read the candidate sessions' client-event counts and newest times. They skip unchanged sessions' detailed reads and writes. Cost depends on the lookback, session history, indexes and query plan; measure it on the target database.
 
 ### Known limitation: late events
 
@@ -88,22 +102,22 @@ The local defaults use an insecure local cluster. Use restricted credentials and
 
 - **Client connection**: one `(session_id, connection_id)` with `connection_role = 'client'` (events from the client, the server and the host can all belong to it; `source` says who sent each). The date filter picks connections by their first event (UTC day); each connection's whole history is used.
 - **Only what was recorded, no verdicts.** The pipeline reads each connection's events in time order, once, and stores facts; it never ranks errors or decides how a connection "went".
-- **First video frame**: the connection's first `media.first_decode` (the client decoded a frame). On the current data it matches `pipeline.connect.success` on every connection; `just check` reports any that disagree.
-- **Final disconnect**: the connection's last `client_disconnected` (the server recording it closed). A connection can disconnect and reconnect before that (`disconnects` > 1); some record none.
+- **First decode recorded**: first `media.first_decode` from `source = 'client'`. Pipeline success is separately recorded from the client. Missing either milestone does not prove no media activity; `just check` reports differences as information, not necessarily errors.
+- **System client disconnect**: `client_disconnected` from `source = 'system'`. The last such event is a timestamp boundary, not proof that activity ended. `ws.disconnect` is separate. More than one system event does not by itself prove a recovery.
 - **When each error happened** (`period`, `pipeline/rules.py`), the same rule for every sender (client, server or host):
-  - after the final disconnect: `after_disconnect`, shown apart, never mixed into the others;
-  - else, with no first video frame: `no_video`;
-  - else before or after the first frame: `before_frame` / `after_frame`.
+  - after the last system client disconnect: `after_disconnect`, shown apart for any sender;
+  - else, with no first decode recorded: `no_video` (internal key, not a no-video verdict);
+  - else before or after the first decode: `before_frame` / `after_frame`. Without a system disconnect, there is no upper boundary. Reconnection activity before the last system disconnect can fall in these periods. Equal timestamps use event ID as a deterministic tie-breaker, not proof of physical ordering.
 
   Each error event is in exactly one period; a connection can have errors in several, so the period counts can overlap and say so. Every error keeps its own event, code and text, e.g. a pipeline drop's "Session has ended" (400) stays apart from a 500.
-- **The cards**: Total (first video frame recorded / not recorded), connections with errors by period, and disconnects (more than once / none recorded). Every number opens its errors as recorded (event, code, text), then the connections.
-- **Not used yet**: streaming statistics (`session_telemetry_stats`, e.g. FPS). Some connections without a first video frame have them.
-- **Connected** (`pipeline.connect.success`) is still kept per connection and used by the "Client errors" section's Connected / Didn't connect columns.
-- **Error**: `level = 'error'` on a connection. Signature = event (`payload.event`, else `event_type`), code (`payload.errorCode`, else `payload.code`), text (`payload.errorText`, else `payload.reason`, else `payload.state`), in the original wording; missing fields stay blank.
-- **Category** (presentation only, "Client errors" section): WebRTC (ICE, STUN and TURN included), WebSocket, Media / decoding, or Other application errors, from the payload's own `category` and text, never the event name alone.
+- **The cards**: connections with telemetry (first decode recorded / not recorded), distinct connections with error-level events and their timing, and counts of system disconnect events. Connection detail shows warning occurrences, WebSocket disconnects, and raw JSON with sender, severity, message and timestamps. For missing system client disconnects, it also shows any parent-session end events separately. Raw detail can be newer than the derived summary.
+- **Not used**: streaming statistics (`session_telemetry_stats`, e.g. FPS), or inferred viewer identities across connection IDs. Neither missing decode nor nearby joins establish a viewing outcome.
+- **Pipeline success recorded / not recorded**: a client-reported `pipeline.connect.success` anywhere in a connection's history; not an overall health verdict or a claim about an individual error's outcome.
+- **Error**: `level = 'error'` on a connection. Signature = event (`payload.event`, else `event_type`), code (`payload.errorCode`, else `payload.code`), text (`payload.errorText`, else `payload.reason`, else `payload.state`, else a meaningful `message` that is not just the event name), in the original wording; missing fields stay blank. Warning and error severities are never rewritten.
+- **Derived category** (presentation only): WebRTC (ICE, STUN and TURN included), WebSocket, Media / decoding, or Other application errors, from the payload's own `category` and text, never the event name alone.
 - Inside each category, errors are grouped by **event**; a group opens to its code + reason rows. Category, group and overall totals count distinct connections; they are never sums of the rows under them.
 - Changing a rule in `pipeline/rules.py` means bumping `VERSION` there; the pipeline then rebuilds every session once by itself.
-- Client errors with **no connection ID** are kept in `unlinked_errors`, shown as a note and never counted.
+- Client-role error occurrences with **no connection ID** are kept in `unlinked_errors` and displayed separately by sender, event, code and text, filtered by UTC event day. They are not distinct clients or confirmed failed joins.
 
 ## Project structure
 

@@ -3,7 +3,7 @@
 import json
 import re
 
-VERSION = "9"                                                # bump when a rule below changes: the pipeline then rebuilds every session once (store.plan)
+VERSION = "10"                                                # bump when a rule below changes: the pipeline then rebuilds every session once (store.plan)
 SUCCESS = "pipeline.connect.success"
 FIRST_FRAME = "media.first_decode"                           # the client decoded its first video frame
 DISCONNECTED = "client_disconnected"                         # the server recorded the connection closing (it can reconnect and close again)
@@ -22,8 +22,8 @@ def error_code(error_code_value, code):                      # payload.errorCode
     return error_code_value if error_code_value is not None else code
 
 
-def error_text(error_text_value, reason, state):             # payload.errorText, else reason, else state, in the original wording; None when none exists. Called by summarize_connection and unlinked_error
-    for value in (error_text_value, reason, state):
+def error_text(error_text_value, reason, state, message=None, event=None):  # Original payload text, or a meaningful message column. Called by summarize_connection and unlinked_error
+    for value in (error_text_value, reason, state, message if message != event else None):
         if value is not None:
             return value
     return None
@@ -45,12 +45,12 @@ def summarize_connection(events):                            # One connection's 
     for e in ordered:
         e["event"] = event_name(e["payload_event"], e["event_type"])
         e["code"] = error_code(e["error_code"], e["code_value"])
-        e["text"] = error_text(e["error_text"], e["reason"], e["state"])
+        e["text"] = error_text(e["error_text"], e["reason"], e["state"], e.get("message"), e["event"])
         e["category"] = category(e["payload_category"], e["text"])
 
-    successes = [e for e in ordered if e["event"] == SUCCESS]
-    frame = next((i for i, e in enumerate(ordered) if e["event"] == FIRST_FRAME), None)
-    ends = [i for i, e in enumerate(ordered) if e["event"] == DISCONNECTED]
+    successes = [e for e in ordered if e["source"] == "client" and e["event"] == SUCCESS]
+    frame = next((i for i, e in enumerate(ordered) if e["source"] == "client" and e["event"] == FIRST_FRAME), None)
+    ends = [i for i, e in enumerate(ordered) if e["source"] == "system" and e["event"] == DISCONNECTED]
     end = ends[-1] if ends else None
     errors = []
     for i, e in enumerate(ordered):
@@ -63,6 +63,8 @@ def summarize_connection(events):                            # One connection's 
         "connected": bool(successes),
         "success_at": successes[0]["recorded_at"] if successes else None,
         "has_error": bool(errors),
+        "warnings": sum(e["level"] == "warn" for e in ordered),
+        "ws_disconnects": sum(e["event"] == "ws.disconnect" for e in ordered),
         "first_frame_at": ordered[frame]["recorded_at"] if frame is not None else None,
         "disconnected_at": ordered[end]["recorded_at"] if end is not None else None,
         "disconnects": len(ends),
@@ -78,10 +80,10 @@ def period(i, frame, end):                                   # When the event at
     return "before_frame" if i < frame else "after_frame"
 
 
-def error_signatures(errors):                                # Each (period, event, code, text) once with category, count, first and last time. Called by summarize_connection
+def error_signatures(errors):                                # Each (period, category, event, code, text) once with count, first and last time. Called by summarize_connection
     signatures = {}
     for e in errors:
-        key = json.dumps([e["period"], e["event"], e["code"], e["text"]])
+        key = json.dumps([e["period"], e["category"], e["event"], e["code"], e["text"]])
         if key not in signatures:
             signatures[key] = {"signature": key, "period": e["period"], "category": e["category"], "event": e["event"], "code": e["code"], "text": e["text"],
                                "events": 0, "first_at": e["recorded_at"], "last_at": e["recorded_at"]}
@@ -92,8 +94,8 @@ def error_signatures(errors):                                # Each (period, eve
 
 def unlinked_error(e):                                       # A client-role error with no connection ID as its unlinked_errors row. Called by pipeline/__main__.py process_batch
     return {
-        "id": e["id"], "session_id": e["session_id"], "recorded_at": e["recorded_at"],
+        "id": e["id"], "session_id": e["session_id"], "recorded_at": e["recorded_at"], "source": e["source"],
         "event": event_name(e["payload_event"], e["event_type"]),
         "code": error_code(e["error_code"], e["code_value"]),
-        "text": error_text(e["error_text"], e["reason"], e["state"]),
+        "text": error_text(e["error_text"], e["reason"], e["state"], e.get("message"), event_name(e["payload_event"], e["event_type"])),
     }

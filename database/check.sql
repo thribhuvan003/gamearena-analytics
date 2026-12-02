@@ -4,7 +4,14 @@
 -- 1. Client connections: missing, extra and incorrect summaries.
 WITH raw AS (
     SELECT session_id, connection_id,
-           bool_or(coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success') AS connected,
+           bool_or(source = 'client' AND coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success') AS connected,
+           min(recorded_at) AS first_at, max(recorded_at) AS last_at,
+           min(CASE WHEN source = 'client' AND coalesce(payload->>'event', event_type::STRING) = 'pipeline.connect.success' THEN recorded_at END) AS success_at,
+           min(CASE WHEN source = 'client' AND coalesce(payload->>'event', event_type::STRING) = 'media.first_decode' THEN recorded_at END) AS first_frame_at,
+           max(CASE WHEN source = 'system' AND coalesce(payload->>'event', event_type::STRING) = 'client_disconnected' THEN recorded_at END) AS disconnected_at,
+           count(CASE WHEN source = 'system' AND coalesce(payload->>'event', event_type::STRING) = 'client_disconnected' THEN 1 END) AS disconnects,
+           count(CASE WHEN level = 'warn' THEN 1 END) AS warnings,
+           count(CASE WHEN coalesce(payload->>'event', event_type::STRING) = 'ws.disconnect' THEN 1 END) AS ws_disconnects,
            bool_or(level = 'error') AS has_error,
            count(*)::INT8 AS events
     FROM gamearena_analytics.public.session_telemetry_events
@@ -24,7 +31,11 @@ SELECT
     )) AS extra,
     (SELECT count(*) FROM raw r JOIN client_connections d
         ON d.session_id = r.session_id AND d.connection_id = r.connection_id
-        WHERE d.connected <> r.connected OR d.has_error <> r.has_error OR d.events <> r.events) AS wrong,
+        WHERE d.connected IS DISTINCT FROM r.connected OR d.has_error IS DISTINCT FROM r.has_error OR d.events IS DISTINCT FROM r.events
+           OR d.first_at IS DISTINCT FROM r.first_at OR d.last_at IS DISTINCT FROM r.last_at
+           OR d.success_at IS DISTINCT FROM r.success_at OR d.first_frame_at IS DISTINCT FROM r.first_frame_at
+           OR d.disconnected_at IS DISTINCT FROM r.disconnected_at OR d.disconnects IS DISTINCT FROM r.disconnects
+           OR d.warnings IS DISTINCT FROM r.warnings OR d.ws_disconnects IS DISTINCT FROM r.ws_disconnects) AS wrong,
     (SELECT count(*) FROM client_connections d WHERE d.disconnects IS NULL OR (d.disconnects = 0) <> (d.disconnected_at IS NULL)) AS disconnect_mismatch,
     (SELECT count(*) FROM client_connections d WHERE d.first_frame_at IS NOT NULL AND NOT d.connected) AS first_frame_without_success,
     (SELECT count(*) FROM client_connections d WHERE d.connected AND d.first_frame_at IS NULL) AS success_without_first_frame;
@@ -34,7 +45,7 @@ WITH raw AS (
     SELECT session_id, connection_id,
            coalesce(payload->>'event', event_type::STRING) AS event,
            coalesce(payload->>'errorCode', payload->>'code') AS code,
-           coalesce(payload->>'errorText', payload->>'reason', payload->>'state') AS text,
+           coalesce(payload->>'errorText', payload->>'reason', payload->>'state', nullif(message, coalesce(payload->>'event', event_type::STRING))) AS text,
            count(*)::INT8 AS events
     FROM gamearena_analytics.public.session_telemetry_events
     WHERE level = 'error' AND connection_role = 'client'
@@ -69,10 +80,10 @@ SELECT
 
 -- 3. Client-role errors without a connection ID.
 WITH raw AS (
-    SELECT id, session_id, recorded_at,
+    SELECT id, session_id, recorded_at, source::STRING AS source,
            coalesce(payload->>'event', event_type::STRING) AS event,
            coalesce(payload->>'errorCode', payload->>'code') AS code,
-           coalesce(payload->>'errorText', payload->>'reason', payload->>'state') AS text
+           coalesce(payload->>'errorText', payload->>'reason', payload->>'state', nullif(message, coalesce(payload->>'event', event_type::STRING))) AS text
     FROM gamearena_analytics.public.session_telemetry_events
     WHERE level = 'error' AND connection_role = 'client'
       AND connection_id IS NULL AND recorded_at <= now()
@@ -85,7 +96,11 @@ SELECT
     )) AS missing,
     (SELECT count(*) FROM unlinked_errors d WHERE NOT EXISTS (
         SELECT 1 FROM raw r WHERE r.id = d.id
-    )) AS extra;
+    )) AS extra,
+    (SELECT count(*) FROM raw r JOIN unlinked_errors d ON r.id = d.id
+        WHERE d.session_id IS DISTINCT FROM r.session_id OR d.recorded_at IS DISTINCT FROM r.recorded_at
+           OR d.source IS DISTINCT FROM r.source OR d.event IS DISTINCT FROM r.event
+           OR d.code IS DISTINCT FROM r.code OR d.text IS DISTINCT FROM r.text) AS wrong;
 
 -- 4. Session snapshots used to skip unchanged sessions.
 WITH raw AS (
