@@ -1,17 +1,22 @@
 // page.tsx: the dashboard at /: header with date filter and the last pipeline run, the outcome tree (error families and common errors
-// inside it), and the side sheet when the URL opens one.
+// inside it), the device / OS / browser distributions, and the side sheet when the URL opens one. Only for signed-in, allowed users.
 
 import AutoRefresh from "@/components/AutoRefresh";
+import SignOutButton from "@/components/auth/SignOutButton";
 import DateFilter from "@/components/DateFilter";
+import Devices from "@/components/Devices";
 import Outcomes from "@/components/Outcomes";
 import Sheet from "@/components/Sheet";
 import { formatClock, formatNumber } from "@/lib/format";
+import { requireDashboardAccess } from "@/lib/auth/access";
+import { localPreview } from "@/lib/auth/policy";
 import { readRange, readView } from "@/lib/links";
 import { getDataDays, getRounds } from "@backend/queries";
 
 export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
 
 export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {   // Reads dates and sheet state from the URL and renders the page. Called by Next.js on every visit to /
+  await requireDashboardAccess();   // before any database read
   const params = await searchParams;
   const range = readRange(params);
   const view = readView(params);
@@ -32,14 +37,17 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
             {rounds.lastOk?.finished_at ? `Last completed pipeline run ${formatClock(rounds.lastOk.finished_at).slice(0, 16)} UTC (${formatNumber(rounds.lastOk.sessions)} sessions classified)` : "The pipeline has not completed a run yet"}
           </p>
         </div>
-        <DateFilter range={range} first={days.first} last={days.last} />
+        <div className="head-actions">
+          <DateFilter range={range} first={days.first} last={days.last} />
+          {!localPreview() && <SignOutButton />}
+        </div>
       </header>
 
       {latest && latest.status !== "ok" && <p className="note" role="status">Latest pipeline round: {latest.status}{latest.error ? ` (${latest.error})` : ""}. Numbers may be incomplete until a round finishes.</p>}
       {badRange ? <p className="empty">From date is later than To date. Choose a valid range.</p> : (
         <>
-          <p className="note">Every client connection in a session the pipeline has finished (ended and quiet for 10 minutes, or quiet for 2 hours), picked by the UTC day it started; each is in exactly one outcome. Completed without errors = an actual client_connected, then a first video decode (media.first_decode), then a final client_disconnected, in that order, and no error at any time. An error is a failure the client, host or server logged for that connection (any level, including ones it recovered from, ones after the disconnect, and ICE candidate errors, code 701). Recovered disconnects and reconnects are not errors. A connection that connected and finally disconnected within 2 seconds is not counted.</p>
           <Outcomes range={range} />
+          <Devices range={range} />
         </>
       )}
 

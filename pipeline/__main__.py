@@ -64,9 +64,10 @@ def classify_ready_sessions(conn, round_id, limit, full=False):   # Finds the re
     for start in range(0, len(ready), config.BATCH_SIZE):
         batch = ready[start:start + config.BATCH_SIZE]
         events = read.session_events(conn, [row[0] for row in batch])
+        agents = read.user_agents(conn, [row[0] for row in batch])
         client_events, outcomes = [], []
         for session_id, *_ in batch:
-            session_client_events, session_outcomes = classify.classify_session(events[session_id])
+            session_client_events, session_outcomes = classify.classify_session(events[session_id], agents)
             client_events += session_client_events
             outcomes += session_outcomes
         store.save_sessions(conn, batch, client_events, outcomes, rules.RULES_VERSION, round_id)

@@ -5,7 +5,7 @@
 import re
 from collections import namedtuple
 
-RULES_VERSION = 9            # bump after changing anything in this file: every processed session is classified again on the next run
+RULES_VERSION = 11           # bump after changing anything in this file or in useragent.py: every processed session is classified again on the next run
 
 FAMILIES = ("webrtc", "websocket", "media", "uncategorized")   # ICE is part of the WebRTC connection; an error that is none of the three is uncategorized
 UNCATEGORIZED = "uncategorized"
@@ -24,11 +24,10 @@ RULES = [
     Rule("webrtc_failed", "error", "webrtc", ("webrtc.connection.state",), ("failed",), "WebRTC connection state failed (1,242 connections)"),
     Rule("webrtc_failed", "error", None, PIPELINE, ("webrtc connection failed",), "The app's own report of the same WebRTC failure (13 connections)"),
     Rule("ice_failed", "error", "webrtc", ("ice.connection.state",), ("failed",), "ICE connection state failed (162 connections)"),
-    Rule("stun_lookup_failed", "error", "webrtc", ("ice.candidate.error",), ("stun host lookup",),
-         "ICE candidate error 701: STUN server address could not be looked up (3,299 connections). Logged as error, so an error (user decision)"),
-    Rule("stun_binding_timeout", "error", "webrtc", ("ice.candidate.error",), ("stun binding request timed out",),
-         "ICE candidate error 701: STUN binding request timed out (505 connections)"),
-    Rule("ice_candidate_error", "error", "webrtc", ("ice.candidate.error",), (), "Any other ICE candidate error (e.g. TURN allocate timed out)"),
+
+    # Warnings: ICE candidate error 701 (STUN host lookup, STUN binding or TURN allocate timed out; 3,774 connections) is one candidate
+    # failing while others may still work. A warning, not an error (KC, 2026-12-02): a real ICE failure is logged as ice.connection.state failed
+    Rule("ice_candidate_error", "warning", "webrtc", ("ice.candidate.error",), (), "One ICE candidate failed (code 701); the connection can still succeed"),
 
     # Errors: WebSocket
     Rule("websocket_abnormal_close", "error", "websocket", ("ws_error",), ("close 1006",),
@@ -41,7 +40,9 @@ RULES = [
     # failure: "host not ready" arrives as a WebSocket start failure
     Rule("host_not_ready", "error", None, PIPELINE, ("host not ready",), "The host had no active connection when the client joined (24 connections)"),
     Rule("host_not_ready", "error", None, PIPELINE, ("system info request timeout",), "The host did not answer the system info request (5 connections)"),
-    Rule("session_ended", "error", None, PIPELINE, ("session has ended",), "Client tried to join or stay in a session that had ended (about 40 connections)"),
+    Rule("session_ended", "activity", None, PIPELINE, ("session has ended",),
+         "HTTP 400 Session has ended: not an error (checked 2026-12-02, KC asked): all 40 came after the host had already ended the session "
+         "(Not in use / Device deleted) and after the connection's own disconnect; none was a kick (Ended by user)"),
     Rule("handshake_timeout", "error", None, PIPELINE, ("handshake timeout",), "Connect or join handshake with the server timed out (about 35 connections)"),
     Rule("join_rejected", "error", None, PIPELINE, ("join rejected",), "The server refused the client's join"),
     Rule("websocket_init_failed", "error", None, PIPELINE, ("websocket initialization failed",), "The client's WebSocket could not start (14 connections)"),

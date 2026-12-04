@@ -41,6 +41,9 @@ export const STEPS = ["ice", "client", "nothing"] as const;
 export type Step = (typeof STEPS)[number];
 // Error families (pipeline/rules.py FAMILIES).
 export const FAMILIES = ["webrtc", "websocket", "media", "uncategorized"] as const;
+// The three user-agent distributions (pipeline/useragent.py parses them once into client_outcomes).
+export const AGENT_DIMS = ["device", "os", "browser"] as const;
+export type AgentDim = (typeof AGENT_DIMS)[number];
 
 // What a number counts; the same object picks its list.
 export type Cohort =
@@ -48,11 +51,14 @@ export type Cohort =
   | { kind: "video"; video: boolean }                                       // video started or not
   | { kind: "outcome"; outcome: Outcome }                                   // one of the five outcomes
   | { kind: "step"; step: Step }                                            // no video, no errors, by how far it got
-  | { kind: "errors"; video: boolean; family?: string; signature?: string };   // connections with errors, video or not, optionally of one family and one exact error
+  | { kind: "errors"; video: boolean; family?: string; signature?: string }    // connections with errors, video or not, optionally of one family and one exact error
+  | { kind: "agent"; dim: AgentDim; group: string; family?: string; signature?: string };   // one device type, OS or browser, or those of its connections with one error
 
 export type Overview = Record<"total" | "video" | "no_video" | Outcome | Step, string>;
 export type FamilyRow = { video: boolean; family: string; connections: string; occurrences: string };
 export type ErrorRow = { video: boolean; family: string; signature: string; connections: string };
+export type AgentRow = { dim: AgentDim; grp: string; connections: string; with_errors: string };
+export type AgentErrorRow = { dim: AgentDim; grp: string; event_family: string; signature: string; connections: string };
 export type ConnectionRow = { session_id: string; connection_id: string; started_at: Date; video: boolean; outcome: Outcome; error_count: string; seconds: number | null };
 export type ConnectionDetail = ConnectionRow & { connected_at: Date | null; ice_gathered_at: Date | null; video_at: Date | null; disconnected_at: Date | null;
   client_sent: boolean; lifecycle_complete: boolean; reconnects: string; possible_rejoin_of: string | null };
@@ -68,7 +74,8 @@ const IN_RANGE = (column: string) =>
 
 // Every client connection that started in the range (alias c), read through the started_at index, which stores these columns.
 const CONNS = `(
-  SELECT connection_id, session_id, started_at, video_at, outcome, has_errors, client_sent, ice_gathered_at
+  SELECT connection_id, session_id, started_at, video_at, outcome, has_errors, client_sent, ice_gathered_at,
+         device_type, os_name, browser_name
   FROM client_outcomes
   WHERE ${IN_RANGE("started_at")}) c`;
 
@@ -81,6 +88,17 @@ const STEP_SQL: Record<Step, string> = {
   client: "c.ice_gathered_at IS NULL AND c.client_sent",
   nothing: "c.ice_gathered_at IS NULL AND NOT c.client_sent",
 };
+
+// Each user-agent distribution's column on alias c (pipeline/useragent.py fills it, never empty; versions are stored but not shown).
+const AGENT_COLUMNS: Record<AgentDim, string> = { device: "c.device_type", os: "c.os_name", browser: "c.browser_name" };
+
+// The connection has an error (optionally of one family and one exact error), as SQL on alias c. Called by cohortWhere for errors and agent
+function errorExists(family: string | undefined, signature: string | undefined, next: (value: unknown) => string): string {
+  const parts = ["e.kind = 'error'"];
+  if (family !== undefined) parts.push(`e.event_family = ${next(family)}`);
+  if (signature !== undefined) parts.push(`e.signature = ${next(signature)}`);
+  return `EXISTS (SELECT 1 FROM client_events e WHERE e.connection_id = c.connection_id AND ${parts.join(" AND ")})`;
+}
 
 // ---------- Cohorts: one condition per number, for its count and its list ----------
 
@@ -97,11 +115,13 @@ function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   /
     case "step":
       return { where: `c.outcome = 'no_video_without_errors' AND ${STEP_SQL[cohort.step]}`, params };
     case "errors": {
-      const parts = ["e.kind = 'error'"];
-      if (cohort.family !== undefined) parts.push(`e.event_family = ${next(cohort.family)}`);
-      if (cohort.signature !== undefined) parts.push(`e.signature = ${next(cohort.signature)}`);
       const video = cohort.video ? "c.video_at IS NOT NULL" : "c.video_at IS NULL";
-      return { where: `${video} AND EXISTS (SELECT 1 FROM client_events e WHERE e.connection_id = c.connection_id AND ${parts.join(" AND ")})`, params };
+      return { where: `${video} AND ${errorExists(cohort.family, cohort.signature, next)}`, params };
+    }
+    case "agent": {
+      const parts = [`${AGENT_COLUMNS[cohort.dim]} = ${next(cohort.group)}`];
+      if (cohort.signature !== undefined) parts.push(errorExists(cohort.family, cohort.signature, next));
+      return { where: parts.join(" AND "), params };
     }
   }
 }
@@ -154,6 +174,23 @@ export async function getErrors(range: Range): Promise<ErrorRow[]> {   // Connec
     WHERE e.kind = 'error'
     GROUP BY 1, 2, 3
     ORDER BY 4 DESC`, [range.from, range.to]);
+}
+
+export async function getAgents(range: Range): Promise<AgentRow[]> {   // Per device type, OS and browser: connections and how many had errors. Called by frontend Devices.tsx and backend/verify.ts
+  const parts = AGENT_DIMS.map((dim) => `
+    SELECT '${dim}' AS dim, ${AGENT_COLUMNS[dim]} AS grp, count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS with_errors
+    FROM ${CONNS}
+    GROUP BY 2`);
+  return query<AgentRow>(`${parts.join(" UNION ALL ")} ORDER BY connections DESC, grp`, [range.from, range.to]);
+}
+
+export async function getAgentErrors(range: Range): Promise<AgentErrorRow[]> {   // Per device type, OS and browser: connections per exact error, most first. Called by frontend Devices.tsx and backend/verify.ts
+  const parts = AGENT_DIMS.map((dim) => `
+    SELECT '${dim}' AS dim, ${AGENT_COLUMNS[dim]} AS grp, e.event_family, e.signature, count(DISTINCT e.connection_id) AS connections
+    FROM ${LINKED}
+    WHERE e.kind = 'error'
+    GROUP BY 2, 3, 4`);
+  return query<AgentErrorRow>(`${parts.join(" UNION ALL ")} ORDER BY connections DESC, event_family, signature`, [range.from, range.to]);
 }
 
 export async function getStepSeconds(range: Range): Promise<Partial<Record<Step, number>>> {   // Median time from connect to final disconnect for each no-video, no-error step. Called by frontend Outcomes.tsx

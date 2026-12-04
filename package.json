@@ -3,13 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node --experimental-strip-types --no-warnings frontend/scripts/start-database.ts",
     "dev": "next dev frontend -H 127.0.0.1",
     "build": "next build frontend",
     "start": "next start frontend -H 127.0.0.1",
     "typecheck": "tsc -p frontend --noEmit",
-    "verify": "node --experimental-strip-types --no-warnings backend/verify.ts"
+    "verify": "node --experimental-strip-types --no-warnings backend/verify.ts",
+    "test:auth": "node --experimental-strip-types --no-warnings --test frontend/lib/auth/policy.test.ts",
+    "auth:migrate": "node --experimental-strip-types --no-warnings --env-file-if-exists=frontend/.env.local frontend/scripts/auth-migrate.ts"
   },
   "dependencies": {
+    "@better-auth/infra": "0.4.34",
+    "better-auth": "1.7.28",
     "next": "16.4.6",
     "pg": "8.23.1",
     "react": "19.3.0",

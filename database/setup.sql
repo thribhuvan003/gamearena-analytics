@@ -7,6 +7,8 @@
 -- missing, it is only used for the date filter. has_errors = at least one linked error (pipeline/rules.py, any time, even after the
 -- disconnect). lifecycle_complete = connected <= decoded <= disconnected, all three present. outcome = exactly one of the five below.
 -- pattern = its error categories in first-seen order. possible_rejoin_of = a guess from timing (it started right after that connection ended).
+-- user_agent = its browser's string (ANALYTICS_CONNECTIONS_TABLE); device_type, os_name, os_version, browser_name, browser_version (major),
+-- browser_engine = parsed from it once by pipeline/useragent.py: only what the string says, 'Not reported' where browsers freeze it, else 'Unknown'.
 CREATE TABLE IF NOT EXISTS client_outcomes (
     connection_id UUID PRIMARY KEY,
     session_id UUID NOT NULL,
@@ -25,14 +27,35 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
     reconnects INT8 NOT NULL,
     possible_rejoin_of UUID NULL,
     round_id UUID NULL,
+    user_agent STRING NULL,
+    device_type STRING NULL,
+    os_name STRING NULL,
+    os_version STRING NULL,
+    browser_name STRING NULL,
+    browser_version STRING NULL,
+    browser_engine STRING NULL,
     INDEX client_outcomes_session (session_id),
     -- The dashboard filters by started_at and counts these columns without reading the table rows.
-    INDEX client_outcomes_started (started_at) STORING (session_id, video_at, outcome, has_errors, client_sent, ice_gathered_at)
+    INDEX client_outcomes_by_start (started_at) STORING (session_id, video_at, outcome, has_errors, client_sent, ice_gathered_at,
+                                                         device_type, os_name, browser_name)
 );
 
+-- Device, OS and browser (added 2026-12-02) on a table made before: add the columns and swap the started_at index for one that stores
+-- them. Does nothing on a new table. The running pipeline fills them on its next round (RULES_VERSION 11 reclassifies every session).
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS user_agent STRING NULL;
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS device_type STRING NULL;
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS os_name STRING NULL;
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS os_version STRING NULL;
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS browser_name STRING NULL;
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS browser_version STRING NULL;
+ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS browser_engine STRING NULL;
+CREATE INDEX IF NOT EXISTS client_outcomes_by_start ON client_outcomes (started_at)
+    STORING (session_id, video_at, outcome, has_errors, client_sent, ice_gathered_at, device_type, os_name, browser_name);
+DROP INDEX IF EXISTS client_outcomes@client_outcomes_started;
+
 -- client_events: every event of a client connection that is not plain info, from any source (client, host or the server about that
--- connection), with what it means. Events with no connection ID are not stored (connection level only). level = the original severity, stage = the client's stage when it happened (payload.stage), kind = what it means (error, activity, warning), event_family = webrtc, ice, websocket,
--- media, session or other, category = the rule that named it, else 'uncategorized', signature = the error as shown: an app report (pipeline.*) by its code alone, else code · message as logged (IPs and IDs masked), or event · state when there is no message.
+-- connection), with what it means. Events with no connection ID are not stored (connection level only). level = the original severity, stage = the client's stage when it happened (payload.stage), kind = what it means (error, activity, warning), event_family = webrtc (incl. ICE),
+-- websocket, media or uncategorized, category = the rule that named it, else 'uncategorized', signature = the error as shown: an app report (pipeline.*) by its code alone, else code · message as logged (IPs and IDs masked), or event · state when there is no message.
 CREATE TABLE IF NOT EXISTS client_events (
     id UUID PRIMARY KEY,
     session_id UUID NOT NULL,

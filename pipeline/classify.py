@@ -1,16 +1,17 @@
 # classify.py: the pipeline's logic, as pure functions (no database). One session's events in, two kinds of rows out:
 #   client_events  : every event of a client connection that is not plain info (errors, activity, warnings), its meaning and when it happened
-#   client_outcomes: one row per client connection: its milestones, whether it had errors, and exactly one of five outcomes
+#   client_outcomes: one row per client connection: its milestones, whether it had errors, exactly one of five outcomes, and its
+#                    device, OS and browser from the user agent (pipeline/useragent.py)
 # Facts first: milestones and errors are recorded separately, then the outcome is read from them. Used by pipeline/__main__.py.
 
 from datetime import timedelta
 
-from pipeline import rules
+from pipeline import rules, useragent
 
 OUTCOMES = ("completed_without_errors", "video_with_errors", "video_incomplete_without_errors", "no_video_with_errors", "no_video_without_errors")
 
 
-def classify_session(events):                                # events: one session's events sorted by time. Returns (client_events, client_outcomes)
+def classify_session(events, user_agents=None):              # events: one session's events sorted by time; user_agents: {connection_id: user agent}. Returns (client_events, client_outcomes)
     by_connection = {}
     for event in events:
         if event["role"] == "client" and event["connection_id"] is not None:
@@ -26,6 +27,8 @@ def classify_session(events):                                # events: one sessi
 
     for outcome in outcomes.values():
         add_errors(outcome, [row for row in client_events if row["connection_id"] == outcome["connection_id"]])
+        outcome["user_agent"] = (user_agents or {}).get(outcome["connection_id"])
+        outcome.update(useragent.parse(outcome["user_agent"]))   # device, OS and browser, parsed once here
     mark_possible_rejoins(list(outcomes.values()))
     return client_events, list(outcomes.values())
 

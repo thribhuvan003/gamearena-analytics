@@ -2,10 +2,11 @@
 // connections exist in the classified sessions, when each started, whether video started, and whether it has an actual ordered
 // connected -> decoded -> disconnected lifecycle; compared with the outcomes and their lists. (2) Every number on the page equals the list
 // it opens (paged to the end, no duplicates), its link reopens the same list, the outcomes add up, on each side the union of the
-// family lists is exactly the connections with errors, and in each family the union of its common errors is exactly the family. The error rules themselves are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
+// family lists is exactly the connections with errors, in each family the union of its common errors is exactly the family, and each
+// device / OS / browser distribution adds up to the total, with its error counts and errors matching their lists. The error rules themselves are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { closePool, countCohort, getErrors, getFamilies, getOverview, listCohort, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type Range } from "./queries.ts";
+import { AGENT_DIMS, closePool, countCohort, getAgentErrors, getAgents, getErrors, getFamilies, getOverview, listCohort, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type Range } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 
 // The raw telemetry (its own connection, nothing through the pipeline) and the derived database (only for which sessions were classified).
@@ -106,6 +107,24 @@ async function verifyRange(range: Range) {   // Every number on the page for one
     }
     same(`${side} family union vs with errors`, familyUnion, withErrors);
   }
+  // Devices: each distribution adds up to the total; each name equals its list and its "had errors" matches the outcome lists;
+  // each of its errors equals its list, inside the name and inside the errors lists
+  const [agents, agentErrors] = await Promise.all([getAgents(range), getAgentErrors(range)]);
+  const anyErrors = new Set([...lists.video_with_errors, ...lists.no_video_with_errors]);
+  for (const dim of AGENT_DIMS) {
+    const groups = agents.filter((row) => row.dim === dim);
+    check(`${dim} adds up to total`, groups.reduce((sum, row) => sum + Number(row.connections), 0), overview.total);
+    for (const group of groups) {
+      const label = `${dim} ${group.grp}`;
+      const ids = await drillDown(range, { kind: "agent", dim, group: group.grp }, group.connections, label);
+      check(`${label} with errors`, [...ids].filter((id) => anyErrors.has(id)).length, group.with_errors);
+      for (const error of agentErrors.filter((row) => row.dim === dim && row.grp === group.grp)) {
+        const errorIds = await drillDown(range, { kind: "agent", dim, group: group.grp, family: error.event_family, signature: error.signature }, error.connections, `${label} ${error.signature}`);
+        check(`${label} ${error.signature} inside name and errors`, [...errorIds].filter((id) => !ids.has(id) || !anyErrors.has(id)).length, 0);
+      }
+    }
+  }
+
   console.log(`Total ${overview.total} · clean ${overview.completed_without_errors} · video with errors ${overview.video_with_errors} · no video with errors ${overview.no_video_with_errors} · ${families.length} family rows, ${errors.length} error rows`);
 }
 
