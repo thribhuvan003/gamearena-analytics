@@ -1,7 +1,7 @@
 // proxy.ts: runs before every request: host check, sign-in and the email allowlist (or the local preview).
 
 import { NextResponse, type NextRequest } from "next/server";
-import { approvedUser, authConfigured, localPreview } from "./lib/auth/policy";
+import { approvedUser, authConfigured, localPreview } from "@/lib/auth/policy";
 
 const LOCAL = new Set(["localhost", "127.0.0.1"]);
 // Shown to a signed-in account that is not on the allowlist; signing in again opens Google's account chooser.
@@ -28,7 +28,7 @@ export async function proxy(request: NextRequest) {   // Lets a request through 
   const path = request.nextUrl.pathname;
   if (path === "/sign-in" || path.startsWith("/api/auth/")) return NextResponse.next();
 
-  const { auth } = await import("./lib/auth/server");
+  const { auth } = await import("@/lib/auth/server");   // loaded only past the checks above, so the local preview never opens the login database
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return NextResponse.redirect(new URL("/sign-in", baseUrl));
   if (!approvedUser(session.user)) return new NextResponse(DENIED, { status: 403, headers: { "content-type": "text/html; charset=utf-8" } });

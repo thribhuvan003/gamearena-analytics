@@ -28,7 +28,7 @@ Then, in two terminals:
 
 ```bash
 just live       # terminal 1: the pipeline, a round every 30 s (Ctrl+C stops it)
-just dev        # terminal 2: the dashboard at http://127.0.0.1:3000
+just dev        # terminal 2: the dashboard at http://127.0.0.1:3000 (starts Docker and the database first if they are off)
 ```
 
 ## Commands
@@ -44,7 +44,7 @@ just dev        # terminal 2: the dashboard at http://127.0.0.1:3000
 | `just check` | Re-derive the results from raw telemetry in SQL and compare |
 | `just report` | Outcomes, errors by family and error patterns in the terminal |
 | `just test` | Unit tests for the rules and classification |
-| `just install` / `just dev` | Install Node dependencies / start the dashboard |
+| `just install` / `just dev` | Install Node dependencies / start the dashboard (`npm run dev`; it first starts Docker Desktop and the `cockroachdb` container if they are off, and waits for the database) |
 | `just verify` / `just typecheck` | Dashboard numbers vs lists and raw / type-check |
 
 Run only one pipeline at a time. The pipeline writes only to its own database (`gamearena_derived`), reads only `ANALYTICS_*` settings, and refuses to use the source database for its tables.
@@ -114,7 +114,7 @@ Put the settings in `frontend/.env.local` (git-ignored, never commit it):
 | `AUTH_ALLOWED_EMAILS` | Comma-separated Google emails allowed in |
 | `BETTER_AUTH_API_KEY` | Optional. Turns on Better Auth Infrastructure (`dash()` plugin, `@better-auth/infra`): sign-in activity and audit logs at dash.better-auth.com. Without it, no sign-in data leaves the server |
 
-Then `npm run auth:migrate` creates the login tables (safe to run again) and `npm run test:auth` tests the rules. Without `AUTH_MODE=better-auth`, `npm run dev` is a local preview with no login, served to this machine only. If any setting is missing, the dashboard refuses to serve (503) instead of opening up.
+Then `npm run auth:migrate` creates the login tables (safe to run again) and `npm run test:auth` tests the rules. Without `AUTH_MODE=better-auth`, `npm run dev` is a local preview with no login, served to this machine only. If any setting is missing, the dashboard refuses to serve (503) instead of opening up. With sign-in on, open the dashboard at the `APP_BASE_URL` address exactly (e.g. `http://localhost:3000`, not `127.0.0.1`).
 
 ## Settings
 

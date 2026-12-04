@@ -2,7 +2,7 @@
 // inside it), the device / OS / browser distributions, and the side sheet when the URL opens one. Only for signed-in, allowed users.
 
 import AutoRefresh from "@/components/AutoRefresh";
-import SignOut from "@/components/auth/SignOut";
+import SignOutButton from "@/components/auth/SignOutButton";
 import DateFilter from "@/components/DateFilter";
 import Devices from "@/components/Devices";
 import Outcomes from "@/components/Outcomes";
@@ -39,7 +39,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
         </div>
         <div className="head-actions">
           <DateFilter range={range} first={days.first} last={days.last} />
-          {!localPreview() && <SignOut />}
+          {!localPreview() && <SignOutButton />}
         </div>
       </header>
 
