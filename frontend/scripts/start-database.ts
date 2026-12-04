@@ -3,6 +3,7 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const CONTAINER = "cockroachdb";   // the local CockroachDB container with the telemetry restored (README "Quick start")
 const WAIT_SECONDS = 180;
@@ -24,11 +25,21 @@ async function waitUntil(what: string, ready: () => boolean): Promise<void> {   
   fail(`${what} did not start within ${WAIT_SECONDS} seconds.`);
 }
 
-function startDockerDesktop(): void {   // Opens Docker Desktop in the background (Windows or macOS); on Linux, asks to start the Docker service. Called by main
-  const windowsApp = `${process.env.ProgramFiles ?? "C:\\Program Files"}\\Docker\\Docker\\Docker Desktop.exe`;
-  if (process.platform === "win32" && existsSync(windowsApp)) spawn(windowsApp, [], { detached: true, stdio: "ignore" }).unref();
+function windowsDockerDesktop(): string | undefined {   // Docker Desktop.exe, found from the docker command (<install>\resources\bin\docker.exe), so any install folder works. Called by startDockerDesktop
+  try {
+    const dockerCommand = execFileSync("where", ["docker"], { encoding: "utf8", timeout: 20_000 }).split(/\r?\n/)[0].trim();
+    const app = join(dirname(dockerCommand), "..", "..", "Docker Desktop.exe");
+    return existsSync(app) ? app : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function startDockerDesktop(): void {   // Opens Docker Desktop in the background (Windows or macOS); otherwise asks to start Docker by hand. Called by main
+  const windowsApp = process.platform === "win32" ? windowsDockerDesktop() : undefined;
+  if (windowsApp) spawn(windowsApp, [], { detached: true, stdio: "ignore" }).unref();
   else if (process.platform === "darwin") spawn("open", ["-a", "Docker"], { detached: true, stdio: "ignore" }).unref();
-  else fail("Docker is not running. Start Docker, then run the dashboard again.");
+  else fail("Docker is not running, and Docker Desktop was not found to start it. Start Docker, then run the dashboard again.");
 }
 
 function fail(message: string): never {   // Prints why the dashboard cannot start yet and stops. Called by the steps above and main
