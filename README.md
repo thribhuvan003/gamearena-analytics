@@ -28,7 +28,7 @@ Then, in two terminals:
 
 ```bash
 just live       # terminal 1: the pipeline, a round every 30 s (Ctrl+C stops it)
-just dev        # terminal 2: the dashboard at http://127.0.0.1:3000
+just dev        # terminal 2: the dashboard at http://127.0.0.1:3000 (starts Docker and the database first if they are off)
 ```
 
 ## Commands
@@ -44,7 +44,7 @@ just dev        # terminal 2: the dashboard at http://127.0.0.1:3000
 | `just check` | Re-derive the results from raw telemetry in SQL and compare |
 | `just report` | Outcomes, errors by family and error patterns in the terminal |
 | `just test` | Unit tests for the rules and classification |
-| `just install` / `just dev` | Install Node dependencies / start the dashboard |
+| `just install` / `just dev` | Install Node dependencies / start the dashboard (`npm run dev`; it first starts Docker Desktop and the `cockroachdb` container if they are off, and waits for the database) |
 | `just verify` / `just typecheck` | Dashboard numbers vs lists and raw / type-check |
 
 Run only one pipeline at a time. The pipeline writes only to its own database (`gamearena_derived`), reads only `ANALYTICS_*` settings, and refuses to use the source database for its tables.
@@ -97,6 +97,24 @@ Every error is shown as it was logged: its `code · message` from the payload (e
 Streaming quality statistics are not used.
 
 **Errors by device, OS and browser** (`pipeline/useragent.py`, stored on `client_outcomes`): each connection's user agent comes from `session_client_connections` (its `id` is the connection ID) and is parsed once, when its session is classified, into `device_type`, `os_name`, `os_version`, `browser_name`, `browser_version` (major) and `browser_engine`. The dashboard card has three closed dropdowns (device type, operating system, browser). Each opens to every name found, most connections first, Unknown last: its connections, how many of them had errors, and its most common errors (each with how many of its connections had it). Every number opens its connections. Versions are stored but not shown: browsers freeze most of them (Windows 10 and 11 both send `10.0`, every Mac sends `10_15_7`, Chrome on Android sends `Android 10`). Brave sends Chrome's exact string, so it is counted as Chrome. A missing or unreadable user agent is **Unknown**.
+
+## Sign-in (Better Auth, Google)
+
+The dashboard is only for signed-in Google accounts whose verified email is on `AUTH_ALLOWED_EMAILS`. `frontend/proxy.ts` checks every request (host, session, allowlist) and the page checks again before it reads the database; any other account gets "Access denied" with a link to pick another Google account. Logins live in their own database (`AUTH_DATABASE_URL`), apart from the telemetry.
+
+Put the settings in `frontend/.env.local` (git-ignored, never commit it):
+
+| Setting | What it is |
+| --- | --- |
+| `AUTH_MODE=better-auth` | Turns sign-in on for `npm run dev`. A built server (`npm run build` + `npm start`) always requires sign-in |
+| `APP_BASE_URL` | The dashboard's address, e.g. `http://localhost:3000`; only this host is served, and it must be HTTPS unless it is this machine |
+| `BETTER_AUTH_SECRET` | At least 32 random characters (e.g. `openssl rand -hex 32`) |
+| `AUTH_DATABASE_URL` | e.g. `postgresql://root@127.0.0.1:26257/gamearena_auth?sslmode=disable` (create the database first) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud Console → APIs & Services → Credentials → OAuth client ID (Web application), with redirect URI `<APP_BASE_URL>/api/auth/callback/google` |
+| `AUTH_ALLOWED_EMAILS` | Comma-separated Google emails allowed in |
+| `BETTER_AUTH_API_KEY` | Optional. Turns on Better Auth Infrastructure (`dash()` plugin, `@better-auth/infra`): sign-in activity and audit logs at dash.better-auth.com. Without it, no sign-in data leaves the server |
+
+Then `npm run auth:migrate` creates the login tables (safe to run again) and `npm run test:auth` tests the rules. Without `AUTH_MODE=better-auth`, `npm run dev` is a local preview with no login, served to this machine only. If any setting is missing, the dashboard refuses to serve (503) instead of opening up. With sign-in on, open the dashboard at the `APP_BASE_URL` address exactly (e.g. `http://localhost:3000`, not `127.0.0.1`).
 
 ## Settings
 
