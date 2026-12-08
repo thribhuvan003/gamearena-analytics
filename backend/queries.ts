@@ -67,7 +67,7 @@ export type Cohort =
   | { kind: "step"; step: Step }                                            // no video, no errors, by how far it got
   | { kind: "errors"; video: boolean; family?: string; signature?: string }    // connections with errors, video or not, optionally of one family and one exact error
   | { kind: "type"; type: ErrorType; group?: { dim: GroupDim; name: string }; lasted?: Duration }   // one error type of /summary, optionally only one device group or one duration
-  | { kind: "when"; after: boolean }                                        // with errors, the first one after video started or not
+  | { kind: "when"; after: boolean }                                        // with errors and video: the first error came after video started, or before
   | { kind: "agent"; dim: AgentDim; group: string; family?: string; signature?: string };   // one device type, OS or browser, or those of its connections with one error
 
 export type Overview = Record<"total" | "video" | "no_video" | Outcome | Step, string>;
@@ -147,7 +147,7 @@ function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   /
       return { where: parts.join(" AND "), params };
     }
     case "when":
-      return { where: `c.has_errors AND ${cohort.after ? "" : "NOT "}${AFTER_VIDEO}`, params };
+      return { where: cohort.after ? AFTER_VIDEO : BEFORE_VIDEO, params };
     case "agent": {
       const parts = [`${GROUP_COLUMNS[cohort.dim]} = ${next(cohort.group)}`];
       if (cohort.signature !== undefined) parts.push(errorExists(cohort.family, cohort.signature, next));
@@ -251,8 +251,9 @@ export async function getFreshness(): Promise<{ dataUntil: Date | null; latest?:
 // Each connection with errors has one error type, so the types add up. The pipeline picks it (pipeline/rules.py ERROR_TYPES, the same names and order).
 export const ERROR_TYPES = ["webrtc.connection.state · failed", "ice.connection.state · failed", "ws_error", "other errors"] as const;
 export type ErrorType = (typeof ERROR_TYPES)[number];
-// Its first error came after video was logged as started (media.first_decode); false when no video was logged. As SQL on alias c.
-const AFTER_VIDEO = "coalesce(c.first_error_at >= c.video_at, false)";
+// Its first error came after, or before, video was logged as started (media.first_decode). Neither is true without an error or without video. As SQL on alias c.
+const AFTER_VIDEO = "c.first_error_at >= c.video_at";
+const BEFORE_VIDEO = "c.first_error_at < c.video_at";
 
 export type DayCount = { day: string; type: ErrorType | null; connections: number; after: number; noVideo: number };
 export const NEAR_END_SECONDS = 5;   // "near the end" = in the last seconds before the final disconnect; an error logged after it does not count
@@ -301,10 +302,10 @@ export async function getGroups(range: Range): Promise<Group[]> {   // Per OS, d
   return rows.map(({ dim, name, total, errors }) => ({ dim, name, total: Number(total), errors: Object.fromEntries(ERROR_TYPES.map((type, i) => [type, Number(errors[i])])) as Record<ErrorType, number> }));
 }
 
-export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ after: number; messages: { text: string; connections: string }[] }> {   // One error type's connections: how many had their first error after video started, and every error they logged. Called by frontend TypeDetail.tsx
+export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ after: number; noVideo: number; messages: { text: string; connections: string }[] }> {   // One error type's connections: how many had their first error after video started, how many have no video, and every error they logged. Called by frontend TypeDetail.tsx
   const params = [range.from, range.to, type];
-  const [after, messages] = await Promise.all([
-    query<{ n: string }>(`SELECT count(*) AS n FROM ${CONNS} WHERE c.error_type = $3 AND ${AFTER_VIDEO}`, params),
+  const [counts, messages] = await Promise.all([
+    query<{ after: string; no_video: string }>(`SELECT count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.video_at IS NULL) AS no_video FROM ${CONNS} WHERE c.error_type = $3`, params),
     // The signature of a pipeline error is only its code, so its reason comes from the raw event.
     query<{ text: string; connections: string }>(`
       SELECT concat_ws(' · ', CASE WHEN strpos(e.signature, e.event) <> 1 THEN e.event END, e.signature, r.payload->>'reason') AS text,
@@ -315,7 +316,7 @@ export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ af
       GROUP BY 1
       ORDER BY 2 DESC, 1`, params),
   ]);
-  return { after: Number(after[0].n), messages };
+  return { after: Number(counts[0].after), noVideo: Number(counts[0].no_video), messages };
 }
 
 export async function getDataDays(): Promise<{ first: string | null; last: string | null }> {   // First and last day (UTC) any client connection started, for the date filter. Called by frontend page.tsx

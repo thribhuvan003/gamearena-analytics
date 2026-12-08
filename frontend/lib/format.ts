@@ -90,9 +90,9 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       return parts.join(" · ");
     }
     case "type":
-      return [ERROR_NAMES[cohort.type], cohort.group?.name, cohort.lasted].filter(Boolean).join(" · ");
+      return [ERROR_NAMES[cohort.type], cohort.group?.name, cohort.lasted && `lasted ${cohort.lasted.toLowerCase()}`].filter(Boolean).join(" · ");
     case "when":
-      return cohort.after ? "First error after video started" : "First error before video started";
+      return cohort.after ? "Error after video started" : "Error before video started";
     case "agent": {
       const parts = [AGENT_TITLES[cohort.dim], cohort.group];
       if (cohort.signature !== undefined) parts.push(FAMILY_LABELS[cohort.family!] ?? cohort.family!, cohort.signature);

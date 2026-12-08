@@ -134,7 +134,7 @@ async function verifyRange(range: Range) {   // Every number on the page for one
   console.log(`Total ${overview.total} · clean ${overview.completed_without_errors} · video with errors ${overview.video_with_errors} · no video with errors ${overview.no_video_with_errors} · ${families.length} family rows, ${errors.length} error rows`);
 }
 
-async function verifySummary(range: Range, total: string, anyErrors: Set<string>, ind: Awaited<ReturnType<typeof independent>>) {   // The numbers of /summary: every type equals its list, no connection has two types, before and after video is complete, and days, durations and groups add up. Called by verifyRange
+async function verifySummary(range: Range, total: string, anyErrors: Set<string>, ind: Awaited<ReturnType<typeof independent>>) {   // The numbers of /summary: every type equals its list, no connection has two types, no video, before video and after video add up, and days, durations and groups add up. Called by verifyRange
   const sum = (values: (string | number)[]) => values.reduce<number>((all, value) => all + Number(value), 0);
   const days = await getDayCounts(range);
   const count = (type: ErrorType) => sum(days.filter((row) => row.type === type).map((row) => row.connections));
@@ -145,6 +145,7 @@ async function verifySummary(range: Range, total: string, anyErrors: Set<string>
     const ids = await drillDown(range, { kind: "type", type }, count(type), `type ${type}`);
     const detail = await getTypeDetail(range, type);
     check(`type ${type} after video`, detail.after, sum(days.filter((row) => row.type === type).map((row) => row.after)));
+    check(`type ${type} no video`, detail.noVideo, sum(days.filter((row) => row.type === type).map((row) => row.noVideo)));
     check(`type ${type} messages over its total`, detail.messages.filter((message) => Number(message.connections) > ids.size).length, 0);
     typed.push(...ids);
   }
@@ -153,11 +154,13 @@ async function verifySummary(range: Range, total: string, anyErrors: Set<string>
 
   const after = sum(days.map((row) => row.after));
   const later = await drillDown(range, { kind: "when", after: true }, after, "error after video started");
-  const before = await drillDown(range, { kind: "when", after: false }, anyErrors.size - after, "error before video started");
+  const noVideo = sum(days.filter((row) => row.type !== null).map((row) => row.noVideo));
+  const without = await drillDown(range, { kind: "outcome", outcome: "no_video_with_errors" }, noVideo, "error and no video");
+  const before = await drillDown(range, { kind: "when", after: false }, anyErrors.size - after - noVideo, "error before video started");
   check("errors after video without raw video", [...later].filter((id) => !ind.video.has(id)).length, 0);
-  same("before and after vs any error", new Set([...before, ...later]), anyErrors);
+  same("no video, before and after vs any error", new Set([...without, ...before, ...later]), anyErrors);
 
-  check("errors without a video start vs raw", sum(days.filter((row) => row.type !== null).map((row) => row.noVideo)), [...anyErrors].filter((id) => !ind.video.has(id)).length);
+  check("errors without a video start vs raw", noVideo, [...anyErrors].filter((id) => !ind.video.has(id)).length);
 
   const durations = await getDurations(range);
   check("durations total", sum(durations.counts.map((row) => row.connections)), total);

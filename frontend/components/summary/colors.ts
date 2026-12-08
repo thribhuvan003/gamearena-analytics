@@ -1,10 +1,10 @@
 // colors.ts: the summary page's chart colours: soft steel blue for all data, one meaning each. Used by the summary cards and TrendChart.tsx.
 // The selected tab's blue is --accent in globals.css, the good and bad colours are --ok-bar and --bad-bar.
 
-export const ERROR = "#dc6464";       // only in Overview: the first error came before video started
+export const ERROR = "#dc6464";       // only in Overview: with an error and no video
 export const CURVE = "#7499b8";       // the curve in Daily errors
-export const BAR = "#547fa5";         // the biggest duration group; in Overview: after video started
-export const BAR_LIGHT = "#91b0cc";   // the other duration groups
+export const BAR = "#547fa5";         // the biggest duration group; in Overview: the error came after video started
+export const BAR_LIGHT = "#91b0cc";   // the other duration groups; in Overview: the error came before video started
 
 // The heatmaps (Daily errors, Affected devices), from few errors to the most. color = the text on it, readable on each.
 export const BLUES = [

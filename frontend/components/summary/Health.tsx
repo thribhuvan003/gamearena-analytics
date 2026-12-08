@@ -1,13 +1,20 @@
 // Health.tsx: the first card of /summary: all client connections, how many logged no error and how many logged one (our rules), and
-// whether the first error came before or after video was logged as started.
+// for those with an error, whether there was no video or the error came after video started.
 
 import { formatNumber, percent } from "@/lib/format";
 import type { Range } from "@backend/queries";
-import { BAR, ERROR } from "./colors";
-import SplitBar from "./SplitBar";
+import { BAR, BAR_LIGHT, ERROR } from "./colors";
+import SplitBar, { type Part } from "./SplitBar";
 
-export default function Health({ range, total, errors, after, noVideo }: { range: Range; total: number; errors: number; after: number; noVideo: number }) {   // The three numbers and the split; after = connections whose first error came after video started, noVideo = those with an error that never logged a video start. Called by app/summary/page.tsx
-  const before = errors - after;
+type Props = { range: Range; total: number; errors: number; after: number; noVideo: number };   // errors = with an error; of those: after = the first one came after video started, noVideo = no video start was logged
+
+export default function Health({ range, total, errors, after, noVideo }: Props) {   // The three numbers and the split. Called by app/summary/page.tsx
+  const before = errors - after - noVideo;
+  const parts: Part[] = [
+    { name: "No video", value: noVideo, color: ERROR, cohort: { kind: "outcome", outcome: "no_video_with_errors" } },
+    { name: "Error after video started", value: after, color: BAR, cohort: { kind: "when", after: true } },
+  ];
+  if (before > 0) parts.push({ name: "Error before video started", value: before, color: BAR_LIGHT, cohort: { kind: "when", after: false } });   // rare: an early error, and video came anyway
   return (
     <section className="card panel" aria-label="Overview">
       <div className="panel-head"><h2>Overview</h2></div>
@@ -18,12 +25,8 @@ export default function Health({ range, total, errors, after, noVideo }: { range
       </div>
       {errors > 0 && (
         <>
-          <p className="takeaway">When did the first error come, for the <b>{formatNumber(errors)}</b> with an error?</p>
-          <SplitBar range={range} parts={[
-            { name: "Before video started", value: before, color: ERROR, cohort: { kind: "when", after: false } },
-            { name: "After video started", value: after, color: BAR, cohort: { kind: "when", after: true } },
-          ]} />
-          {noVideo > 0 && <p className="panel-sub">Of the {formatNumber(before)} before: {formatNumber(noVideo)} have no video start in the logs{before > noVideo && `, ${formatNumber(before - noVideo)} started video after the error`}.</p>}
+          <p className="takeaway">Did the <b>{formatNumber(errors)}</b> with an error get video?</p>
+          <SplitBar range={range} parts={parts} />
         </>
       )}
     </section>

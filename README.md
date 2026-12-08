@@ -116,7 +116,7 @@ Streaming quality statistics are not used.
 
 | Card | What it shows |
 | --- | --- |
-| Overview | All connections, how many had an error, and whether the first error came before or after video started |
+| Overview | All connections, how many had an error, and how many of those had no video or got the error after video started |
 | Error types | Connections per error type. Each connection is counted once, so they add up |
 | Daily errors | Connections with an error per day, as a curve and as a calendar |
 | Connection duration | How long connections with an error lasted, from connecting to the final disconnect |
