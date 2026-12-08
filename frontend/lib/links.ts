@@ -1,8 +1,8 @@
 // links.ts: the URL holds everything (dates, which list is open, which connection). Used by app/page.tsx, every component that links, and backend/verify.ts.
 
-import { AGENT_DIMS, FAMILIES, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
+import { AGENT_DIMS, DURATIONS, ERROR_TYPES, FAMILIES, GROUP_DIMS, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
 
-const LISTS = ["all", "video", "outcome", "step", "errors", "agent"] as const;
+const LISTS = ["all", "video", "outcome", "step", "errors", "type", "when", "agent"] as const;
 
 // What the side sheet shows: a list (list + its filters + page) or one connection from it (sess + conn + epage). Empty = closed.
 export type View = {
@@ -12,8 +12,11 @@ export type View = {
   step?: string;
   fam?: string;
   sig?: string;
+  type?: string;
+  after?: "1" | "0";
   dim?: string;
   grp?: string;
+  lasted?: string;
   page?: number;
   sess?: string;
   conn?: string;
@@ -33,7 +36,7 @@ function realDay(value: unknown): string | null {   // A real "YYYY-MM-DD" day, 
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? value : null;
 }
 
-export function readRange(params: Record<string, string | string[] | undefined>): Range {   // The from/to days from the URL; anything that isn't a real day is ignored. Called by app/page.tsx
+export function readRange(params: Record<string, string | string[] | undefined>): Range {   // The from/to days from the URL; anything that isn't a real day is ignored. Called by the two pages
   return { from: realDay(params.from), to: realDay(params.to) };
 }
 
@@ -46,7 +49,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
   const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
   return {
     list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
-    fam: text("fam"), sig: text("sig"), dim: text("dim"), grp: text("grp"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
 
@@ -67,6 +70,10 @@ export function toCohort(view: View): Cohort | null {   // The connection list a
     }
     case "errors":
       return errorsCohort(video, view.fam, view.sig);
+    case "type":
+      return typeCohort(view);
+    case "when":
+      return view.after === undefined ? null : { kind: "when", after: view.after === "1" };
     case "agent":
       return agentCohort(view);
     default:
@@ -81,6 +88,13 @@ function errorsCohort(video: boolean | undefined, fam: string | undefined, sig: 
   if (!family) return null;
   if (sig === undefined) return { kind: "errors", video, family };
   return sig.length > 0 && sig.length <= 1000 ? { kind: "errors", video, family, signature: sig } : null;   // reaches SQL only as a parameter
+}
+
+function typeCohort(view: View): Cohort | null {   // One error type, optionally only one device group or one duration, or null if a part is invalid. Called by toCohort
+  const type = oneOf(view.type, ERROR_TYPES), dim = oneOf(view.dim, GROUP_DIMS), lasted = oneOf(view.lasted, DURATIONS);
+  if (!type || (view.lasted !== undefined && !lasted)) return null;
+  if (view.dim === undefined && view.grp === undefined) return { kind: "type", type, lasted };
+  return dim && view.grp && view.grp.length <= 600 ? { kind: "type", type, group: { dim, name: view.grp }, lasted } : null;   // reaches SQL only as a parameter
 }
 
 function agentCohort(view: View): Cohort | null {   // A device type, OS or browser (optionally one exact error in it), or null if a part is invalid. Called by toCohort
@@ -105,6 +119,10 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
       return { list: "step", step: cohort.step };
     case "errors":
       return { list: "errors", video: cohort.video ? "1" : "0", fam: cohort.family, sig: cohort.signature };
+    case "type":
+      return { list: "type", type: cohort.type, dim: cohort.group?.dim, grp: cohort.group?.name, lasted: cohort.lasted };
+    case "when":
+      return { list: "when", after: cohort.after ? "1" : "0" };
     case "agent":
       return { list: "agent", dim: cohort.dim, grp: cohort.group, fam: cohort.family, sig: cohort.signature };
   }
@@ -121,7 +139,7 @@ export function href(range: Range, view: View = {}): { pathname: "/"; query: Rec
   return { pathname: "/", query };
 }
 
-export function hrefString(range: Range, view: View = {}): string {   // The same link as text, for the Escape key's router.push. Called by components/Sheet.tsx
+export function hrefString(range: Range, view: View = {}): string {   // The same link as text. Called by components/Sheet.tsx and AffectedDevices.tsx
   const query = new URLSearchParams(href(range, view).query).toString();
   return query ? `/?${query}` : "/";
 }

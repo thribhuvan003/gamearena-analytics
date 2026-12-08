@@ -1,0 +1,17 @@
+// weeks.ts: the calendar behind Daily errors. Every day is in it, also those without connections, so a gap stays visible.
+
+export type Days = { first: string; last: string };   // the first and last day shown, "2026-08-03"
+export type Week = (string | null)[];                 // seven days; null = outside the days shown
+
+const DAY = 86_400_000;
+
+export function weeksOf({ first, last }: Days): Week[] {   // Every week (UTC, from Sunday) from the first to the last day. Called by DailyErrors.tsx
+  const start = new Date(first + "T00:00:00Z");
+  const firstWeek = start.getTime() - start.getUTCDay() * DAY;
+  const weeks: Week[] = [];
+  for (let week = firstWeek; week <= Date.parse(last + "T00:00:00Z"); week += 7 * DAY) {
+    const days = Array.from({ length: 7 }, (_, i) => new Date(week + i * DAY).toISOString().slice(0, 10));
+    weeks.push(days.map((day) => (day >= first && day <= last ? day : null)));
+  }
+  return weeks;
+}

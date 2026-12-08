@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import CloseOnEscape from "./CloseOnEscape";
 import ConnectionView from "./ConnectionView";
 import Pager from "./Pager";
+import TypeDetail from "./TypeDetail";
 import { cohortTitle, formatNumber, formatSeconds, OUTCOME_LABELS, shortId } from "@/lib/format";
 import { href, hrefString, isUuid, toCohort, type View } from "@/lib/links";
 import { countCohort, listCohort, PAGE_SIZE, type Range } from "@backend/queries";
@@ -54,6 +55,7 @@ async function listPart(range: Range, view: View): Promise<SheetPart> {   // The
           <strong>{formatNumber(total)}</strong>
           <span>client connections</span>
         </div>
+        {cohort.kind === "type" && !cohort.group && !cohort.lasted && <TypeDetail range={range} type={cohort.type} total={Number(total)} />}
         {rows.length === 0 ? <p className="empty">No client connections match.</p> : (
           <ul className="rows">
             {rows.map((row) => (

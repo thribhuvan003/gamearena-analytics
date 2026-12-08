@@ -1,4 +1,4 @@
-// Pager.tsx: "1–50 of 1,279" with Previous / Next links. Used by Sheet.tsx (connection lists) and ConnectionView.tsx (event timeline).
+// Pager.tsx: "1–50 of 1,279" with Previous / Next links. Used by Sheet.tsx (connection lists) and Timeline.tsx (raw events).
 
 import Link from "next/link";
 import { formatNumber } from "@/lib/format";
