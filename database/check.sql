@@ -1,13 +1,16 @@
 -- check.sql (just check): works the client-level results out again from the raw events in plain SQL, independently of the Python,
 -- and compares. Every *_missing, *_extra and *_wrong must be 0. Run in the derived database. The raw table below is the default
--- ANALYTICS_EVENTS_TABLE, change it here if yours differs. The error test here is written separately from pipeline/rules.py on purpose:
--- an error is level error, a 'failed' state, or the server's close 1006 / i/o timeout. A connection whose client_connected and
--- final client_disconnected are at most 2 seconds apart is a blip: not stored, so not expected here either.
+-- ANALYTICS_EVENTS_TABLE (and gamearena_source.public.session_client_connections the default ANALYTICS_CONNECTIONS_TABLE), change them
+-- here if yours differ. The error test here is written separately from pipeline/rules.py on purpose: an error is level error, a 'failed'
+-- state, or the server's close 1006 / i/o timeout; except ICE candidate errors (701, a warning) and the app's '400 Session has ended'
+-- (logged after the session was already over). A connection whose client_connected and final client_disconnected are at most 2 seconds
+-- apart is a blip: not stored, so not expected here either.
 
 -- Check 1, connections: one outcome per client connection in a processed session, its milestones, its error flag and its outcome.
 WITH ev AS (
     SELECT e.connection_id, e.session_id, e.recorded_at AS t, e.source::TEXT AS source, e.level::TEXT AS level,
-           coalesce(e.payload->>'event', e.event_type::TEXT) AS event, coalesce(e.payload->>'state', '') AS state, lower(coalesce(e.message, '')) AS message
+           coalesce(e.payload->>'event', e.event_type::TEXT) AS event, coalesce(e.payload->>'state', '') AS state, lower(coalesce(e.message, '')) AS message,
+           lower(coalesce(e.payload->>'reason', e.payload->>'errorText', e.message, '')) AS text
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN processed_sessions p ON p.session_id = e.session_id
     WHERE e.connection_role::TEXT = 'client' AND e.connection_id IS NOT NULL
@@ -17,8 +20,10 @@ conn AS (
            min(t) FILTER (WHERE event = 'client_connected') AS connected_at,
            min(t) FILTER (WHERE event = 'media.first_decode' AND source = 'client') AS video_at,
            max(t) FILTER (WHERE event = 'client_disconnected') AS disconnected_at,
-           coalesce(bool_or(level = 'error' OR state = 'failed'
-                            OR (event = 'ws_error' AND (message LIKE '%close 1006%' OR message LIKE '%i/o timeout%'))), false) AS has_errors
+           coalesce(bool_or((level = 'error' OR state = 'failed'
+                             OR (event = 'ws_error' AND (message LIKE '%close 1006%' OR message LIKE '%i/o timeout%')))
+                            AND event <> 'ice.candidate.error'
+                            AND NOT (event LIKE 'pipeline.%' AND text LIKE '%session has ended%')), false) AS has_errors
     FROM ev
     GROUP BY connection_id
     HAVING NOT coalesce(max(t) FILTER (WHERE event = 'client_disconnected') - min(t) FILTER (WHERE event = 'client_connected') <= INTERVAL '2 seconds', false)
@@ -77,6 +82,15 @@ FROM (SELECT coalesce(r.payload->>'event', r.event_type::TEXT) AS event,
       WHERE e.kind = 'error'
       GROUP BY 1, 2
       HAVING count(DISTINCT e.event_family) > 1);
+
+-- Check 3c, devices: every connection carries its own user agent from the connection table, and every parsed field is filled.
+SELECT count(*) AS connections,
+       count(*) FILTER (WHERE o.user_agent IS DISTINCT FROM s.user_agent) AS user_agent_wrong,
+       count(*) FILTER (WHERE o.device_type IS NULL OR o.os_name IS NULL OR o.os_version IS NULL OR o.browser_name IS NULL
+                          OR o.browser_version IS NULL OR o.browser_engine IS NULL) AS device_fields_missing,
+       count(*) FILTER (WHERE s.id IS NULL) AS no_connection_row_info
+FROM client_outcomes o
+LEFT JOIN gamearena_source.public.session_client_connections s ON s.id = o.connection_id;
 
 -- Check 4, processing: sessions whose events changed since they were classified (picked up by the next run once ready).
 SELECT count(*) AS processed_sessions,

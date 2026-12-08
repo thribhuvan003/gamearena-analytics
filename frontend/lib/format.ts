@@ -1,6 +1,6 @@
 // format.ts: turns database values into screen text. Used by every component.
 
-import type { Cohort, Outcome, Step } from "@backend/queries";
+import type { AgentDim, Cohort, Outcome, Step } from "@backend/queries";
 
 export function formatNumber(value: string | number): string {   // "6501" -> "6,501". Called wherever a count is shown
   return Number(value).toLocaleString("en-US");
@@ -47,6 +47,9 @@ export const FAMILY_LABELS: Record<string, string> = {
   webrtc: "WebRTC (incl. ICE)", websocket: "WebSocket", media: "Media decoding", uncategorized: "Uncategorized",
 };
 
+// The three user-agent distributions.
+export const AGENT_TITLES: Record<AgentDim, string> = { device: "Device type", os: "Operating system", browser: "Browser" };
+
 export function cohortTitle(cohort: Cohort): string {   // The sheet title for a list, e.g. "No video, with errors · WebSocket · ws_error · client websocket read failed: …". Called by components/Sheet.tsx
   switch (cohort.kind) {
     case "all":
@@ -61,6 +64,11 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       const parts = [cohort.video ? "Video with errors" : "No video, with errors"];
       if (cohort.family !== undefined) parts.push(FAMILY_LABELS[cohort.family] ?? cohort.family);
       if (cohort.signature !== undefined) parts.push(cohort.signature);
+      return parts.join(" · ");
+    }
+    case "agent": {
+      const parts = [AGENT_TITLES[cohort.dim], cohort.group];
+      if (cohort.signature !== undefined) parts.push(FAMILY_LABELS[cohort.family!] ?? cohort.family!, cohort.signature);
       return parts.join(" · ");
     }
   }

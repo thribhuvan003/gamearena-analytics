@@ -65,6 +65,13 @@ ORDER BY session_id, recorded_at, id
 
 EVENT_FIELDS = ("id", "session_id", "connection_id", "role", "source", "level", "event", "state", "stage", "code", "text", "at")
 
+# The user agent of every client connection of these sessions (the connection table's id is the telemetry's connection_id).
+USER_AGENTS_SQL = f"""
+SELECT id, user_agent
+FROM {config.CONNECTIONS_TABLE}
+WHERE session_id = ANY(%(ids)s::UUID[])
+"""
+
 
 def ready_sessions(conn, limit=None, full=False):           # [(session_id, last_event_at, event_count, closed_by)] ready to classify, oldest first; full = compare every session. Called by classify_ready_sessions
     data_now, processed_up_to = conn.execute(WATERMARKS_SQL).fetchone()
@@ -87,3 +94,7 @@ def session_events(conn, session_ids):                       # {session_id: [eve
         event = dict(zip(EVENT_FIELDS, row))
         sessions[event["session_id"]].append(event)
     return sessions
+
+
+def user_agents(conn, session_ids):                          # {connection_id: user agent} for these sessions' client connections. Called by classify_ready_sessions
+    return dict(conn.execute(USER_AGENTS_SQL, {"ids": list(session_ids)}).fetchall())

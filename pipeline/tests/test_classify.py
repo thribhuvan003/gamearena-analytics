@@ -82,10 +82,17 @@ class WhatCountsAsAnError(unittest.TestCase):
         rows, outcomes = run(played() + [ev(40, "media.stats", text="bitrate 3 mbps"), system(41, "client_disconnected")])
         self.assertEqual((rows, outcomes["client-1"]["outcome"]), ([], "completed_without_errors"))
 
-    def test_ice_candidate_701_is_an_ice_error(self):           # logged at level error, so it is an error even though video played
+    def test_ice_candidate_701_is_a_warning(self):              # KC: logged at level error, but one candidate failing is a warning; ice.connection.state failed is the error
         rows, outcomes = run(played() + [ev(1.5, "ice.candidate.error", level="error", code="701", text=STUN), system(60, "client_disconnected")])
-        self.assertEqual((rows[0]["kind"], rows[0]["event_family"], rows[0]["category"]), ("error", "webrtc", "stun_lookup_failed"))
-        self.assertEqual(outcomes["client-1"]["outcome"], "video_with_errors")
+        self.assertEqual((rows[0]["kind"], rows[0]["event_family"]), ("warning", "webrtc"))
+        self.assertEqual(outcomes["client-1"]["outcome"], "completed_without_errors")
+
+    def test_400_session_has_ended_is_not_an_error(self):       # always logged after the host ended the session and the client disconnected
+        events = played() + [system(60, "client_disconnected"),
+                             ev(61, "pipeline.connection.dropped", level="error", code="400", text="Session has ended")]
+        rows, outcomes = run(events)
+        self.assertEqual(rows[0]["kind"], "activity")
+        self.assertEqual(outcomes["client-1"]["outcome"], "completed_without_errors")
 
     def test_reconnects_and_closed_socket_are_activity(self):
         events = played() + [ev(100, "ws.disconnect", level="warn"), ev(100.1, "ws.reconnect.attempt", level="warn"),
@@ -180,7 +187,7 @@ class Rules(unittest.TestCase):
     def test_every_rule_has_a_kind_family_and_reason(self):
         for rule in rules.RULES:
             with self.subTest(rule=rule.category):
-                self.assertIn(rule.kind, ("error", "activity"))
+                self.assertIn(rule.kind, ("error", "warning", "activity"))
                 self.assertTrue(rule.family in rules.FAMILIES or (rule.family is None and rule.events == rules.PIPELINE))   # None: the family its message names
                 self.assertTrue(rule.reason)
 

@@ -264,3 +264,6 @@ a.row:hover { background: var(--surface-2); }
 
 /* An error exactly as logged (ErrorFamilies, ConnectionView): wraps, never overflows. */
 .error-text { font-size: 12.5px; word-break: break-word; margin-left: 6px; }
+
+/* Errors by device, OS and browser: a second tree card under the outcomes */
+.devices { margin-top: 20px; }
