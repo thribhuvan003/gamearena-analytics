@@ -1,32 +1,47 @@
 // format.ts: turns database values into screen text. Used by every component.
 
-import type { AgentDim, Cohort, Outcome, Step } from "@backend/queries";
+import type { AgentDim, Cohort, ErrorType, Outcome, Step } from "@backend/queries";
 
 export function formatNumber(value: string | number): string {   // "6501" -> "6,501". Called wherever a count is shown
   return Number(value).toLocaleString("en-US");
 }
 
-export function percent(part: string | number, whole: string | number): string {   // "88.2%" (one decimal), or "—" when whole is 0. Called by components
-  return Number(whole) === 0 ? "—" : `${((100 * Number(part)) / Number(whole)).toFixed(1)}%`;
+export function percent(part: string | number, whole: string | number): string {   // "88.2%" (one decimal), "<0.1%" or ">99.9%" when rounding would say none or all, "—" when whole is 0. Called by components
+  if (Number(whole) === 0) return "—";
+  const text = ((100 * Number(part)) / Number(whole)).toFixed(1);
+  if (text === "0.0" && Number(part) > 0) return "<0.1%";
+  if (text === "100.0" && Number(part) < Number(whole)) return ">99.9%";
+  return `${text}%`;
+}
+
+export function formatDay(day: string | null): string {   // "2026-08-03" -> "Aug 3, 2026" (UTC). Called by the summary page and DailyErrors.tsx
+  if (!day) return "—";
+  return new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+}
+
+export function formatShortDay(day: string): string {   // "2026-08-03" -> "Aug 3" (UTC). Called by TrendChart.tsx
+  return new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
 export function formatClock(value: Date): string {   // A timestamp -> "2026-10-17 08:27:31.123" (UTC, milliseconds), for timelines. Called by components
   return value.toISOString().slice(0, 23).replace("T", " ");
 }
 
-export function formatSeconds(seconds: number | null): string {   // 4.2 -> "4.2 s", 75 -> "1 min 15 s", 7456 -> "2 h 4 min"; null -> "not recorded". Called by components
+export function formatSeconds(seconds: number | null): string {   // 4.2 -> "4.2 s", 75 -> "1 min 15 s", 419.7 -> "7 min", 7456 -> "2 h 4 min"; null -> "not recorded". Called by components
   if (seconds === null || Number.isNaN(seconds)) return "not recorded";
   if (seconds < 10) return `${seconds.toFixed(1)} s`;
-  if (seconds < 60) return `${Math.round(seconds)} s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
-  return `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min`;
+  const whole = Math.round(seconds);   // rounded before it is split, so 419.7 is not "6 min 60 s"
+  if (whole < 60) return `${whole} s`;
+  const minutes = Math.round(whole / 60);
+  const [big, small] = whole < 3600 ? [`${Math.floor(whole / 60)} min`, whole % 60 && `${whole % 60} s`] : [`${Math.floor(minutes / 60)} h`, minutes % 60 && `${minutes % 60} min`];
+  return small ? `${big} ${small}` : big;
 }
 
 export function shortId(id: string): string {   // A UUID's first 8 characters, for lists. Called by components
   return id.slice(0, 8);
 }
 
-// The five outcomes (pipeline/classify.py outcome_of).
+// The five outcomes (pipeline/classify.py decide_outcome).
 export const OUTCOME_LABELS: Record<Outcome, string> = {
   completed_without_errors: "Completed without errors",
   video_with_errors: "Video with errors",
@@ -45,6 +60,14 @@ export const STEP_LABELS: Record<Step, string> = {
 // Error families (pipeline/rules.py FAMILIES); ICE is part of WebRTC.
 export const FAMILY_LABELS: Record<string, string> = {
   webrtc: "WebRTC (incl. ICE)", websocket: "WebSocket", media: "Media decoding", uncategorized: "Uncategorized",
+};
+
+// The error types of /summary in plain words.
+export const ERROR_NAMES: Record<ErrorType, string> = {
+  "webrtc.connection.state · failed": "WebRTC connection failure",
+  "ice.connection.state · failed": "ICE connection failure",
+  ws_error: "WebSocket error",
+  "other errors": "Other errors",
 };
 
 // The three user-agent distributions.
@@ -66,6 +89,10 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       if (cohort.signature !== undefined) parts.push(cohort.signature);
       return parts.join(" · ");
     }
+    case "type":
+      return [ERROR_NAMES[cohort.type], cohort.group?.name, cohort.lasted].filter(Boolean).join(" · ");
+    case "when":
+      return cohort.after ? "First error after video started" : "First error before video started";
     case "agent": {
       const parts = [AGENT_TITLES[cohort.dim], cohort.group];
       if (cohort.signature !== undefined) parts.push(FAMILY_LABELS[cohort.family!] ?? cohort.family!, cohort.signature);

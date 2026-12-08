@@ -1,24 +1,32 @@
 // queries.ts: every read-only SQL the dashboard runs. Numbers come from the pipeline's tables (database/setup.sql): client_outcomes
-// (one row per client connection) and client_events (its classified events). Only a connection's timeline reads the raw telemetry.
+// (one row per client connection) and client_events (its classified events). Only a connection's timeline and the pipeline errors' reasons read the raw telemetry.
 // Used by frontend/ and backend/verify.ts. A number's count and its list share one WHERE (cohortWhere).
 
+import { readFileSync } from "node:fs";
 import pg from "pg";
 
-// One small pool to the derived database; settings can be overridden with ANALYTICS_DB_* environment variables (same as the pipeline).
-const pool = new pg.Pool({
+// How to reach the database: the same ANALYTICS_DB_* settings as the pipeline (pipeline/config.py). Also used by backend/verify.ts.
+const useTls = (process.env.ANALYTICS_DB_SSLMODE ?? "disable") !== "disable";
+const rootCertificate = process.env.ANALYTICS_DB_SSLROOTCERT;   // a file; without it the server's certificate must be from a known authority
+export const CONNECTION = {
   host: process.env.ANALYTICS_DB_HOST ?? "127.0.0.1",
   port: Number(process.env.ANALYTICS_DB_PORT ?? 26257),
-  database: process.env.ANALYTICS_DB_NAME ?? "gamearena_derived",
   user: process.env.ANALYTICS_DB_USER ?? "root",
   password: process.env.ANALYTICS_DB_PASSWORD,
-  ssl: false,
+  ssl: useTls && { ca: rootCertificate ? readFileSync(rootCertificate) : undefined },
+};
+export const DERIVED_DATABASE = process.env.ANALYTICS_DB_NAME ?? "gamearena_derived";
+
+const pool = new pg.Pool({
+  ...CONNECTION,
+  database: DERIVED_DATABASE,
   max: 5,
   connectionTimeoutMillis: 5000,
   statement_timeout: 60000,
 });
 
-// The raw telemetry, read only for timelines; same setting as the pipeline's ANALYTICS_EVENTS_TABLE.
-const EVENTS_TABLE = process.env.ANALYTICS_EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
+// The raw telemetry, read only for timelines and pipeline errors' reasons; same setting as the pipeline's ANALYTICS_EVENTS_TABLE.
+export const EVENTS_TABLE = process.env.ANALYTICS_EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
 if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}$/.test(EVENTS_TABLE)) throw new Error("ANALYTICS_EVENTS_TABLE must be database.schema.table");
 
 async function query<Row extends pg.QueryResultRow>(sql: string, params: unknown[] = []): Promise<Row[]> {   // Runs one SELECT and returns its rows. Called by every function below
@@ -33,7 +41,7 @@ export async function closePool(): Promise<void> {   // Closes the pool so a scr
 // ---------- Types ----------
 
 export type Range = { from: string | null; to: string | null };   // "YYYY-MM-DD" UTC days, both included; null = no limit
-// The five outcomes (pipeline/classify.py outcome_of), in page order; every connection has exactly one.
+// The five outcomes (pipeline/classify.py decide_outcome), in page order; every connection has exactly one.
 export const OUTCOMES = ["completed_without_errors", "video_with_errors", "video_incomplete_without_errors", "no_video_with_errors", "no_video_without_errors"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 // How far a no-video connection without errors got: ICE gathering complete, client events but no ICE gathering complete, no client events.
@@ -44,6 +52,12 @@ export const FAMILIES = ["webrtc", "websocket", "media", "uncategorized"] as con
 // The three user-agent distributions (pipeline/useragent.py parses them once into client_outcomes).
 export const AGENT_DIMS = ["device", "os", "browser"] as const;
 export type AgentDim = (typeof AGENT_DIMS)[number];
+// The same, and the three together, for /summary.
+export const GROUP_DIMS = [...AGENT_DIMS, "combo"] as const;
+export type GroupDim = (typeof GROUP_DIMS)[number];
+// How long a connection lasted, from connect to final disconnect. Each starts where the one before ends, so every duration is in exactly one (DURATION_SQL).
+export const DURATIONS = ["Under 10 s", "10–30 s", "30–60 s", "1–5 min", "5–30 min", "30 min or more"] as const;
+type Duration = (typeof DURATIONS)[number];
 
 // What a number counts; the same object picks its list.
 export type Cohort =
@@ -52,6 +66,8 @@ export type Cohort =
   | { kind: "outcome"; outcome: Outcome }                                   // one of the five outcomes
   | { kind: "step"; step: Step }                                            // no video, no errors, by how far it got
   | { kind: "errors"; video: boolean; family?: string; signature?: string }    // connections with errors, video or not, optionally of one family and one exact error
+  | { kind: "type"; type: ErrorType; group?: { dim: GroupDim; name: string }; lasted?: Duration }   // one error type of /summary, optionally only one device group or one duration
+  | { kind: "when"; after: boolean }                                        // with errors, the first one after video started or not
   | { kind: "agent"; dim: AgentDim; group: string; family?: string; signature?: string };   // one device type, OS or browser, or those of its connections with one error
 
 export type Overview = Record<"total" | "video" | "no_video" | Outcome | Step, string>;
@@ -59,12 +75,12 @@ export type FamilyRow = { video: boolean; family: string; connections: string; o
 export type ErrorRow = { video: boolean; family: string; signature: string; connections: string };
 export type AgentRow = { dim: AgentDim; grp: string; connections: string; with_errors: string };
 export type AgentErrorRow = { dim: AgentDim; grp: string; event_family: string; signature: string; connections: string };
-export type ConnectionRow = { session_id: string; connection_id: string; started_at: Date; video: boolean; outcome: Outcome; error_count: string; seconds: number | null };
-export type ConnectionDetail = ConnectionRow & { connected_at: Date | null; ice_gathered_at: Date | null; video_at: Date | null; disconnected_at: Date | null;
+type ConnectionRow = { session_id: string; connection_id: string; started_at: Date; video: boolean; outcome: Outcome; error_count: string; seconds: number | null };
+type ConnectionDetail = ConnectionRow & { connected_at: Date | null; ice_gathered_at: Date | null; video_at: Date | null; disconnected_at: Date | null;
   client_sent: boolean; lifecycle_complete: boolean; reconnects: string; possible_rejoin_of: string | null };
 export type ConnectionEventRow = { kind: string; family: string; signature: string; stage: string | null; level: string; source: string; first_at: Date; times: string };
 export type EventRow = { recorded_at: Date; source: string; level: string; event: string; code: string | null; error_text: string | null; reason: string | null; state: string | null; message: string | null; phase: string | null; stage: string | null };
-export type Round = { started_at: Date; finished_at: Date | null; status: string; sessions: string; error: string | null };
+type Round = { finished_at: Date | null; status: string; error: string | null };
 
 // ---------- Shared SQL pieces ----------
 
@@ -74,8 +90,8 @@ const IN_RANGE = (column: string) =>
 
 // Every client connection that started in the range (alias c), read through the started_at index, which stores these columns.
 const CONNS = `(
-  SELECT connection_id, session_id, started_at, video_at, outcome, has_errors, client_sent, ice_gathered_at,
-         device_type, os_name, browser_name
+  SELECT connection_id, session_id, started_at, connected_at, video_at, disconnected_at, outcome, has_errors, error_type, error_type_at, first_error_at,
+         client_sent, ice_gathered_at, device_type, os_name, browser_name
   FROM client_outcomes
   WHERE ${IN_RANGE("started_at")}) c`;
 
@@ -90,7 +106,13 @@ const STEP_SQL: Record<Step, string> = {
 };
 
 // Each user-agent distribution's column on alias c (pipeline/useragent.py fills it, never empty; versions are stored but not shown).
-const AGENT_COLUMNS: Record<AgentDim, string> = { device: "c.device_type", os: "c.os_name", browser: "c.browser_name" };
+const GROUP_COLUMNS: Record<GroupDim, string> = { device: "c.device_type", os: "c.os_name", browser: "c.browser_name", combo: "concat_ws(' · ', c.os_name, c.device_type, c.browser_name)" };
+
+// The duration of a connection as one of DURATIONS, or NULL when its start or end was not logged. As SQL on alias c.
+const LASTED = "(c.disconnected_at - c.connected_at)";
+const DURATION_ENDS = ["10 s", "30 s", "1 min", "5 min", "30 min"];   // where each of DURATIONS ends; the last one has no end
+const DURATION_SQL = `CASE WHEN ${LASTED} IS NULL OR ${LASTED} < '0 s'::INTERVAL THEN NULL
+  ${DURATION_ENDS.map((end, i) => `WHEN ${LASTED} < '${end}'::INTERVAL THEN '${DURATIONS[i]}'`).join(" ")} ELSE '${DURATIONS.at(-1)}' END`;
 
 // The connection has an error (optionally of one family and one exact error), as SQL on alias c. Called by cohortWhere for errors and agent
 function errorExists(family: string | undefined, signature: string | undefined, next: (value: unknown) => string): string {
@@ -118,8 +140,16 @@ function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   /
       const video = cohort.video ? "c.video_at IS NOT NULL" : "c.video_at IS NULL";
       return { where: `${video} AND ${errorExists(cohort.family, cohort.signature, next)}`, params };
     }
+    case "type": {
+      const parts = [`c.error_type = ${next(cohort.type)}`];
+      if (cohort.group) parts.push(`${GROUP_COLUMNS[cohort.group.dim]} = ${next(cohort.group.name)}`);
+      if (cohort.lasted) parts.push(`${DURATION_SQL} = ${next(cohort.lasted)}`);
+      return { where: parts.join(" AND "), params };
+    }
+    case "when":
+      return { where: `c.has_errors AND ${cohort.after ? "" : "NOT "}${AFTER_VIDEO}`, params };
     case "agent": {
-      const parts = [`${AGENT_COLUMNS[cohort.dim]} = ${next(cohort.group)}`];
+      const parts = [`${GROUP_COLUMNS[cohort.dim]} = ${next(cohort.group)}`];
       if (cohort.signature !== undefined) parts.push(errorExists(cohort.family, cohort.signature, next));
       return { where: parts.join(" AND "), params };
     }
@@ -178,7 +208,7 @@ export async function getErrors(range: Range): Promise<ErrorRow[]> {   // Connec
 
 export async function getAgents(range: Range): Promise<AgentRow[]> {   // Per device type, OS and browser: connections and how many had errors. Called by frontend Devices.tsx and backend/verify.ts
   const parts = AGENT_DIMS.map((dim) => `
-    SELECT '${dim}' AS dim, ${AGENT_COLUMNS[dim]} AS grp, count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS with_errors
+    SELECT '${dim}' AS dim, ${GROUP_COLUMNS[dim]} AS grp, count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS with_errors
     FROM ${CONNS}
     GROUP BY 2`);
   return query<AgentRow>(`${parts.join(" UNION ALL ")} ORDER BY connections DESC, grp`, [range.from, range.to]);
@@ -186,7 +216,7 @@ export async function getAgents(range: Range): Promise<AgentRow[]> {   // Per de
 
 export async function getAgentErrors(range: Range): Promise<AgentErrorRow[]> {   // Per device type, OS and browser: connections per exact error, most first. Called by frontend Devices.tsx and backend/verify.ts
   const parts = AGENT_DIMS.map((dim) => `
-    SELECT '${dim}' AS dim, ${AGENT_COLUMNS[dim]} AS grp, e.event_family, e.signature, count(DISTINCT e.connection_id) AS connections
+    SELECT '${dim}' AS dim, ${GROUP_COLUMNS[dim]} AS grp, e.event_family, e.signature, count(DISTINCT e.connection_id) AS connections
     FROM ${LINKED}
     WHERE e.kind = 'error'
     GROUP BY 2, 3, 4`);
@@ -205,12 +235,87 @@ export async function getStepSeconds(range: Range): Promise<Partial<Record<Step,
   return Object.fromEntries(rows.map((row) => [row.step, Number(row.seconds)]));
 }
 
-export async function getRounds(): Promise<{ latest?: Round; lastOk?: Round }> {   // The latest pipeline round and the last one that finished ok. Called by frontend page.tsx
-  const rows = await query<Round>(`
-    (SELECT started_at, finished_at, status, sessions::STRING AS sessions, error FROM pipeline_rounds ORDER BY started_at DESC LIMIT 1)
-    UNION ALL
-    (SELECT started_at, finished_at, status, sessions::STRING AS sessions, error FROM pipeline_rounds WHERE status = 'ok' ORDER BY started_at DESC LIMIT 1)`);
-  return { latest: rows[0], lastOk: rows.find((row) => row.status === "ok") };
+export async function getFreshness(): Promise<{ dataUntil: Date | null; latest?: Round; lastOk?: Round }> {   // The newest classified event (a future date from a wrong clock does not count), the latest pipeline round and the last one that finished ok. Called by frontend Freshness.tsx
+  const [newest, rounds] = await Promise.all([
+    query<{ at: Date | null }>("SELECT max(last_event_at) AS at FROM processed_sessions WHERE last_event_at <= now()"),
+    query<Round>(`
+      (SELECT finished_at, status, error FROM pipeline_rounds ORDER BY started_at DESC LIMIT 1)
+      UNION ALL
+      (SELECT finished_at, status, error FROM pipeline_rounds WHERE status = 'ok' ORDER BY started_at DESC LIMIT 1)`),
+  ]);
+  return { dataUntil: newest[0].at, latest: rounds[0], lastOk: rounds.find((round) => round.status === "ok") };
+}
+
+// ---------- Summary page (/summary) ----------
+
+// Each connection with errors has one error type, so the types add up. The pipeline picks it (pipeline/rules.py ERROR_TYPES, the same names and order).
+export const ERROR_TYPES = ["webrtc.connection.state · failed", "ice.connection.state · failed", "ws_error", "other errors"] as const;
+export type ErrorType = (typeof ERROR_TYPES)[number];
+// Its first error came after video was logged as started (media.first_decode); false when no video was logged. As SQL on alias c.
+const AFTER_VIDEO = "coalesce(c.first_error_at >= c.video_at, false)";
+
+export type DayCount = { day: string; type: ErrorType | null; connections: number; after: number; noVideo: number };
+export const NEAR_END_SECONDS = 5;   // "near the end" = in the last seconds before the final disconnect; an error logged after it does not count
+export type Durations = {
+  counts: { duration: Duration | null; type: ErrorType | null; connections: number }[];   // null duration = not known, null type = no error
+  types: { type: ErrorType; median: number; nearEnd: number }[];                          // of the connections with a known duration: the middle one in seconds, and how many had the error near the end
+};
+type Group = { dim: GroupDim; name: string; total: number; errors: Record<ErrorType, number> };
+
+export async function getDayCounts(range: Range): Promise<DayCount[]> {   // Per day (UTC) and error type (null = no error): connections, how many had their first error after video started, and how many never logged a video start. Called by frontend app/summary/page.tsx
+  const rows = await query<Record<"day" | "connections" | "after" | "no_video", string> & { type: ErrorType | null }>(`
+    SELECT (c.started_at AT TIME ZONE 'UTC')::DATE::STRING AS day, c.error_type AS type, count(*) AS connections,
+           count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.video_at IS NULL) AS no_video
+    FROM ${CONNS}
+    GROUP BY 1, 2
+    ORDER BY 1`, [range.from, range.to]);
+  return rows.map(({ day, type, ...row }) => ({ day, type, connections: Number(row.connections), after: Number(row.after), noVideo: Number(row.no_video) }));
+}
+
+export async function getDurations(range: Range): Promise<Durations> {   // Connections per duration and error type, and each type's median and errors near the end. Called by frontend app/summary/page.tsx
+  const params = [range.from, range.to];
+  const [counts, types] = await Promise.all([
+    query<{ duration: Duration | null; type: ErrorType | null; connections: string }>(`
+      SELECT ${DURATION_SQL} AS duration, c.error_type AS type, count(*) AS connections
+      FROM ${CONNS}
+      GROUP BY 1, 2`, params),
+    query<{ type: ErrorType; median: number; near_end: string }>(`
+      SELECT c.error_type AS type, extract(epoch FROM percentile_disc(0.5) WITHIN GROUP (ORDER BY ${LASTED}))::FLOAT8 AS median,
+             count(*) FILTER (WHERE c.disconnected_at - c.error_type_at BETWEEN '0 s'::INTERVAL AND '${NEAR_END_SECONDS} s'::INTERVAL) AS near_end
+      FROM ${CONNS}
+      WHERE c.error_type IS NOT NULL AND ${DURATION_SQL} IS NOT NULL
+      GROUP BY 1`, params),
+  ]);
+  return {
+    counts: counts.map((row) => ({ ...row, connections: Number(row.connections) })),
+    types: types.map(({ type, median, near_end }) => ({ type, median, nearEnd: Number(near_end) })),
+  };
+}
+
+export async function getGroups(range: Range): Promise<Group[]> {   // Per OS, device, browser and the three together: connections, and how many have each error type. Called by frontend AffectedDevices.tsx
+  const perType = ERROR_TYPES.map((type) => `count(*) FILTER (WHERE c.error_type = '${type}')`).join(", ");
+  const rows = await query<{ dim: GroupDim; name: string; total: string; errors: string[] }>(`
+    WITH base AS (SELECT c.os_name, c.device_type, c.browser_name, c.error_type FROM ${CONNS})
+    ${GROUP_DIMS.map((dim) => `SELECT '${dim}' AS dim, ${GROUP_COLUMNS[dim]} AS name, count(*) AS total, ARRAY[${perType}] AS errors FROM base c GROUP BY 2`).join("\n    UNION ALL\n    ")}`,
+    [range.from, range.to]);
+  return rows.map(({ dim, name, total, errors }) => ({ dim, name, total: Number(total), errors: Object.fromEntries(ERROR_TYPES.map((type, i) => [type, Number(errors[i])])) as Record<ErrorType, number> }));
+}
+
+export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ after: number; messages: { text: string; connections: string }[] }> {   // One error type's connections: how many had their first error after video started, and every error they logged. Called by frontend TypeDetail.tsx
+  const params = [range.from, range.to, type];
+  const [after, messages] = await Promise.all([
+    query<{ n: string }>(`SELECT count(*) AS n FROM ${CONNS} WHERE c.error_type = $3 AND ${AFTER_VIDEO}`, params),
+    // The signature of a pipeline error is only its code, so its reason comes from the raw event.
+    query<{ text: string; connections: string }>(`
+      SELECT concat_ws(' · ', CASE WHEN strpos(e.signature, e.event) <> 1 THEN e.event END, e.signature, r.payload->>'reason') AS text,
+             count(DISTINCT e.connection_id) AS connections
+      FROM (SELECT c.connection_id FROM ${CONNS} WHERE c.error_type = $3) t
+      JOIN client_events e ON e.connection_id = t.connection_id AND e.kind = 'error'
+      LEFT JOIN ${EVENTS_TABLE} r ON r.session_id = e.session_id AND r.id = e.id AND e.event LIKE 'pipeline.%'
+      GROUP BY 1
+      ORDER BY 2 DESC, 1`, params),
+  ]);
+  return { after: Number(after[0].n), messages };
 }
 
 export async function getDataDays(): Promise<{ first: string | null; last: string | null }> {   // First and last day (UTC) any client connection started, for the date filter. Called by frontend page.tsx

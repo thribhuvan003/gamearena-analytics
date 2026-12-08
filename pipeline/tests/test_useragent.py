@@ -62,7 +62,7 @@ class UserAgents(unittest.TestCase):
 
     def test_outcome_rows_carry_the_parsed_fields(self):
         events = [{"id": "e1", "session_id": "s1", "connection_id": "c1", "role": "client", "source": "system", "level": "info",
-                   "event": "client_connected", "state": None, "code": None, "text": None, "at": datetime(2026, 10, 1, tzinfo=timezone.utc)}]
+                   "event": "client_connected", "state": None, "stage": None, "code": None, "text": None, "at": datetime(2026, 10, 1, tzinfo=timezone.utc)}]
         _, outcomes = classify.classify_session(events, {"c1": CASES[0][0]})
         self.assertEqual((outcomes[0]["user_agent"], outcomes[0]["browser_name"], outcomes[0]["os_version"]), (CASES[0][0], "Chrome", "10 or 11"))
 

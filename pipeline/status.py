@@ -1,14 +1,13 @@
-# status.py: prints what the pipeline has done (just status). Only reads, never changes anything. Used by pipeline/__main__.py status_command.
+"""Prints what the pipeline has done (just status). Only reads."""
 
 from pipeline import config, rules
 
-# Client connections by outcome.
 OUTCOMES_SQL = "SELECT outcome, count(*) FROM client_outcomes GROUP BY 1 ORDER BY 2 DESC"
 
-# Errors no specific rule names yet (still errors, still counted).
+# Errors that no rule names yet. They are counted as errors all the same.
 UNCATEGORIZED_SQL = "SELECT count(*), count(DISTINCT signature) FROM client_events WHERE kind = 'error' AND category = 'uncategorized'"
 
-# Sessions processed; sessions whose events changed or are new since (not ready yet, or waiting for the next run); sessions on older rules.
+# Three numbers: processed sessions, sessions that are new or changed since then, and sessions classified with other rules.
 SESSIONS_SQL = f"""
 SELECT (SELECT count(*) FROM processed_sessions),
        (SELECT count(*) FROM (SELECT session_id, count(*) AS events, max(recorded_at) AS last_event_at FROM {config.EVENTS_TABLE}
@@ -28,7 +27,7 @@ LIMIT 5
 """
 
 
-def show_status(conn):                                       # Prints outcomes, uncategorized errors, sessions waiting and the last 5 rounds. Called by status_command
+def show_status(conn):
     print("Client connections by outcome:")
     for outcome, connections in conn.execute(OUTCOMES_SQL).fetchall():
         print(f"  {outcome:<32} {connections:,}")

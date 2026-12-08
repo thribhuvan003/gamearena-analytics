@@ -6,15 +6,12 @@
 // device / OS / browser distribution adds up to the total, with its error counts and errors matching their lists. The error rules themselves are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { AGENT_DIMS, closePool, countCohort, getAgentErrors, getAgents, getErrors, getFamilies, getOverview, listCohort, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type Range } from "./queries.ts";
+import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getTypeDetail, GROUP_DIMS, listCohort, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type ErrorType, type Range } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 
 // The raw telemetry (its own connection, nothing through the pipeline) and the derived database (only for which sessions were classified).
-const EVENTS_TABLE = process.env.ANALYTICS_EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
-if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}$/.test(EVENTS_TABLE)) throw new Error("ANALYTICS_EVENTS_TABLE must be database.schema.table");
-const connection = { host: process.env.ANALYTICS_DB_HOST ?? "127.0.0.1", port: Number(process.env.ANALYTICS_DB_PORT ?? 26257), user: process.env.ANALYTICS_DB_USER ?? "root" };
-const raw = new pg.Client({ ...connection, database: EVENTS_TABLE.split(".")[0] });
-const derived = new pg.Client({ ...connection, database: process.env.ANALYTICS_DB_NAME ?? "gamearena_derived" });
+const raw = new pg.Client({ ...CONNECTION, database: EVENTS_TABLE.split(".")[0] });
+const derived = new pg.Client({ ...CONNECTION, database: DERIVED_DATABASE });
 const SOURCE_TABLE = EVENTS_TABLE.split(".").slice(1).join(".");
 let failures = 0;
 let checks = 0;
@@ -29,18 +26,20 @@ function check(label: string, actual: unknown, expected: unknown) {   // Records
 
 async function independent(range: Range) {   // From raw rows: client connections in classified sessions that started in the range, those with video, and those with a complete lifecycle. Called by verifyRange
   const { rows: processed } = await derived.query<{ id: string }>(`SELECT session_id::STRING AS id FROM processed_sessions`);
-  const { rows: all } = await raw.query<{ id: string; started: Date; video: boolean; complete: boolean; blip: boolean }>(`
+  const { rows: all } = await raw.query<{ id: string; started: Date; video: boolean; complete: boolean; short: boolean }>(`
     SELECT id, started, decoded IS NOT NULL AS video, coalesce(connected <= decoded AND decoded <= disconnected, false) AS complete,
-           coalesce(disconnected - connected <= INTERVAL '2 seconds', false) AS blip
+           coalesce(disconnected - connected <= INTERVAL '2 seconds', false) AS short
     FROM (SELECT connection_id::STRING AS id,
                  min(recorded_at) FILTER (WHERE event_type::STRING = 'client_connected') AS connected,
                  coalesce(min(recorded_at) FILTER (WHERE event_type::STRING = 'client_connected'), min(recorded_at)) AS started,
                  min(recorded_at) FILTER (WHERE source::STRING = 'client' AND payload->>'event' = 'media.first_decode') AS decoded,
-                 max(recorded_at) FILTER (WHERE event_type::STRING = 'client_disconnected') AS disconnected
+                 CASE WHEN max(recorded_at) FILTER (WHERE event_type::STRING IN ('client_connected', 'client_reconnected'))   -- connected again after its last disconnect: the end was not logged
+                           > max(recorded_at) FILTER (WHERE event_type::STRING = 'client_disconnected') THEN NULL
+                      ELSE max(recorded_at) FILTER (WHERE event_type::STRING = 'client_disconnected') END AS disconnected
           FROM ${SOURCE_TABLE}
           WHERE connection_role::STRING = 'client' AND connection_id IS NOT NULL AND session_id = ANY($1::UUID[])
           GROUP BY connection_id) t`, [processed.map((row) => row.id)]);
-  const rows = all.filter((row) => !row.blip);   // connected and finally disconnected within 2 seconds: not counted (pipeline/rules.py BLIP_SECONDS)
+  const rows = all.filter((row) => !row.short);   // connected and finally disconnected within 2 seconds: not counted (pipeline/rules.py SHORT_CONNECTION_SECONDS)
   const from = range.from ? Date.parse(range.from + "T00:00:00Z") : -Infinity;
   const to = range.to ? Date.parse(range.to + "T00:00:00Z") + 86_400_000 : Infinity;
   const inRange = rows.filter((row) => row.started.getTime() >= from && row.started.getTime() < to);
@@ -48,17 +47,22 @@ async function independent(range: Range) {   // From raw rows: client connection
   return { all: ids(() => true), video: ids((row) => row.video), complete: ids((row) => row.complete) };
 }
 
-async function drillDown(range: Range, cohort: Cohort, shown: string | number, label: string): Promise<Set<string>> {   // The number shown equals its list (paged to the end, no duplicates) and its link reopens the same list; returns the list's IDs. Called by verifyRange
+async function sameCount(range: Range, cohort: Cohort, shown: string | number, label: string): Promise<string> {   // The number shown equals its list's count, and its link reopens the same list; returns the count. Called by drillDown and verifySummary
   const back = toCohort(readView(href(range, cohortView(cohort)).query));
   check(`${label} link`, JSON.stringify(back), JSON.stringify(cohort));
   const count = await countCohort(range, cohort);
+  check(`${label} number vs count`, shown, count);
+  return count;
+}
+
+async function drillDown(range: Range, cohort: Cohort, shown: string | number, label: string): Promise<Set<string>> {   // The number shown equals its list (paged to the end, no duplicates) and its link reopens the same list; returns the list's IDs. Called by verifyRange
+  const count = await sameCount(range, cohort, shown, label);
   const seen: string[] = [];
   for (let page = 0; ; page++) {
     const rows = await listCohort(range, cohort, page);
     seen.push(...rows.map((row) => row.connection_id));
     if (rows.length < PAGE_SIZE) break;
   }
-  check(`${label} number vs count`, shown, count);
   check(`${label} list rows`, seen.length, count);
   check(`${label} list duplicates`, seen.length - new Set(seen).size, 0);
   return new Set(seen);
@@ -125,14 +129,61 @@ async function verifyRange(range: Range) {   // Every number on the page for one
     }
   }
 
+  await verifySummary(range, overview.total, anyErrors, ind);
+
   console.log(`Total ${overview.total} · clean ${overview.completed_without_errors} · video with errors ${overview.video_with_errors} · no video with errors ${overview.no_video_with_errors} · ${families.length} family rows, ${errors.length} error rows`);
 }
 
-async function main() {   // Runs the checks for all data, one sub-range and an empty range, then exits with the result. Called when the script starts
+async function verifySummary(range: Range, total: string, anyErrors: Set<string>, ind: Awaited<ReturnType<typeof independent>>) {   // The numbers of /summary: every type equals its list, no connection has two types, before and after video is complete, and days, durations and groups add up. Called by verifyRange
+  const sum = (values: (string | number)[]) => values.reduce<number>((all, value) => all + Number(value), 0);
+  const days = await getDayCounts(range);
+  const count = (type: ErrorType) => sum(days.filter((row) => row.type === type).map((row) => row.connections));
+  check("days add up to total", sum(days.map((row) => row.connections)), total);
+
+  const typed: string[] = [];
+  for (const type of ERROR_TYPES) {
+    const ids = await drillDown(range, { kind: "type", type }, count(type), `type ${type}`);
+    const detail = await getTypeDetail(range, type);
+    check(`type ${type} after video`, detail.after, sum(days.filter((row) => row.type === type).map((row) => row.after)));
+    check(`type ${type} messages over its total`, detail.messages.filter((message) => Number(message.connections) > ids.size).length, 0);
+    typed.push(...ids);
+  }
+  check("connections with two types", typed.length - new Set(typed).size, 0);
+  same("all types vs any error", new Set(typed), anyErrors);
+
+  const after = sum(days.map((row) => row.after));
+  const later = await drillDown(range, { kind: "when", after: true }, after, "error after video started");
+  const before = await drillDown(range, { kind: "when", after: false }, anyErrors.size - after, "error before video started");
+  check("errors after video without raw video", [...later].filter((id) => !ind.video.has(id)).length, 0);
+  same("before and after vs any error", new Set([...before, ...later]), anyErrors);
+
+  check("errors without a video start vs raw", sum(days.filter((row) => row.type !== null).map((row) => row.noVideo)), [...anyErrors].filter((id) => !ind.video.has(id)).length);
+
+  const durations = await getDurations(range);
+  check("durations total", sum(durations.counts.map((row) => row.connections)), total);
+  for (const type of ERROR_TYPES) {
+    const rows = durations.counts.filter((row) => row.type === type);
+    check(`durations of ${type}`, sum(rows.map((row) => row.connections)), count(type));
+    for (const lasted of DURATIONS) await sameCount(range, { kind: "type", type, lasted }, sum(rows.filter((row) => row.duration === lasted).map((row) => row.connections)), `${type} lasted ${lasted}`);
+  }
+
+  const groups = await getGroups(range);
+  for (const dim of GROUP_DIMS) {
+    const rows = groups.filter((group) => group.dim === dim);
+    check(`${dim} total`, sum(rows.map((group) => group.total)), total);
+    for (const type of ERROR_TYPES) {
+      check(`${type} ${dim} errors`, sum(rows.map((group) => group.errors[type])), count(type));
+      for (const { name, errors } of rows) await sameCount(range, { kind: "type", type, group: { dim, name } }, errors[type], `${type} ${dim} ${name}`);
+    }
+  }
+}
+
+async function main() {   // Runs the checks for all data, its last ten days and an empty range, then exits with the result. Called when the script starts
   await raw.connect();
   await derived.connect();
   await verifyRange({ from: null, to: null });
-  await verifyRange({ from: "2026-10-01", to: "2026-10-10" });
+  const { last } = await getDataDays();
+  if (last) await verifyRange({ from: new Date(Date.parse(last) - 9 * 86_400_000).toISOString().slice(0, 10), to: last });
   await verifyRange({ from: "2030-01-01", to: "2030-01-02" });
   await raw.end();
   await derived.end();

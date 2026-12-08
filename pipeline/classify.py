@@ -1,104 +1,169 @@
-# classify.py: the pipeline's logic, as pure functions (no database). One session's events in, two kinds of rows out:
-#   client_events  : every event of a client connection that is not plain info (errors, activity, warnings), its meaning and when it happened
-#   client_outcomes: one row per client connection: its milestones, whether it had errors, exactly one of five outcomes, and its
-#                    device, OS and browser from the user agent (pipeline/useragent.py)
-# Facts first: milestones and errors are recorded separately, then the outcome is read from them. Used by pipeline/__main__.py.
+"""Turns the events of one session into results. Pure functions, no database.
+
+For each client connection:
+  find_milestones   when it connected, showed its first video and disconnected
+  build_event_row   what each event means (rules.py)
+  summarize_errors  how many errors, which type, when the first one came
+  decide_outcome    exactly one of five outcomes
+
+A session can have several client connections (several players, or one player who came back).
+Each connection is judged only by its own events.
+"""
 
 from datetime import timedelta
 
 from pipeline import rules, useragent
 
-OUTCOMES = ("completed_without_errors", "video_with_errors", "video_incomplete_without_errors", "no_video_with_errors", "no_video_without_errors")
 
+def classify_session(events, user_agents):
+    """Return (client_events, client_outcomes) of one session: the rows for the two tables of the same name.
 
-def classify_session(events, user_agents=None):              # events: one session's events sorted by time; user_agents: {connection_id: user agent}. Returns (client_events, client_outcomes)
-    by_connection = {}
+    events: the session's events in time order. user_agents: {connection_id: user agent}.
+    """
+    events_by_connection = {}
     for event in events:
         if event["role"] == "client" and event["connection_id"] is not None:
-            by_connection.setdefault(event["connection_id"], []).append(event)
-    outcomes = {connection_id: milestones(connection_id, connection_events) for connection_id, connection_events in by_connection.items()}
-    outcomes = {connection_id: outcome for connection_id, outcome in outcomes.items() if not is_blip(outcome)}   # blips and their events are dropped
+            events_by_connection.setdefault(event["connection_id"], []).append(event)
 
-    client_events = []
-    for event in events:
-        row = event_row(event, outcomes.get(event["connection_id"]))
-        if row is not None:
-            client_events.append(row)
+    client_events, outcomes = [], []
+    for connection_id, connection_events in events_by_connection.items():
+        outcome = find_milestones(connection_id, connection_events)
+        if is_too_short(outcome):   # neither the connection nor its events are stored
+            continue
+        event_rows = [build_event_row(event) for event in connection_events]
+        event_rows = [row for row in event_rows if row is not None]
+        error_rows = [row for row in event_rows if row["kind"] == "error"]
+        user_agent = user_agents.get(connection_id)
 
-    for outcome in outcomes.values():
-        add_errors(outcome, [row for row in client_events if row["connection_id"] == outcome["connection_id"]])
-        outcome["user_agent"] = (user_agents or {}).get(outcome["connection_id"])
-        outcome.update(useragent.parse(outcome["user_agent"]))   # device, OS and browser, parsed once here
-    mark_possible_rejoins(list(outcomes.values()))
-    return client_events, list(outcomes.values())
+        outcome.update(summarize_errors(error_rows))
+        outcome["lifecycle_complete"] = is_lifecycle_complete(outcome)
+        outcome["outcome"] = decide_outcome(outcome)
+        outcome["user_agent"] = user_agent
+        outcome.update(useragent.parse(user_agent))
+        client_events += event_rows
+        outcomes.append(outcome)
+    mark_possible_rejoins(outcomes)
+    return client_events, outcomes
 
 
-def milestones(connection_id, events):                       # What actually happened to one connection: connected, ICE gathering complete, first video, disconnected
-    def times(name, source=None):                            # times of one event name, optionally from one source only
-        return [e["at"] for e in events if e["event"] == name and (source is None or e["source"] == source)]
+def find_milestones(connection_id, events):
+    """Return when the connection connected, gathered ICE, showed its first video and disconnected. None = not logged."""
+    def times_of(name, source=None):
+        return [event["at"] for event in events if event["event"] == name and source in (None, event["source"])]
 
-    connected, disconnected = times("client_connected"), times("client_disconnected")
-    ice, decoded = times("ice.gathering.complete", "client"), times("media.first_decode", "client")
+    connected = times_of("client_connected")
+    reconnected = times_of("client_reconnected")
+    ice_gathered = times_of("ice.gathering.complete", source="client")
+    first_decode = times_of("media.first_decode", source="client")
     return {
         "connection_id": connection_id,
         "session_id": events[0]["session_id"],
-        "started_at": connected[0] if connected else events[0]["at"],   # for the date filter only; never proves a connection
+        "started_at": connected[0] if connected else events[0]["at"],   # only for the date filter
         "connected_at": connected[0] if connected else None,
-        "ice_gathered_at": ice[0] if ice else None,
-        "video_at": decoded[0] if decoded else None,
-        "disconnected_at": max(disconnected) if disconnected else None,
-        "client_sent": any(e["source"] == "client" for e in events),
-        "reconnects": len(times("client_reconnected")),
+        "ice_gathered_at": ice_gathered[0] if ice_gathered else None,
+        # Logged once per connection. The telemetry never says when video stops or resumes.
+        "video_at": first_decode[0] if first_decode else None,
+        "disconnected_at": find_final_disconnect(connected + reconnected, times_of("client_disconnected")),
+        "client_sent": any(event["source"] == "client" for event in events),
+        # The WebSocket came back. That does not confirm that video came back too.
+        "reconnects": len(reconnected),
         "possible_rejoin_of": None,
     }
 
 
-def is_blip(outcome):                                        # Connected and finally disconnected within BLIP_SECONDS: a connect/disconnect blip, not a real connection
-    connected, disconnected = outcome["connected_at"], outcome["disconnected_at"]
-    return connected is not None and disconnected is not None and disconnected - connected <= timedelta(seconds=rules.BLIP_SECONDS)
+def find_final_disconnect(connect_times, disconnect_times):
+    """Return the last disconnect, or None when the client connected again after it: its real end was not logged."""
+    if not disconnect_times:
+        return None
+    last_disconnect = max(disconnect_times)
+    if connect_times and max(connect_times) > last_disconnect:
+        return None
+    return last_disconnect
 
 
-def event_row(event, outcome):                               # One client_events row, or None for info events and events that belong to no client connection
-    meaning = rules.meaning(event)
-    if outcome is None or meaning.kind == "info":
+def is_too_short(outcome):
+    """True when the final disconnect came within SHORT_CONNECTION_SECONDS of the connect."""
+    if outcome["connected_at"] is None or outcome["disconnected_at"] is None:
+        return False
+    return outcome["disconnected_at"] - outcome["connected_at"] <= timedelta(seconds=rules.SHORT_CONNECTION_SECONDS)
+
+
+def build_event_row(event):
+    """Return the client_events row of an event, or None for plain information, which is not stored."""
+    meaning = rules.classify_event(event)
+    if meaning.kind == "info":
         return None
     return {
-        "id": event["id"], "session_id": event["session_id"], "connection_id": event["connection_id"], "recorded_at": event["at"],
-        "source": event["source"], "level": event["level"], "event": event["event"], "stage": event.get("stage"),
-        "kind": meaning.kind, "event_family": meaning.family, "category": meaning.category, "signature": rules.signature(event),
+        "id": event["id"],
+        "session_id": event["session_id"],
+        "connection_id": event["connection_id"],
+        "recorded_at": event["at"],
+        "source": event["source"],
+        "level": event["level"],
+        "event": event["event"],
+        "stage": event["stage"],
+        "kind": meaning.kind,
+        "event_family": meaning.family,
+        "category": meaning.category,
+        "signature": rules.build_error_signature(event),
     }
 
 
-def add_errors(outcome, rows):                               # Adds has_errors, error_count, lifecycle_complete, pattern and the one outcome from the connection's classified events
-    errors = [row for row in rows if row["kind"] == "error"]
-    outcome["has_errors"] = bool(errors)
-    outcome["error_count"] = len(errors)
-    outcome["lifecycle_complete"] = lifecycle_complete(outcome)
-    outcome["pattern"] = " > ".join(dict.fromkeys(error_name(row) for row in errors))
-    outcome["outcome"] = outcome_of(outcome["video_at"] is not None, outcome["has_errors"], outcome["lifecycle_complete"])
+def summarize_errors(error_rows):
+    """Return the error columns of one connection. error_rows: its errors in time order.
+
+    Errors logged after the disconnect count too.
+    first_error_at is the first error of any type; error_type is the strongest type, so the two can be different errors.
+    """
+    if not error_rows:
+        return {"has_errors": False, "error_count": 0, "error_type": None, "error_type_at": None, "first_error_at": None, "pattern": ""}
+    strongest = min(error_rows, key=lambda row: rules.error_rank(row["event"]))   # min keeps the first one when several are equally strong
+    names_once_each = dict.fromkeys(error_name(row) for row in error_rows)        # in the order they first came
+    return {
+        "has_errors": True,
+        "error_count": len(error_rows),
+        "error_type": rules.ERROR_TYPES[rules.error_rank(strongest["event"])].name,
+        "error_type_at": strongest["recorded_at"],
+        "first_error_at": error_rows[0]["recorded_at"],
+        "pattern": " > ".join(names_once_each),
+    }
 
 
-def lifecycle_complete(outcome):                             # Actual client_connected, first decode and final disconnect, in that order
-    times = (outcome["connected_at"], outcome["video_at"], outcome["disconnected_at"])
-    return None not in times and times[0] <= times[1] <= times[2]
+def error_name(row):
+    """Return the error's category, or "<family>_error" when no rule names it."""
+    if row["category"] == rules.UNCATEGORIZED:
+        return f"{row['event_family']}_error"
+    return row["category"]
 
 
-def outcome_of(video, has_errors, complete):                 # The one outcome: video or not first, then errors, then (with video, no errors) a complete lifecycle
-    if video:
-        if has_errors:
-            return "video_with_errors"
-        return "completed_without_errors" if complete else "video_incomplete_without_errors"
-    return "no_video_with_errors" if has_errors else "no_video_without_errors"
+def is_lifecycle_complete(outcome):
+    """True when connect, first video and final disconnect were all logged, in that order."""
+    connected, video, disconnected = outcome["connected_at"], outcome["video_at"], outcome["disconnected_at"]
+    if connected is None or video is None or disconnected is None:
+        return False
+    return connected <= video <= disconnected
 
 
-def error_name(row):                                         # The error's category, or "<family>_error" when no specific rule names it
-    return row["category"] if row["category"] != rules.UNCATEGORIZED else f"{row['event_family']}_error"
+def decide_outcome(outcome):
+    """Return the one outcome of a connection: first by video, then by errors, then by a complete lifecycle."""
+    if outcome["video_at"] is None:
+        return "no_video_with_errors" if outcome["has_errors"] else "no_video_without_errors"
+    if outcome["has_errors"]:
+        return "video_with_errors"
+    return "completed_without_errors" if outcome["lifecycle_complete"] else "video_incomplete_without_errors"
 
 
-def mark_possible_rejoins(outcomes):                         # A connection starting within REJOIN_WITHIN seconds of another one in its session disconnecting is a possible rejoin of it (a guess from timing)
-    gap = timedelta(seconds=rules.REJOIN_WITHIN)
+def mark_possible_rejoins(outcomes):
+    """Note when a connection started shortly after another one in its session ended.
+
+    Only a guess from timing. It can also be another person joining.
+    """
+    longest_gap = timedelta(seconds=rules.REJOIN_WITHIN_SECONDS)
     for outcome in outcomes:
-        earlier = [o for o in outcomes if o is not outcome and o["disconnected_at"] is not None
-                   and outcome["started_at"] - gap <= o["disconnected_at"] <= outcome["started_at"]]
-        if earlier:
-            outcome["possible_rejoin_of"] = max(earlier, key=lambda o: o["disconnected_at"])["connection_id"]
+        started = outcome["started_at"]
+        just_ended = [other for other in outcomes
+                      if other is not outcome
+                      and other["disconnected_at"] is not None
+                      and started - longest_gap <= other["disconnected_at"] <= started]
+        if just_ended:
+            outcome["possible_rejoin_of"] = max(just_ended, key=lambda other: other["disconnected_at"])["connection_id"]

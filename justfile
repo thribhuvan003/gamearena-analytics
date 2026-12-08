@@ -48,9 +48,13 @@ check:
     {{python}} -c "from pipeline.config import check_local_docker; check_local_docker(check_source=True)"
     {{db}} < database/check.sql
 
-# The five outcomes, errors by family, error patterns and unlinked errors
+# The five outcomes, errors by family and error patterns
 report:
     {{db}} < database/reports/report.sql
+
+# Questions to look into: when failures come, errors by system, mixed errors, retries, bad days, missing data (only reads)
+investigate:
+    {{db}} < database/reports/investigate.sql
 
 # Unit tests for the pipeline rules and classification (no database needed)
 test:

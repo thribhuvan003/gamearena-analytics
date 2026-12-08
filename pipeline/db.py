@@ -1,14 +1,16 @@
-# db.py: the only place that opens a database connection. Used by pipeline/__main__.py.
+"""Opens the connection to the derived database."""
 
 import psycopg
 
 from pipeline import config
 
 
-def connect():                                               # Opens a connection to the derived database (TLS and query timeout from config). Called by run_command and status_command
-    extra = {"sslrootcert": config.DB_SSLROOTCERT} if config.DB_SSLROOTCERT else {}
+def connect():
+    optional = {}
+    if config.DB_SSLROOTCERT:
+        optional["sslrootcert"] = config.DB_SSLROOTCERT
     if config.STATEMENT_TIMEOUT_SECONDS:
-        extra["options"] = f"-c statement_timeout={config.STATEMENT_TIMEOUT_SECONDS}s"
+        optional["options"] = f"-c statement_timeout={config.STATEMENT_TIMEOUT_SECONDS}s"
     return psycopg.connect(
         host=config.DB_HOST,
         port=config.DB_PORT,
@@ -17,5 +19,5 @@ def connect():                                               # Opens a connectio
         password=config.DB_PASSWORD,
         sslmode=config.DB_SSLMODE,
         connect_timeout=5,
-        **extra,
+        **optional,
     )

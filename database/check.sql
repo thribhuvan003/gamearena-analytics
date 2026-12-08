@@ -2,31 +2,48 @@
 -- and compares. Every *_missing, *_extra and *_wrong must be 0. Run in the derived database. The raw table below is the default
 -- ANALYTICS_EVENTS_TABLE (and gamearena_source.public.session_client_connections the default ANALYTICS_CONNECTIONS_TABLE), change them
 -- here if yours differ. The error test here is written separately from pipeline/rules.py on purpose: an error is level error, a 'failed'
--- state, or the server's close 1006 / i/o timeout; except ICE candidate errors (701, a warning) and the app's '400 Session has ended'
+-- state, an event named .failure, .error, .exhausted or .failed, or the server's close 1006 / i/o timeout; except ICE candidate errors (701, a warning) and the app's '400 Session has ended'
 -- (logged after the session was already over). A connection whose client_connected and final client_disconnected are at most 2 seconds
--- apart is a blip: not stored, so not expected here either.
+-- apart is too short: not stored, so not expected here either. The final disconnect is the last one, unless the client connected again after it.
 
--- Check 1, connections: one outcome per client connection in a processed session, its milestones, its error flag and its outcome.
-WITH ev AS (
+-- Check 1, connections: one outcome per client connection in a processed session, its milestones, its errors, its error type and its outcome.
+WITH logged AS (
     SELECT e.connection_id, e.session_id, e.recorded_at AS t, e.source::TEXT AS source, e.level::TEXT AS level,
            coalesce(e.payload->>'event', e.event_type::TEXT) AS event, coalesce(e.payload->>'state', '') AS state, lower(coalesce(e.message, '')) AS message,
-           lower(coalesce(e.payload->>'reason', e.payload->>'errorText', e.message, '')) AS text
+           lower(coalesce(e.payload->>'reason', e.payload->>'errorText', e.message, '')) AS text, coalesce(e.payload->>'code', e.payload->>'errorCode', '') AS code
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN processed_sessions p ON p.session_id = e.session_id
     WHERE e.connection_role::TEXT = 'client' AND e.connection_id IS NOT NULL
 ),
-conn AS (
+ev AS (
+    SELECT *, (level = 'error' OR state = 'failed' OR event LIKE '%.failure' OR event LIKE '%.error' OR event LIKE '%.exhausted' OR event LIKE '%.failed'
+               OR (event = 'ws_error' AND (message LIKE '%close 1006%' OR message LIKE '%i/o timeout%')))
+              AND event <> 'ice.candidate.error'
+              AND NOT (event IN ('pipeline.connect.failure', 'pipeline.connection.dropped') AND code = '400' AND text LIKE '%session has ended%') AS bad
+    FROM logged
+),
+times AS (
     SELECT connection_id,
+           min(t) AS first_event_at,
            min(t) FILTER (WHERE event = 'client_connected') AS connected_at,
+           min(t) FILTER (WHERE event = 'ice.gathering.complete' AND source = 'client') AS ice_gathered_at,
+           max(t) FILTER (WHERE event IN ('client_connected', 'client_reconnected')) AS last_connect,
            min(t) FILTER (WHERE event = 'media.first_decode' AND source = 'client') AS video_at,
-           max(t) FILTER (WHERE event = 'client_disconnected') AS disconnected_at,
-           coalesce(bool_or((level = 'error' OR state = 'failed'
-                             OR (event = 'ws_error' AND (message LIKE '%close 1006%' OR message LIKE '%i/o timeout%')))
-                            AND event <> 'ice.candidate.error'
-                            AND NOT (event LIKE 'pipeline.%' AND text LIKE '%session has ended%')), false) AS has_errors
+           max(t) FILTER (WHERE event = 'client_disconnected') AS last_disconnect,
+           count(*) FILTER (WHERE bad) AS error_count,
+           min(t) FILTER (WHERE bad) AS first_error_at,
+           min(t) FILTER (WHERE bad AND event = 'webrtc.connection.state') AS webrtc_at,
+           min(t) FILTER (WHERE bad AND event = 'ice.connection.state') AS ice_at,
+           min(t) FILTER (WHERE bad AND event = 'ws_error') AS ws_at
     FROM ev
     GROUP BY connection_id
-    HAVING NOT coalesce(max(t) FILTER (WHERE event = 'client_disconnected') - min(t) FILTER (WHERE event = 'client_connected') <= INTERVAL '2 seconds', false)
+),
+conn AS (
+    SELECT *, error_count > 0 AS has_errors, coalesce(webrtc_at, ice_at, ws_at, first_error_at) AS error_type_at,
+           CASE WHEN webrtc_at IS NOT NULL THEN 'webrtc.connection.state · failed' WHEN ice_at IS NOT NULL THEN 'ice.connection.state · failed'
+                WHEN ws_at IS NOT NULL THEN 'ws_error' WHEN first_error_at IS NOT NULL THEN 'other errors' END AS error_type
+    FROM (SELECT *, CASE WHEN last_connect > last_disconnect THEN NULL ELSE last_disconnect END AS disconnected_at FROM times)
+    WHERE NOT coalesce(disconnected_at - connected_at <= INTERVAL '2 seconds', false)
 ),
 expected AS (
     SELECT *, CASE WHEN video_at IS NOT NULL AND has_errors THEN 'video_with_errors'
@@ -39,9 +56,12 @@ expected AS (
 SELECT count(*) AS client_connections,
        count(*) FILTER (WHERE o.connection_id IS NULL) AS outcomes_missing,
        (SELECT count(*) FROM client_outcomes x WHERE NOT EXISTS (SELECT 1 FROM conn WHERE conn.connection_id = x.connection_id)) AS outcomes_extra,
-       count(*) FILTER (WHERE o.connected_at IS DISTINCT FROM c.connected_at OR o.video_at IS DISTINCT FROM c.video_at
+       count(*) FILTER (WHERE o.started_at IS DISTINCT FROM coalesce(c.connected_at, c.first_event_at) OR o.ice_gathered_at IS DISTINCT FROM c.ice_gathered_at
+                          OR o.connected_at IS DISTINCT FROM c.connected_at OR o.video_at IS DISTINCT FROM c.video_at
                           OR o.disconnected_at IS DISTINCT FROM c.disconnected_at) AS milestones_wrong,
-       count(*) FILTER (WHERE o.has_errors IS DISTINCT FROM c.has_errors) AS has_errors_wrong,
+       count(*) FILTER (WHERE o.has_errors IS DISTINCT FROM c.has_errors OR o.error_count IS DISTINCT FROM c.error_count) AS errors_wrong,
+       count(*) FILTER (WHERE o.error_type IS DISTINCT FROM c.error_type OR o.error_type_at IS DISTINCT FROM c.error_type_at
+                          OR o.first_error_at IS DISTINCT FROM c.first_error_at) AS error_type_wrong,
        count(*) FILTER (WHERE o.outcome IS DISTINCT FROM c.outcome) AS outcome_wrong
 FROM expected c
 LEFT JOIN client_outcomes o ON o.connection_id = c.connection_id;
@@ -57,13 +77,17 @@ WITH raw AS (
     SELECT e.id
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN processed_sessions p ON p.session_id = e.session_id
-    WHERE e.connection_id IS NOT NULL AND e.connection_role::TEXT = 'client' AND (e.level::TEXT IN ('warn', 'error') OR e.payload->>'state' = 'failed')
-      AND e.connection_id NOT IN (   -- blips (connected and finally disconnected within 2 seconds) are not stored
+    WHERE e.connection_id IS NOT NULL AND e.connection_role::TEXT = 'client' 
+      AND (e.level::TEXT IN ('warn', 'error') OR e.payload->>'state' = 'failed' OR e.payload->>'event' LIKE '%.failure' OR e.payload->>'event' LIKE '%.error'
+           OR e.payload->>'event' LIKE '%.exhausted' OR e.payload->>'event' LIKE '%.failed')
+      AND e.connection_id NOT IN (   -- too short (connected and finally disconnected within 2 seconds): not stored
           SELECT b.connection_id FROM gamearena_analytics.public.session_telemetry_events b
           JOIN processed_sessions bp ON bp.session_id = b.session_id
           WHERE b.connection_role::TEXT = 'client' AND b.connection_id IS NOT NULL
           GROUP BY b.connection_id
           HAVING max(b.recorded_at) FILTER (WHERE b.event_type::TEXT = 'client_disconnected')
+                 >= max(b.recorded_at) FILTER (WHERE b.event_type::TEXT IN ('client_connected', 'client_reconnected'))
+             AND max(b.recorded_at) FILTER (WHERE b.event_type::TEXT = 'client_disconnected')
                  - min(b.recorded_at) FILTER (WHERE b.event_type::TEXT = 'client_connected') <= INTERVAL '2 seconds')
 )
 SELECT count(*) AS raw_events,
