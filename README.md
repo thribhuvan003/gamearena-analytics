@@ -14,7 +14,7 @@ raw telemetry (read-only)  ──►  pipeline/ (Python)  ──►  derived tab
 You need:
 
 - Python 3.13, Node.js 22.18 or newer, Docker and [`just`](https://github.com/casey/just)
-- a local CockroachDB container named `cockroachdb`, with the port 26257 open
+- a local CockroachDB container named `cockroachdb`, **version 26.3 or newer**, with the port 26257 open
 - the GameArena telemetry restored in it: `gamearena_analytics` (events) and `gamearena_source` (connections, for the user agents). The repository contains no telemetry data.
 
 Run every command from the repository root.
@@ -27,6 +27,7 @@ npm ci
 
 just setup      # create the gamearena_derived database and its tables (safe to run again)
 just test       # unit tests (no database)
+just test-db    # the whole pipeline on a small test database
 just run        # classify every session that is ready
 just status     # outcomes, errors no rule names yet, sessions waiting, last rounds
 just check      # works the results out again in SQL and compares: every missing / extra / wrong must be 0
@@ -42,31 +43,42 @@ just dev        # terminal 2: the dashboard at http://127.0.0.1:3000 (starts Doc
 
 ## Commands
 
+Daily use and checks. None of these deletes results:
+
 | Command | What it does |
 | --- | --- |
 | `just setup` | Create the derived database and tables (safe to run again) |
 | `just run` | Classify the sessions that are ready (new, changed, or on older rules), once |
 | `just live` | Run the pipeline continuously (it also compares every session when it starts and once a day, like `just reconcile`) |
 | `just reconcile` | Compare every session with what was saved (finds late events with old timestamps), then classify the changed ones |
-| `just reset` / `just rebuild` | Drop the four derived tables (derived database only) / drop, create and classify everything again |
-| `just status` | Outcomes, errors no rule names yet, sessions waiting, last rounds |
+| `just status` | Outcomes, errors no rule names yet, sessions ready or still open, last rounds |
 | `just check` | Work the results out again from the raw telemetry in SQL and compare |
 | `just report` | Outcomes, errors by family and error patterns in the terminal |
 | `just investigate` | Questions to look into: when failures come, errors by system, mixed errors, retries, bad days, missing data. Only reads, and has no effect on the rules |
 | `just test` | Unit tests for the rules and classification |
+| `just test-db` | Run the whole pipeline on two new test databases with random names, check the saved rows, delete the two databases. Takes about half a minute |
 | `just install` / `just dev` | Install Node dependencies / start the dashboard (`npm run dev`; it first starts Docker Desktop and the `cockroachdb` container if they are off, and waits for the database) |
 | `just verify` / `just typecheck` | Compare the dashboard's numbers with their lists and the raw telemetry / check the types |
 | `npm run build` / `npm run test:auth` | Production build / tests for the sign-in rules |
 
-Run only one pipeline at a time. The pipeline writes only to its own database (`gamearena_derived`), reads only `ANALYTICS_*` settings, and refuses to use the source database for its tables.
+Maintenance. **These delete the derived tables**, never the raw telemetry:
+
+| Command | What it does |
+| --- | --- |
+| `just reset` | Drop the four derived tables. The dashboard is empty until `just setup` and `just run` |
+| `just rebuild` | Drop them, create them again and classify every session |
+
+**Only one pipeline runs at a time.** A round holds a lock in the database and checks it again before every batch. A second `just run` stops with "Another pipeline is running", a second `just live` waits. If the connection with the lock is lost, the round stops before the next batch. The lock is `pg_try_advisory_xact_lock`, which CockroachDB has since 26.3 (there it is a [preview feature](https://docs.cockroachlabs.com/docs/releases/v26.3)).
+
+The pipeline writes only to its own database (`gamearena_derived`), reads only `ANALYTICS_*` settings, and refuses to use the source database for its tables.
 
 ## How the pipeline works
 
 Each round (every `ANALYTICS_WAIT_SECONDS`):
 
-1. Find sessions that are **ready** and **new or changed**. Ready = sent `session_ended` and quiet for `ANALYTICS_SETTLE_MINUTES` (10), or quiet for `ANALYTICS_INACTIVE_HOURS` (2), in data time (the newest recorded event). Changed = its event count, newest event or rules version differs from what was saved. A round looks at sessions with events in the last `ANALYTICS_LOOKBACK_HOURS` (24) plus every session classified with older rules. `just reconcile` looks at every session, which finds a late event recorded with an old timestamp. `just live` does the same when it starts and every `ANALYTICS_RECONCILE_HOURS` (24); if you only use `just run`, run `just reconcile` about once a day.
+1. Find sessions that are **ready** and **new or changed**. Ready = sent `session_ended` and quiet for `ANALYTICS_SETTLE_MINUTES` (10), or quiet for `ANALYTICS_INACTIVE_HOURS` (2), by the database's clock. So the last sessions are classified too when no new telemetry arrives, and in a restored backup a session that was still open counts as inactive. An event with a future date is left out until that time. Changed = its event count, newest event or rules version differs from what was saved. A round looks at sessions with events in the last `ANALYTICS_LOOKBACK_HOURS` (24) plus every session classified with older rules. `just reconcile` looks at every session, which finds a late event recorded with an old timestamp. `just live` does the same when it starts and every `ANALYTICS_RECONCILE_HOURS` (24); if you only use `just run`, run `just reconcile` about once a day.
 2. Read every event of those sessions (client, host and the session itself) in time order and classify them (`pipeline/classify.py`).
-3. Replace those sessions' rows in one transaction per batch, so reprocessing never duplicates. Each round is a row in `pipeline_rounds`.
+3. Replace those sessions' rows in one transaction per batch, so reprocessing never duplicates. An event that arrives meanwhile makes the session differ from what was saved, so a later round classifies it again. Each round is a row in `pipeline_rounds`.
 
 After a change of results in `pipeline/rules.py`, `pipeline/classify.py` or `pipeline/useragent.py`, raise `RULES_VERSION`: the next run classifies every session again. After pulling a version with new columns, run `just setup` first (safe on existing tables). The source has no change-tracking column, so three changes are not noticed: an edit that keeps a session's event count and newest time the same, a session deleted completely, and a user agent that arrives after its session was classified. Run `just rebuild` after such changes (it keeps only what is still in the source).
 
@@ -77,9 +89,9 @@ After a change of results in `pipeline/rules.py`, `pipeline/classify.py` or `pip
 | Meaning | Events | Why |
 | --- | --- | --- |
 | Error | ICE / WebRTC state `failed` (any level), server `ws_error` close 1006 and i/o timeout, pipeline connect failures and drops, decode errors, retries exhausted | Explicit failures. A recovered failure is still an error. |
-| Warning | `ice.candidate.error` (701: STUN host lookup failed, STUN binding or TURN allocate timed out) | One candidate failing; the connection can still work. A real ICE failure is logged as `ice.connection.state` failed |
-| Activity | `ws.disconnect`, `ws.reconnect.attempt`, ICE / WebRTC `disconnected`, server "use of closed network connection" | Reconnects and normal closes; a real failure is logged separately |
-| Activity | App report `400 · Session has ended` | Checked against the data: always logged after the host had ended the session (Not in use / Device deleted) and after the connection's own disconnect; never a kick |
+| Warning | `ice.candidate.error` (701: STUN host lookup failed, STUN binding or TURN allocate timed out) | One candidate failing; the connection can still work. `ice.connection.state` failed is counted separately |
+| Activity | `ws.disconnect`, `ws.reconnect.attempt`, ICE / WebRTC `disconnected`, server "use of closed network connection" | Reconnects and closes, at any level. A logged failure is counted separately |
+| Activity | App report `400 · Session has ended` | Agreed as not an error. In the telemetry of 2026-10-17 all 41 came after the session had ended. `just check` counts any that come earlier |
 | Fallback | No rule matches: a `failed` state, an event ending `.failure` / `.error` / `.exhausted` / `.failed`, or level error is an **error** (`uncategorized`, family from its name); any other warning is a warning; info is a fact | A new kind of failure is never hidden, and a new info event is never an error |
 
 Every error is shown as it was logged: its `code · message` from the payload (e.g. `415 · Decode error: host might be sending different codec stream`), or `event · state` when there is no message (e.g. `webrtc.connection.state · failed`). App reports (`pipeline.connect.failure`, `pipeline.connection.dropped`) are grouped by their code alone (`500`, `400`); each one's full message is in the connection's raw timeline. Only IP addresses, IDs and numbers of 5 or more digits are masked, so the same error groups together. Families: WebRTC (including ICE, part of the same connection), WebSocket, media, taken from the event name (`webrtc.` / `ice.`, `ws`, `media.`). An app report (`pipeline.connect.failure`, `pipeline.connection.dropped`) goes to the family its message starts with (`WebSocket initialization failed: …` is WebSocket, `WebRTC connection failed` is WebRTC). A message that names neither (`System info stage failed: …`) is **Uncategorized**. Every error is in exactly one family (`just check` checks it). The rules' category names (`pipeline/rules.py`) are internal: they decide what is an error and its family, and are never shown.
@@ -88,7 +100,7 @@ Every error is shown as it was logged: its `code · message` from the payload (e
 
 - **Milestones**, actual events only: connected (`client_connected`), ICE gathering complete (`ice.gathering.complete`, which does not prove connectivity), first video decoded (`media.first_decode`), final disconnect (last `client_disconnected`; unknown when the client connected again after it, because then its real end was not logged).
 - **Errors**: every error of the connection from any source (client, host or server), at any time, including after the disconnect, with the client's stage when it happened.
-- **One error type** (`error_type`), by priority so the types add up: WebRTC failed, ICE failed, `ws_error`, other (`ERROR_TYPES` in `rules.py`). A priority, not a proven cause; every error stays stored. With it: when that type was first logged (`error_type_at`) and when any error was (`first_error_at`).
+- **One error type** (`error_type`), by priority so the types add up: WebRTC failed, ICE failed, `ws_error`, other (`ERROR_TYPES` in `rules.py`). Only a `failed` state is WebRTC or ICE failed; another state logged as an error is in other. A priority, not a proven cause; every error stays stored. With it: when that type was first logged (`error_type_at`) and when any error was (`first_error_at`).
 - **One outcome**:
 
 | Video decoded | Errors | Connected → decoded → disconnected, in order | Outcome |
@@ -102,7 +114,7 @@ Every error is shown as it was logged: its `code · message` from the payload (e
 - **How long it lasted**: connect to final disconnect, shown for every connection in the lists and on its page, and as a median for each no-video, no-error step (e.g. connections with no client events at all typically last about 11 s).
 - **Patterns**: error categories in first-seen order, reconnects, and a *possible* rejoin (it started within 10 s of another connection in its session disconnecting, a guess from timing).
 
-**Connection level only:** events with no connection ID are not stored or shown.
+**Connection level only:** events with no connection ID are not stored or shown, and are never given to another connection. In the telemetry of 2026-10-17 that includes 1,079 connect failures (858 from clients, 221 from hosts).
 
 **Very short connections are dropped:** a connection whose `client_connected` and final `client_disconnected` are 2 seconds or less apart (`SHORT_CONNECTION_SECONDS` in `rules.py`) is not stored or counted, nor are its events. In the data of 2026-10-17 that is 113 connections; none got video and 5 had an error.
 
@@ -157,7 +169,15 @@ Then `npm run auth:migrate` creates the login tables (safe to run again) and `np
 | `ANALYTICS_SETTLE_MINUTES` / `ANALYTICS_INACTIVE_HOURS` / `ANALYTICS_LOOKBACK_HOURS` / `ANALYTICS_RECONCILE_HOURS` | `10` / `2` / `24` / `24` | pipeline |
 | `ANALYTICS_STATEMENT_TIMEOUT_SECONDS` | `600` | pipeline |
 
-The local defaults use an insecure local cluster. Use restricted credentials and TLS anywhere else. `database/check.sql` and the reports name the default source tables; edit them if `ANALYTICS_EVENTS_TABLE` or `ANALYTICS_CONNECTIONS_TABLE` differs.
+The local defaults use an insecure local cluster. Anywhere else use TLS and a user that can only read the raw telemetry. These rights are enough for the pipeline (`just test-db` runs it with them). An administrator runs `database/setup.sql`:
+
+```sql
+GRANT SELECT ON TABLE gamearena_analytics.public.session_telemetry_events,
+    gamearena_source.public.session_client_connections TO your_pipeline_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE gamearena_derived.public.* TO your_pipeline_user;
+```
+
+`database/check.sql` and the reports name the default source tables; edit them if `ANALYTICS_EVENTS_TABLE` or `ANALYTICS_CONNECTIONS_TABLE` differs.
 
 ## Project structure
 
@@ -168,9 +188,9 @@ pipeline/            Python: reads raw telemetry, writes the derived tables
   classify.py          one session's events -> client_outcomes + client_events (no database)
   useragent.py         user agent -> device, operating system and browser
   read.py              which sessions are ready and new or changed, and their events
-  store.py             replaces a session's rows in one transaction; round history
+  store.py             replaces a session's rows in one transaction; round history; the lock
   status.py, config.py, db.py
-  tests/               unit tests for rules, classification and user agents
+  tests/               unit tests (test_*.py) and tests with a database (database_tests.py)
 database/
   setup.sql            client_outcomes, client_events, processed_sessions, pipeline_rounds
   check.sql            works the results out again from the raw telemetry and compares
@@ -194,6 +214,7 @@ justfile             every command
 | `column ... does not exist` | The tables are from an older version: `just setup`, then `just run` |
 | `relation ... does not exist` | `just setup` was not run, or `ANALYTICS_EVENTS_TABLE` / `ANALYTICS_CONNECTIONS_TABLE` name the wrong tables |
 | A new session is missing | It may still be open: a session counts 10 minutes after it ended, or after 2 quiet hours. `just status` shows how many wait |
+| `Another pipeline is running` | Stop the other `just run` or `just live`, or wait until it is done |
 | `The database asked to try this batch again` | Normal when something else uses the tables. The batch is tried up to 5 times |
 | The dashboard shows old or other data | An old server may still run on port 3000, perhaps with other `ANALYTICS_*` settings. Stop it and run `just dev` again |
 | 503 on every page | A sign-in setting is missing, see [Sign-in](#sign-in-better-auth-google) |

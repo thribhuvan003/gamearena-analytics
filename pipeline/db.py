@@ -1,4 +1,4 @@
-"""Opens the connection to the derived database."""
+"""Open connections to the derived database."""
 
 import psycopg
 
@@ -6,11 +6,14 @@ from pipeline import config
 
 
 def connect():
+    """Open a database connection with the configured settings."""
     optional = {}
     if config.DB_SSLROOTCERT:
         optional["sslrootcert"] = config.DB_SSLROOTCERT
     if config.STATEMENT_TIMEOUT_SECONDS:
-        optional["options"] = f"-c statement_timeout={config.STATEMENT_TIMEOUT_SECONDS}s"
+        timeout = f"{config.STATEMENT_TIMEOUT_SECONDS}s"
+        optional["options"] = f"-c statement_timeout={timeout}"
+
     return psycopg.connect(
         host=config.DB_HOST,
         port=config.DB_PORT,

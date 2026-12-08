@@ -37,7 +37,7 @@ async function independent(range: Range) {   // From raw rows: client connection
                            > max(recorded_at) FILTER (WHERE event_type::STRING = 'client_disconnected') THEN NULL
                       ELSE max(recorded_at) FILTER (WHERE event_type::STRING = 'client_disconnected') END AS disconnected
           FROM ${SOURCE_TABLE}
-          WHERE connection_role::STRING = 'client' AND connection_id IS NOT NULL AND session_id = ANY($1::UUID[])
+          WHERE connection_role::STRING = 'client' AND connection_id IS NOT NULL AND session_id = ANY($1::UUID[]) AND recorded_at <= now()
           GROUP BY connection_id) t`, [processed.map((row) => row.id)]);
   const rows = all.filter((row) => !row.short);   // connected and finally disconnected within 2 seconds: not counted (pipeline/rules.py SHORT_CONNECTION_SECONDS)
   const from = range.from ? Date.parse(range.from + "T00:00:00Z") : -Infinity;
