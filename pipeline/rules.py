@@ -7,7 +7,7 @@ import re
 from collections import namedtuple
 
 # Raise this after any change of results in this file, classify.py or useragent.py. The next run then classifies every session again.
-RULES_VERSION = 12
+RULES_VERSION = 13
 
 # A connection that ended this soon after it connected is not stored or counted.
 SHORT_CONNECTION_SECONDS = 2
@@ -19,14 +19,14 @@ FAMILIES = ("webrtc", "websocket", "media", "uncategorized")
 UNCATEGORIZED = "uncategorized"
 
 # Every connection with errors gets exactly one error type, so the types add up to all connections with errors.
-# It is the first type in this list that the connection logged. This is a priority, not a proven cause.
-# ICE comes right after WebRTC because they report the same problem: Chromium browsers log the WebRTC failure, Safari and iOS the ICE failure.
-ErrorType = namedtuple("ErrorType", "event name")
+# It is the first type in this list that the connection logged. This is a reporting priority, not a proven cause.
+# An error has a type when its event name and its category match. Category None = any error with that name.
+ErrorType = namedtuple("ErrorType", "event category name")
 ERROR_TYPES = (
-    ErrorType("webrtc.connection.state", "webrtc.connection.state · failed"),
-    ErrorType("ice.connection.state", "ice.connection.state · failed"),
-    ErrorType("ws_error", "ws_error"),
-    ErrorType(None, "other errors"),   # every other error event
+    ErrorType("webrtc.connection.state", "webrtc_failed", "webrtc.connection.state · failed"),
+    ErrorType("ice.connection.state", "ice_failed", "ice.connection.state · failed"),
+    ErrorType("ws_error", None, "ws_error"),
+    ErrorType(None, None, "other errors"),   # every other error
 )
 
 # Events in which the app reports a failure. What went wrong is only in their text.
@@ -51,7 +51,7 @@ RULES = [
 
     # Warning: one ICE candidate failed
     Rule("ice_candidate_error", "warning", "webrtc", ("ice.candidate.error",), (),
-         "Other candidates can still work. A real ICE failure is logged as ice.connection.state failed"),
+         "Only one candidate failed, others can still work. ice.connection.state failed is counted separately"),
 
     # Errors: WebSocket
     Rule("websocket_abnormal_close", "error", "websocket", ("ws_error",), ("close 1006",),
@@ -70,7 +70,7 @@ RULES = [
     Rule("host_not_ready", "error", None, APP_REPORTS, ("system info request timeout",),
          "The host did not answer the system info request"),
     Rule("session_ended", "activity", None, APP_REPORTS, ("· 400 ·", "session has ended"),
-         "Not an error: in the data it always came after the host had ended the session and the client had disconnected. "
+         "Agreed as not an error: so far it was only logged after the session had ended. just check counts earlier ones. "
          "With any other code it is an error"),
     Rule("handshake_timeout", "error", None, APP_REPORTS, ("handshake timeout",),
          "Connecting to or joining the server took too long"),
@@ -83,7 +83,7 @@ RULES = [
     Rule("media_decode_error", "error", "media", ("media.decode.error",), (),
          "The client could not decode the video, for example because of a different codec"),
 
-    # Activity: normal reconnects and closes. A drop that does not come back is logged separately as a failure
+    # Activity: reconnects and closes, whatever level they are logged with. A logged failure is counted separately
     Rule("socket_closed", "activity", "websocket", ("ws_error",), ("use of closed network connection",),
          "The server noticed that its own socket was already closed, during a reconnect or a normal close"),
     Rule("ws_disconnected", "activity", "websocket", ("ws.disconnect",), (),
@@ -91,9 +91,9 @@ RULES = [
     Rule("ws_retry", "activity", "websocket", ("ws.reconnect.attempt",), (),
          "One reconnect attempt. Running out of them is logged as ws.reconnect.exhausted"),
     Rule("ice_disconnected", "activity", "webrtc", ("ice.connection.state",), (),
-         "Often recovers. If not, the client logs failed", state="disconnected"),
+         "Can recover. A logged failed state is counted separately", state="disconnected"),
     Rule("webrtc_disconnected", "activity", "webrtc", ("webrtc.connection.state",), (),
-         "Often recovers. If not, the client logs failed", state="disconnected"),
+         "Can recover. A logged failed state is counted separately", state="disconnected"),
 ]
 
 # An event that no rule knows is still an error when its name ends like this.
@@ -139,11 +139,11 @@ def find_family(event):
     return UNCATEGORIZED
 
 
-def error_rank(event_name):
-    """Return the position of an error event in ERROR_TYPES. 0 is the strongest."""
-    for rank, error_type in enumerate(ERROR_TYPES):
-        if error_type.event == event_name:
-            return rank
+def error_type_priority(event_name, category):
+    """Return the position of an error in ERROR_TYPES. 0 has the highest priority."""
+    for position, error_type in enumerate(ERROR_TYPES):
+        if error_type.event == event_name and error_type.category in (None, category):
+            return position
     return len(ERROR_TYPES) - 1
 
 

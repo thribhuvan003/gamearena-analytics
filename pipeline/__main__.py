@@ -43,6 +43,7 @@ def run(args):
     """Run one round, or a round every WAIT_SECONDS until Ctrl+C.
 
     The continuous run also compares every session with its saved result when it starts and every RECONCILE_HOURS.
+    It tries again after a database problem. Any other error, like a bug or a missing table, stops it so that somebody sees it.
     """
     print(f"Pipeline started: {config.EVENTS_TABLE} -> {config.DB_NAME} on {config.DB_HOST}:{config.DB_PORT}, "
           f"batch size {config.BATCH_SIZE}")
@@ -53,11 +54,16 @@ def run(args):
         while True:
             full = args.full or (not run_once and time.monotonic() >= next_full_compare)
             try:
-                with db.connect() as conn:
-                    total = run_one_round(conn, args.limit, full)
+                with db.connect() as lock_conn, db.connect() as conn:
+                    store.hold_lock(lock_conn)
+                    total = run_one_round(conn, lock_conn, args.limit, full)
                 if full:
                     next_full_compare = time.monotonic() + config.RECONCILE_HOURS * 3600
                 print(f"Done. {total} sessions classified this round")
+            except store.AnotherPipelineRunning as error:
+                if run_once:
+                    raise SystemExit(f"{error} Try again when it is done.")
+                print(f"{error} Next try in {config.WAIT_SECONDS} s")
             except psycopg.OperationalError as error:
                 if run_once:
                     raise
@@ -71,12 +77,12 @@ def run(args):
         print("Stopped. Saved batches are kept; an unfinished batch was not saved.")
 
 
-def run_one_round(conn, limit, full):
+def run_one_round(conn, lock_conn, limit, full):
     """Classify what is ready and record the round as ok or failed. Returns the number of sessions."""
     round_id = store.start_round(conn)
     conn.commit()
     try:
-        total = classify_ready_sessions(conn, round_id, limit, full)
+        total = classify_ready_sessions(conn, lock_conn, round_id, limit, full)
     except BaseException as error:   # also Ctrl+C, so a stopped round is not left as "running"
         conn.rollback()
         store.finish_round(conn, round_id, "failed", f"{type(error).__name__}: {error}")
@@ -87,13 +93,14 @@ def run_one_round(conn, limit, full):
     return total
 
 
-def classify_ready_sessions(conn, round_id, limit, full):
+def classify_ready_sessions(conn, lock_conn, round_id, limit, full):
     """Find the ready sessions, then classify and save them batch by batch. Returns the number of sessions."""
     ready = read.find_ready_sessions(conn, limit, full)
     conn.commit()   # ends this long read; if it stayed open, the first batch would conflict with other users of the tables
     if ready:
         print(f"{len(ready)} sessions are ready to classify")
     for start in range(0, len(ready), config.BATCH_SIZE):
+        store.hold_lock(lock_conn)   # stops the round when the lock was lost
         batch = ready[start:start + config.BATCH_SIZE]
         connection_count, event_count = classify_batch(conn, batch, round_id)
         print(f"Saved {start + len(batch)} of {len(ready)} sessions "

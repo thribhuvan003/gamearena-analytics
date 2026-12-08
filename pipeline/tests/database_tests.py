@@ -1,0 +1,387 @@
+"""Runs the whole pipeline on a small test database and checks the saved rows (just test-db).
+
+Needs the local cockroachdb container. Every run makes two new databases with a random name and deletes only those two.
+The real telemetry is never opened.
+Every test ends with database/check.sql, so the Python rules and the separate SQL rules must agree on its events.
+"""
+
+import itertools
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+from uuid import uuid4
+
+RUN = uuid4().hex[:12]
+SOURCE, DERIVED, RESTRICTED_USER = f"gamearena_test_source_{RUN}", f"gamearena_test_derived_{RUN}", f"gamearena_test_user_{RUN}"
+EVENTS, CONNECTIONS = f"{SOURCE}.public.session_telemetry_events", f"{SOURCE}.public.session_client_connections"
+# Set before the pipeline is imported, because config.py reads them then. Other ANALYTICS_* settings must not reach these tests.
+for name in [name for name in os.environ if name.startswith("ANALYTICS_")]:
+    del os.environ[name]
+os.environ.update(ANALYTICS_DB_NAME=DERIVED, ANALYTICS_EVENTS_TABLE=EVENTS, ANALYTICS_CONNECTIONS_TABLE=CONNECTIONS, ANALYTICS_WAIT_SECONDS="1")
+
+import psycopg
+from psycopg.rows import dict_row
+
+from pipeline import __main__ as pipeline, config, db, read, rules, store
+
+ROOT = Path(__file__).parents[2]
+SYSTEM_EVENTS = ("client_connected", "client_reconnected", "client_disconnected", "session_ended", "ws_error")
+VANISHED = "client websocket read failed: websocket: close 1006 (abnormal closure): unexpected EOF"
+SOURCE_TABLES = f"""
+CREATE TABLE {EVENTS} (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(), session_id UUID NOT NULL, connection_id UUID, connection_role STRING, source STRING NOT NULL,
+    event_type STRING NOT NULL, level STRING NOT NULL, message STRING, payload JSONB, recorded_at TIMESTAMPTZ NOT NULL,
+    INDEX (session_id, recorded_at), INDEX (recorded_at));
+CREATE TABLE {CONNECTIONS} (id UUID PRIMARY KEY, session_id UUID NOT NULL, user_agent STRING NOT NULL, INDEX (session_id));
+"""
+test_db = None   # the connection the tests write and read with
+
+
+def setUpModule():
+    global test_db
+    config.check_local_docker()
+    with psycopg.connect(host=config.DB_HOST, port=config.DB_PORT, user=config.DB_USER, dbname="defaultdb", autocommit=True) as admin:
+        for database in (SOURCE, DERIVED):
+            admin.execute(f"CREATE DATABASE {database}")   # fails if it already exists
+        admin.execute(SOURCE_TABLES)
+    test_db = psycopg.connect(host=config.DB_HOST, port=config.DB_PORT, user=config.DB_USER, dbname=DERIVED, autocommit=True, row_factory=dict_row)
+    test_db.execute((ROOT / "database/setup.sql").read_text(encoding="utf-8"))
+
+
+def tearDownModule():
+    for database in (SOURCE, DERIVED):
+        test_db.execute(f"DROP DATABASE {database} CASCADE")
+    test_db.execute(f"DROP USER IF EXISTS {RESTRICTED_USER}")
+    test_db.close()
+
+
+def make_event(session, connection, minutes_ago, event, level="info", message=None, payload=None, **fields):
+    """One raw event. The server logs SYSTEM_EVENTS, the client sends the others with their name in the payload."""
+    by_system = event in SYSTEM_EVENTS
+    return {"session_id": session, "connection_id": connection, "connection_role": "client" if connection else None,
+            "source": "system" if by_system else "client", "event_type": event if by_system else "custom", "level": level, "message": message,
+            "payload": json.dumps(payload if by_system or payload is not None else {"event": event, **fields}),
+            "recorded_at": datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)}
+
+
+def add_events(events):
+    rows = json.dumps(events, default=str)
+    test_db.execute(f"""INSERT INTO {EVENTS} (session_id, connection_id, connection_role, source, event_type, level, message, payload, recorded_at)
+        SELECT (e->>'session_id')::UUID, (e->>'connection_id')::UUID, e->>'connection_role', e->>'source', e->>'event_type', e->>'level', e->>'message',
+               (e->>'payload')::JSONB, (e->>'recorded_at')::TIMESTAMPTZ FROM jsonb_array_elements(%s::JSONB) AS e""", [rows])
+
+
+def add_session(ended_minutes_ago=60, errors=()):
+    """Save a session of one client: 10 minutes long, with video, and these errors 5 minutes before its end. Returns (session, connection)."""
+    session, connection = uuid4(), uuid4()
+    end = ended_minutes_ago
+    add_events([make_event(session, connection, end + 10, "client_connected"),
+                make_event(session, connection, end + 9, "media.first_decode"),
+                *[make_event(session, connection, end + 5, **error) for error in errors],
+                make_event(session, connection, end, "client_disconnected"),
+                make_event(session, None, end, "session_ended")])
+    test_db.execute(f"INSERT INTO {CONNECTIONS} VALUES (%s, %s, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/141.0.0.0 Safari/537.36')", [connection, session])
+    return session, connection
+
+
+WEBRTC_FAILED = {"event": "webrtc.connection.state", "state": "failed", "level": "error"}
+WEBSOCKET_LOST = {"event": "ws_error", "level": "warn", "message": VANISHED}
+
+
+def run_round(full=False):
+    """One round of the pipeline in this process. Returns the number of sessions it classified."""
+    with db.connect() as lock_conn, db.connect() as conn:
+        store.hold_lock(lock_conn)
+        return pipeline.run_one_round(conn, lock_conn, None, full)
+
+
+def start_pipeline(*arguments, **settings):
+    """Start the real command in its own process."""
+    return subprocess.Popen([sys.executable, "-u", "-m", "pipeline", "run", *arguments], cwd=ROOT, text=True, encoding="utf-8",
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONIOENCODING": "utf-8", **settings})
+
+
+def outcome_of(connection):
+    return test_db.execute("SELECT * FROM client_outcomes WHERE connection_id = %s", [connection]).fetchone()
+
+
+def count(table):
+    return test_db.execute(f"SELECT count(*) AS rows FROM {table}").fetchone()["rows"]
+
+
+def wait_until(is_true, seconds=30):
+    deadline = time.monotonic() + seconds
+    while not is_true():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"Did not happen within {seconds} seconds")
+        time.sleep(0.2)
+
+
+class PipelineOnADatabase(unittest.TestCase):
+    def setUp(self):
+        for table in ("client_events", "client_outcomes", "processed_sessions", "pipeline_rounds", EVENTS, CONNECTIONS):
+            test_db.execute(f"DELETE FROM {table} WHERE true")
+
+    def assert_check_sql_finds_nothing(self):
+        sql = (ROOT / "database/check.sql").read_text(encoding="utf-8")
+        sql = sql.replace("gamearena_analytics.public.session_telemetry_events", EVENTS).replace("gamearena_source.public.session_client_connections", CONNECTIONS)
+        cursor = test_db.execute(sql)
+        while True:
+            for name, value in (cursor.fetchone() or {}).items():
+                if name.endswith(("_missing", "_extra", "_wrong", "changed_since")):
+                    self.assertEqual(value, 0, f"{name} in database/check.sql")
+            if not cursor.nextset():
+                return
+
+    # Which sessions are ready
+
+    def test_the_last_session_is_classified_when_telemetry_stops(self):
+        _, connection = add_session(ended_minutes_ago=15)   # nothing at all is logged after it
+        self.assertEqual(run_round(), 1)
+        self.assertEqual(outcome_of(connection)["outcome"], "completed_without_errors")
+        self.assert_check_sql_finds_nothing()
+
+    def test_an_open_session_waits_until_it_ended_or_was_quiet_for_two_hours(self):
+        session, connection, quiet = uuid4(), uuid4(), uuid4()
+        add_session(ended_minutes_ago=5)   # ended, but not yet quiet for 10 minutes
+        add_events([make_event(session, connection, 90, "client_connected"), make_event(quiet, uuid4(), 130, "client_connected")])
+        self.assertEqual(run_round(), 1)
+        self.assertEqual(test_db.execute("SELECT session_id, closed_by FROM processed_sessions").fetchall(), [{"session_id": quiet, "closed_by": "inactive"}])
+        add_events([make_event(session, connection, 20, "client_disconnected"), make_event(session, None, 20, "session_ended")])
+        self.assertEqual(run_round(), 1)
+        self.assertIsNotNone(outcome_of(connection)["disconnected_at"])
+        self.assert_check_sql_finds_nothing()
+
+    def test_future_dates_change_nothing(self):
+        session, connection = add_session()
+        a_year = 60 * 24 * 365
+        add_events([make_event(session, connection, -a_year, **event) for event in (
+            {"event": "client_reconnected"}, {"event": "client_disconnected"}, {"event": "media.first_decode"}, WEBRTC_FAILED)])
+        open_session = uuid4()
+        add_events([make_event(open_session, uuid4(), 1, "client_connected")])
+        self.assertEqual(run_round(), 1)
+        outcome = outcome_of(connection)
+        self.assertEqual((outcome["outcome"], outcome["reconnects"], outcome["error_count"]), ("completed_without_errors", 0, 0))
+        self.assertAlmostEqual((outcome["disconnected_at"] - outcome["connected_at"]).total_seconds(), 600, delta=1)
+        _, later = add_session(ended_minutes_ago=30)
+        self.assertEqual(run_round(), 1)
+        self.assertIsNotNone(outcome_of(later))
+        self.assert_check_sql_finds_nothing()
+
+    # Late events and classifying again
+
+    def test_a_late_error_replaces_the_result_and_can_change_the_type(self):
+        session, connection = add_session(errors=[WEBSOCKET_LOST])
+        run_round()
+        before = outcome_of(connection)
+        self.assertEqual((before["error_type"], before["error_count"]), ("ws_error", 1))
+        add_events([make_event(session, connection, 62, **WEBRTC_FAILED)])
+        self.assertEqual(run_round(), 1)
+        after = outcome_of(connection)
+        self.assertEqual((after["error_type"], after["error_count"]), ("webrtc.connection.state · failed", 2))
+        self.assertEqual(after["first_error_at"], before["first_error_at"])
+        self.assertEqual((count("client_outcomes"), count("client_events"), count("processed_sessions")), (1, 2, 1))   # both errors are kept
+        self.assert_check_sql_finds_nothing()
+
+    def test_a_very_late_event_is_found_by_the_full_compare(self):
+        old_session, old_connection = add_session(ended_minutes_ago=60 * 72)
+        add_session()
+        run_round()
+        add_events([make_event(old_session, old_connection, 60 * 72 + 5, **WEBRTC_FAILED)])
+        self.assertEqual(run_round(), 0)   # older than the 24 hours a normal round looks at
+        self.assertEqual(run_round(full=True), 1)
+        self.assertEqual(outcome_of(old_connection)["error_count"], 1)
+        self.assert_check_sql_finds_nothing()
+
+    def test_an_event_that_arrives_between_finding_and_reading_is_not_lost(self):
+        session, connection = add_session()
+        read_events = read.read_events
+
+        def read_after_a_new_event(conn, session_ids):
+            add_events([make_event(session, connection, 65, **WEBRTC_FAILED)])
+            return read_events(conn, session_ids)
+
+        with mock.patch.object(read, "read_events", read_after_a_new_event):
+            run_round()
+        self.assertEqual(run_round(), 1)   # the saved count is the one from before, so the session is seen as changed
+        self.assertEqual(run_round(), 0)
+        self.assertEqual((outcome_of(connection)["error_count"], count("client_events")), (1, 1))
+        self.assert_check_sql_finds_nothing()
+
+    def test_new_rules_classify_everything_again_without_doubles(self):
+        add_session(errors=[WEBRTC_FAILED])
+        add_session(ended_minutes_ago=60 * 72)
+        self.assertEqual((run_round(), run_round()), (2, 0))
+        with mock.patch.object(rules, "RULES_VERSION", rules.RULES_VERSION + 1):
+            self.assertEqual((run_round(), run_round()), (2, 0))
+        self.assertEqual((count("client_outcomes"), count("client_events"), count("processed_sessions")), (2, 1, 2))
+        self.assert_check_sql_finds_nothing()
+
+    # Failures, restarts and a second pipeline
+
+    def test_a_failure_in_the_middle_of_saving_keeps_the_old_rows(self):
+        session, connection = add_session()
+        run_round()
+        add_events([make_event(session, connection, 65, **WEBRTC_FAILED)])
+        insert_rows = store.insert_rows
+
+        def fail_at_the_last_table(conn, table, *rest):
+            if table == "processed_sessions":
+                raise RuntimeError("test failure")
+            insert_rows(conn, table, *rest)
+
+        with mock.patch.object(store, "insert_rows", fail_at_the_last_table), self.assertRaises(RuntimeError):
+            run_round()
+        self.assertEqual((outcome_of(connection)["error_count"], count("client_events")), (0, 0))
+        last_round = test_db.execute("SELECT status, error FROM pipeline_rounds ORDER BY started_at DESC LIMIT 1").fetchone()
+        self.assertEqual(last_round, {"status": "failed", "error": "RuntimeError: test failure"})
+        self.assertEqual(run_round(), 1)
+        self.assertEqual(outcome_of(connection)["error_count"], 1)
+        self.assert_check_sql_finds_nothing()
+
+    def test_a_second_pipeline_is_refused_and_a_killed_one_is_repaired(self):
+        session, connection = add_session()
+        run_round()
+        add_events([make_event(session, connection, 65, **WEBRTC_FAILED)])
+        statuses = lambda: [row["status"] for row in test_db.execute("SELECT status FROM pipeline_rounds ORDER BY started_at")]
+        with psycopg.connect(host=config.DB_HOST, port=config.DB_PORT, user=config.DB_USER, dbname=DERIVED) as blocker:
+            blocker.execute("UPDATE processed_sessions SET closed_by = closed_by")   # the first pipeline now has to wait when it saves
+            first = start_pipeline("--once")
+            try:
+                wait_until(lambda: statuses() == ["ok", "running"])
+                second = start_pipeline("--once")
+                self.addCleanup(second.kill)
+                output = second.communicate(timeout=60)[0]
+                self.assertIn("Another pipeline is running", output)
+                self.assertEqual((second.returncode, statuses()), (1, ["ok", "running"]))   # the first round is not marked as failed
+            finally:
+                first.kill()
+                first.communicate()
+            blocker.rollback()
+        self.assertEqual(outcome_of(connection)["error_count"], 0)
+        third = start_pipeline("--once")
+        output = third.communicate(timeout=60)[0]
+        self.assertEqual((third.returncode, statuses()), (0, ["ok", "failed", "ok"]), output)
+        self.assertEqual(outcome_of(connection)["error_count"], 1)
+        self.assert_check_sql_finds_nothing()
+
+    def test_a_lost_lock_stops_the_round_before_the_next_batch(self):
+        add_session()
+        add_session()
+        classify_batch = pipeline.classify_batch
+        lock_conn = db.connect()
+        store.hold_lock(lock_conn)
+
+        def lose_the_lock_after_the_batch(*arguments):
+            result = classify_batch(*arguments)
+            lock_conn.close()
+            return result
+
+        with (db.connect() as conn, mock.patch.object(config, "BATCH_SIZE", 1),
+              mock.patch.object(pipeline, "classify_batch", lose_the_lock_after_the_batch), self.assertRaises(psycopg.OperationalError)):
+            pipeline.run_one_round(conn, lock_conn, None, False)
+        self.assertEqual(test_db.execute("SELECT status, sessions FROM pipeline_rounds").fetchall(), [{"status": "failed", "sessions": 1}])
+        self.assertEqual((run_round(), count("client_outcomes")), (1, 2))
+        self.assert_check_sql_finds_nothing()
+
+    def test_the_continuous_run_finds_new_sessions_and_very_late_events_after_a_restart(self):
+        old_session, old_connection = add_session(ended_minutes_ago=60 * 72)
+        live = start_pipeline()
+        try:
+            wait_until(lambda: outcome_of(old_connection))
+            _, connection = add_session(errors=[WEBSOCKET_LOST])
+            wait_until(lambda: outcome_of(connection))
+        finally:
+            live.kill()
+            live.communicate()
+        add_events([make_event(old_session, old_connection, 60 * 72 + 5, **WEBRTC_FAILED)])
+        live = start_pipeline()   # it compares every session when it starts
+        try:
+            wait_until(lambda: outcome_of(old_connection)["error_count"] == 1)
+        finally:
+            live.kill()
+            live.communicate()
+        self.assert_check_sql_finds_nothing()
+
+    def test_read_access_to_the_raw_telemetry_is_enough(self):
+        """The grants are the ones in the README."""
+        _, connection = add_session()
+        test_db.execute(f"CREATE USER {RESTRICTED_USER}")
+        test_db.execute(f"GRANT SELECT ON TABLE {EVENTS}, {CONNECTIONS} TO {RESTRICTED_USER}")
+        test_db.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {DERIVED}.public.* TO {RESTRICTED_USER}")
+        restricted = start_pipeline("--once", ANALYTICS_DB_USER=RESTRICTED_USER)
+        output = restricted.communicate(timeout=60)[0]
+        self.assertEqual(restricted.returncode, 0, output)
+        self.assertIsNotNone(outcome_of(connection))
+        with psycopg.connect(host=config.DB_HOST, port=config.DB_PORT, user=RESTRICTED_USER, dbname=DERIVED, autocommit=True) as conn:
+            for sql in (f"DELETE FROM {EVENTS} WHERE true", f"UPDATE {EVENTS} SET level = 'info' WHERE true", f"DELETE FROM {CONNECTIONS} WHERE true"):
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                    conn.execute(sql)
+        test_db.execute(f"DROP OWNED BY {RESTRICTED_USER}")
+
+    # What is saved
+
+    def test_players_in_one_session_do_not_mix(self):
+        session, errors = uuid4(), (WEBRTC_FAILED, WEBSOCKET_LOST, None)
+        players = [uuid4() for _ in errors]
+        add_events([event for player, error in zip(players, errors) for event in (
+            make_event(session, player, 70, "client_connected"), make_event(session, player, 69, "media.first_decode"),
+            *([make_event(session, player, 65, **error)] if error else []), make_event(session, player, 60, "client_disconnected"))])
+        add_events([make_event(session, None, 60, "session_ended")])
+        for player in players:
+            test_db.execute(f"INSERT INTO {CONNECTIONS} VALUES (%s, %s, %s)", [player, session, "Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0"])
+        run_round()
+        self.assertEqual([outcome_of(player)["error_type"] for player in players], ["webrtc.connection.state · failed", "ws_error", None])
+        self.assertEqual({outcome_of(player)["os_name"] for player in players}, {"Linux"})
+        self.assert_check_sql_finds_nothing()
+
+    def test_odd_payloads_do_not_stop_the_pipeline(self):
+        session, connection = add_session()
+        for payload in ([], [1, 2], "text", 5, {}, {"event": None}, {"event": ""}, {"event": 7, "state": {"a": 1}, "code": [4]}, {"event": "new.failure", "reason": None}):
+            add_events([make_event(session, connection, 64, "custom", level="error", payload=payload)])
+        self.assertEqual(run_round(), 1)
+        self.assertEqual(outcome_of(connection)["error_count"], 9)
+        self.assert_check_sql_finds_nothing()
+
+    def test_python_and_check_sql_agree_on_every_combination(self):
+        """One connection for each combination of event, state, level, code and message, also ones that were never logged so far."""
+        names = ("webrtc.connection.state", "ice.connection.state", "ice.candidate.error", "ws_error", "ws.disconnect", "ws.reconnect.attempt", "ws.reconnect.exhausted",
+                 "pipeline.connect.failure", "pipeline.connection.dropped", "media.decode.error", "something.new", "something.failed")
+        texts = (None, VANISHED, "read tcp4 10.1.3.68:8080->10.1.4.5:60562: i/o timeout", "read tcp4: use of closed network connection",
+                 "Session has ended", "WebRTC connection failed", "WebSocket initialization failed: Host not ready")
+        session, events = uuid4(), []
+        for name, state, level, code, text in itertools.product(names, (None, "connected", "disconnected", "failed"), ("info", "warn", "error"), (None, "400", "500"), texts):
+            connection = uuid4()
+            payload = {key: value for key, value in (("event", name), ("state", state), ("code", code)) if value}
+            in_message = name == "ws_error"   # the server logs its text as the message, the client as the reason
+            if text and not in_message:
+                payload["reason"] = text
+            events += [make_event(session, connection, 70, "client_connected"),
+                       make_event(session, connection, 65, name, level=level, message=text if in_message else None, payload=payload),
+                       make_event(session, connection, 60, "client_disconnected")]
+        for start in range(0, len(events), 3000):
+            add_events(events[start:start + 3000])
+        add_events([make_event(session, None, 60, "session_ended")])
+        run_round()
+        self.assertEqual(count("client_outcomes"), len(events) // 3)
+        self.assert_check_sql_finds_nothing()
+
+    def test_a_very_large_session(self):
+        """20,000 events in one session. The largest one in the telemetry of 2026-10-17 has 9,271."""
+        session, connection = add_session()
+        for _ in range(4):
+            add_events([make_event(session, connection, 65, **WEBSOCKET_LOST) for _ in range(5000)])
+        started = time.monotonic()
+        run_round()
+        print(f"\n20,000 events in one session: {time.monotonic() - started:.1f} s")
+        self.assertEqual((outcome_of(connection)["error_count"], count("client_events")), (20000, 20000))
+
+
+if __name__ == "__main__":
+    unittest.main()

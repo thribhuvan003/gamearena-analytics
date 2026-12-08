@@ -60,6 +60,10 @@ investigate:
 test:
     {{python}} -m unittest discover -s pipeline/tests -t .
 
+# Run the whole pipeline on two new test databases, check the saved rows and delete them (needs the local container)
+test-db:
+    {{python}} -m unittest pipeline.tests.database_tests
+
 # Install the locked Node dependencies (backend + frontend)
 install:
     npm ci

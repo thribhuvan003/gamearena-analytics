@@ -61,7 +61,7 @@ def find_milestones(connection_id, events):
         "started_at": connected[0] if connected else events[0]["at"],   # only for the date filter
         "connected_at": connected[0] if connected else None,
         "ice_gathered_at": ice_gathered[0] if ice_gathered else None,
-        # Logged once per connection. The telemetry never says when video stops or resumes.
+        # Only the first video frame is logged. The telemetry does not say when video stops or resumes.
         "video_at": first_decode[0] if first_decode else None,
         "disconnected_at": find_final_disconnect(connected + reconnected, times_of("client_disconnected")),
         "client_sent": any(event["source"] == "client" for event in events),
@@ -113,17 +113,19 @@ def summarize_errors(error_rows):
     """Return the error columns of one connection. error_rows: its errors in time order.
 
     Errors logged after the disconnect count too.
-    first_error_at is the first error of any type; error_type is the strongest type, so the two can be different errors.
+    first_error_at is the first error of any type. error_type follows the priority in rules.py, so the two can be different errors.
     """
     if not error_rows:
         return {"has_errors": False, "error_count": 0, "error_type": None, "error_type_at": None, "first_error_at": None, "pattern": ""}
-    strongest = min(error_rows, key=lambda row: rules.error_rank(row["event"]))   # min keeps the first one when several are equally strong
-    names_once_each = dict.fromkeys(error_name(row) for row in error_rows)        # in the order they first came
+    priorities = [rules.error_type_priority(row["event"], row["category"]) for row in error_rows]
+    priority = min(priorities)
+    priority_error = error_rows[priorities.index(priority)]   # the first error of that type
+    names_once_each = dict.fromkeys(error_name(row) for row in error_rows)   # in the order they first came
     return {
         "has_errors": True,
         "error_count": len(error_rows),
-        "error_type": rules.ERROR_TYPES[rules.error_rank(strongest["event"])].name,
-        "error_type_at": strongest["recorded_at"],
+        "error_type": rules.ERROR_TYPES[priority].name,
+        "error_type_at": priority_error["recorded_at"],
         "first_error_at": error_rows[0]["recorded_at"],
         "pattern": " > ".join(names_once_each),
     }

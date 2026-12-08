@@ -1,8 +1,12 @@
-"""Saves results to the pipeline's tables (database/setup.sql) and keeps the history of rounds."""
+"""Saves results to the pipeline's tables (database/setup.sql), keeps the history of rounds and lets only one pipeline run."""
+
+# The database keeps this lock until the transaction or its connection ends, so a killed pipeline does not hold it.
+# Needs CockroachDB 26.3 or newer. The number only has to be the same in every pipeline.
+LOCK_SQL = "SELECT pg_try_advisory_xact_lock(20261208)"
 
 START_ROUND_SQL = "INSERT INTO pipeline_rounds (status) VALUES ('running') RETURNING round_id"
 
-# Only one pipeline runs at a time, so a round that is still "running" was killed.
+# The pipeline that starts a round holds the lock, so a round that is still "running" was killed.
 CLOSE_KILLED_ROUNDS_SQL = """
 UPDATE pipeline_rounds
 SET status = 'failed', finished_at = now(), error = 'Stopped before finishing'
@@ -43,6 +47,16 @@ OUTCOME_COLUMNS = {
 PROCESSED_COLUMNS = {
     "session_id": "UUID", "last_event_at": "TIMESTAMPTZ", "event_count": "INT8", "closed_by": "TEXT", "rules_version": "INT8",
 }
+
+
+class AnotherPipelineRunning(Exception):
+    """Another pipeline holds the lock."""
+
+
+def hold_lock(lock_conn):
+    """Take the lock, or make sure that this connection still has it."""
+    if not lock_conn.execute(LOCK_SQL).fetchone()[0]:
+        raise AnotherPipelineRunning("Another pipeline is running.")
 
 
 def start_round(conn):

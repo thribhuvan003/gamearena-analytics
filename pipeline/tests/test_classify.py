@@ -115,6 +115,13 @@ class WhatCountsAsAnError(unittest.TestCase):
         self.assertEqual({row["kind"] for row in rows}, {"activity"})
         self.assertEqual((outcomes["client-1"]["outcome"], outcomes["client-1"]["reconnects"]), ("completed_without_errors", 1))
 
+    def test_normal_reconnects_are_activity_at_any_level(self):   # the rule decides, not the level they are logged with
+        for level in ("info", "warn", "error"):
+            for event in (system(1, "ws_error", text=CLOSED), ev(1, "ws.disconnect"), ev(1, "ws.reconnect.attempt"),
+                          ev(1, "ice.connection.state", state="disconnected"), ev(1, "webrtc.connection.state", state="disconnected")):
+                with self.subTest(level=level, event=event["event"]):
+                    self.assertEqual(rules.classify_event({**event, "level": level}).kind, "activity")
+
     def test_abnormal_close_is_an_error_even_when_recovered(self):
         events = played() + [system(100, "ws_error", level="warn", text=VANISHED), system(103, "client_reconnected"),
                              system(600, "client_disconnected"), system(600.1, "ws_error", level="warn", text=TIMEOUT)]
@@ -208,6 +215,15 @@ class MixedErrors(unittest.TestCase):
                 with self.subTest(strong=name, weak=weak["event"]):
                     self.assertEqual(self.error_facts((10, weak), (20, strong)), (name, 20, 10))
                     self.assertEqual(self.error_facts((10, strong), (20, weak)), (name, 10, 10))
+
+    def test_only_a_failed_state_gets_the_failed_type(self):   # another state logged as an error is an error, but not a failed connection
+        for event, failed in (("webrtc.connection.state", self.WEBRTC), ("ice.connection.state", self.ICE)):
+            for state in ("connected", "closed", None):
+                with self.subTest(event=event, state=state):
+                    not_failed = {"event": event, "level": "error", "state": state}
+                    self.assertEqual(self.error_facts((10, not_failed)), ("other errors", 10, 10))
+                    self.assertEqual(self.error_facts((10, not_failed), (20, self.WEBSOCKET)), ("ws_error", 20, 10))
+                    self.assertEqual(self.error_facts((10, not_failed), (20, failed)), (f"{event} · failed", 20, 10))
 
     def test_the_type_time_is_its_first_occurrence(self):
         self.assertEqual(self.error_facts((5, self.WEBSOCKET), (30, self.WEBRTC), (40, self.ICE), (50, self.WEBRTC)), ("webrtc.connection.state · failed", 30, 5))

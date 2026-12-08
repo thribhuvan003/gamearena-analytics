@@ -1,6 +1,7 @@
 """Finds the sessions that are ready to classify and reads their events. Only reads, never changes the raw telemetry.
 
-"Now" is the time of the newest event, not the clock. A restored backup is then processed the same way as live data.
+"Now" is the database's clock, so the last sessions are classified too when no new telemetry arrives.
+An event with a later date (a wrong clock) is left out until that time. It cannot keep a session open or become its end.
 """
 
 from collections import namedtuple
@@ -12,31 +13,27 @@ BEGINNING = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 ReadySession = namedtuple("ReadySession", "session_id last_event_at event_count closed_by")
 
-# The newest event, and the newest event that was already processed. Events with a future date (a wrong clock) do not count:
-# one of them would close open sessions too early and make later runs skip new ones.
-NEWEST_EVENTS_SQL = f"""
-SELECT (SELECT max(recorded_at) FROM {config.EVENTS_TABLE} WHERE recorded_at <= now()),
-       (SELECT max(last_event_at) FROM processed_sessions WHERE last_event_at <= now())
-"""
+NEWEST_PROCESSED_SQL = "SELECT max(last_event_at) FROM processed_sessions"
 
 # Sessions that are ready, and new or changed. Oldest first.
 #   candidates: sessions with events after %(since)s, and sessions classified with other rules
 #   changed:    another event count, newest event or rules version than when the session was saved
 #   ready:      ended and quiet for SETTLE_MINUTES, or quiet for INACTIVE_HOURS without a session_ended
+# The count and the newest event are saved as they are here. An event that arrives after this query makes them differ,
+# so the next round classifies the session again.
 READY_SESSIONS_SQL = f"""
 WITH candidates AS (
-    SELECT DISTINCT session_id FROM {config.EVENTS_TABLE} WHERE recorded_at > %(since)s AND session_id IS NOT NULL
+    SELECT DISTINCT session_id FROM {config.EVENTS_TABLE} WHERE recorded_at > %(since)s AND recorded_at <= now()
     UNION
     SELECT session_id FROM processed_sessions WHERE rules_version <> %(rules_version)s
 ),
 summary AS (
     SELECT session_id,
            max(recorded_at) AS last_event_at,
-           max(recorded_at) FILTER (WHERE recorded_at <= now()) AS quiet_since,   -- a future date must not keep the session open
            count(*) AS event_count,
            bool_or(event_type::TEXT = 'session_ended') AS ended
     FROM {config.EVENTS_TABLE}
-    WHERE session_id IN (SELECT session_id FROM candidates)
+    WHERE session_id IN (SELECT session_id FROM candidates) AND recorded_at <= now()
     GROUP BY session_id
 )
 SELECT s.session_id,
@@ -46,7 +43,7 @@ SELECT s.session_id,
 FROM summary s
 LEFT JOIN processed_sessions p ON p.session_id = s.session_id
 WHERE (p.session_id IS NULL OR s.event_count <> p.event_count OR s.last_event_at <> p.last_event_at OR p.rules_version <> %(rules_version)s)
-  AND ((s.ended AND s.quiet_since <= %(settled_before)s) OR s.quiet_since <= %(inactive_before)s)
+  AND ((s.ended AND s.last_event_at <= now() - %(settle_time)s) OR s.last_event_at <= now() - %(inactive_time)s)
 ORDER BY s.last_event_at, s.session_id
 """
 
@@ -58,7 +55,7 @@ SELECT id,
        connection_role::TEXT,
        source::TEXT,
        level::TEXT,
-       coalesce(payload->>'event', event_type::TEXT) AS event,
+       coalesce(nullif(payload->>'event', ''), event_type::TEXT) AS event,
        payload->>'state' AS state,
        payload->>'stage' AS stage,
        coalesce(payload->>'code', payload->>'errorCode') AS code,
@@ -66,7 +63,7 @@ SELECT id,
                 nullif(message, coalesce(payload->>'event', event_type::TEXT))) AS text,
        recorded_at
 FROM {config.EVENTS_TABLE}
-WHERE session_id = ANY(%(ids)s::UUID[])
+WHERE session_id = ANY(%(ids)s::UUID[]) AND recorded_at <= now()
 ORDER BY session_id, recorded_at, id
 """
 
@@ -82,9 +79,7 @@ WHERE session_id = ANY(%(ids)s::UUID[])
 
 def find_ready_sessions(conn, limit=None, full=False):
     """Return the ReadySessions, oldest first. full = look at every session, not only at the recent ones."""
-    newest_event, newest_processed = conn.execute(NEWEST_EVENTS_SQL).fetchone()
-    if newest_event is None:
-        return []
+    newest_processed = conn.execute(NEWEST_PROCESSED_SQL).fetchone()[0]
     if full or newest_processed is None:
         since = BEGINNING
     else:
@@ -92,8 +87,8 @@ def find_ready_sessions(conn, limit=None, full=False):
     parameters = {
         "since": since,
         "rules_version": rules.RULES_VERSION,
-        "settled_before": newest_event - timedelta(minutes=config.SETTLE_MINUTES),
-        "inactive_before": newest_event - timedelta(hours=config.INACTIVE_HOURS),
+        "settle_time": timedelta(minutes=config.SETTLE_MINUTES),
+        "inactive_time": timedelta(hours=config.INACTIVE_HOURS),
     }
     sql = READY_SESSIONS_SQL
     if limit is not None:
