@@ -85,7 +85,7 @@ def find_milestones(connection_id, events):
         # Only the first video is logged, not when video stops or resumes.
         "video_at": first_decode[0] if first_decode else None,
         "disconnected_at": find_final_disconnect(connected + reconnected, disconnected),
-        "client_sent": any(event["source"] == "client" for event in events),
+        "client_logged_events": any(event["source"] == "client" for event in events),
         # The WebSocket came back. That does not confirm that video came back too.
         "reconnects": len(reconnected),
         "possible_rejoin_of": None,
@@ -152,7 +152,7 @@ def summarize_errors(error_rows):
             "error_type": None,
             "error_type_at": None,
             "first_error_at": None,
-            "pattern": "",
+            "error_sequence": "",
         }
 
     # The priority decides the reported type, not the cause. The first error of that
@@ -172,7 +172,7 @@ def summarize_errors(error_rows):
         "error_type": rules.ERROR_TYPES[priority].name,
         "error_type_at": priority_error["recorded_at"],
         "first_error_at": error_rows[0]["recorded_at"],
-        "pattern": " > ".join(names),
+        "error_sequence": " > ".join(names),
     }
 
 
