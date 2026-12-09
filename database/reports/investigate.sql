@@ -102,7 +102,7 @@ SELECT count(*) AS connections,
        count(*) FILTER (WHERE connected_at IS NULL) AS no_connect,
        count(*) FILTER (WHERE disconnected_at IS NULL) AS no_final_disconnect,
        count(*) FILTER (WHERE disconnected_at < connected_at) AS ended_before_it_started,
-       count(*) FILTER (WHERE NOT client_sent) AS client_logged_nothing,
+       count(*) FILTER (WHERE NOT client_logged_events) AS client_logged_nothing,
        count(*) FILTER (WHERE device_type = 'Unknown' OR browser_name = 'Unknown') AS unknown_device_or_browser,
        (SELECT count(*) FROM gamearena_analytics.public.session_telemetry_events WHERE connection_id IS NULL AND level::TEXT = 'error') AS errors_without_connection_id
 FROM client_outcomes;

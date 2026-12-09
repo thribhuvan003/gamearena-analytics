@@ -27,7 +27,7 @@ WITH times AS (
             WHERE e.source::TEXT = 'client' AND e.payload->>'event' = 'media.first_decode'
         ) AS video_at,
         count(*) FILTER (WHERE e.event_type::TEXT = 'client_reconnected') AS reconnects,
-        bool_or(e.source::TEXT = 'client') AS client_sent
+        bool_or(e.source::TEXT = 'client') AS client_logged_events
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN processed_sessions p ON p.session_id = e.session_id
     WHERE e.connection_role::TEXT = 'client'
@@ -68,7 +68,7 @@ SELECT
            OR o.lifecycle_complete IS DISTINCT FROM e.lifecycle_complete
     ) AS times_wrong,
     count(*) FILTER (WHERE o.reconnects IS DISTINCT FROM e.reconnects) AS reconnects_wrong,
-    count(*) FILTER (WHERE o.client_sent IS DISTINCT FROM e.client_sent) AS client_sent_wrong
+    count(*) FILTER (WHERE o.client_logged_events IS DISTINCT FROM e.client_logged_events) AS client_logged_events_wrong
 FROM expected e
 LEFT JOIN client_outcomes o ON o.connection_id = e.connection_id;
 

@@ -150,7 +150,7 @@ class WhatCountsAsAnError(unittest.TestCase):
             ("error", "media", "uncategorized"),
         )
         self.assertEqual(
-            (outcomes["client-1"]["outcome"], outcomes["client-1"]["pattern"]),
+            (outcomes["client-1"]["outcome"], outcomes["client-1"]["error_sequence"]),
             ("video_with_errors", "media_error"),
         )
 
@@ -373,7 +373,10 @@ class WhatCountsAsAnError(unittest.TestCase):
         rows, outcomes = run(events)
         self.assertEqual([row["event_family"] for row in rows], ["webrtc", "webrtc"])
         self.assertEqual(
-            (outcomes["client-1"]["pattern"], outcomes["client-1"]["error_count"]),
+            (
+                outcomes["client-1"]["error_sequence"],
+                outcomes["client-1"]["error_count"],
+            ),
             ("ice_failed > webrtc_failed", 2),
         )
 
@@ -533,7 +536,7 @@ class MixedErrors(unittest.TestCase):
             (4, 4, 1, "video_with_errors"),
         )
         self.assertEqual(
-            (outcome["error_type"], outcome["pattern"]),
+            (outcome["error_type"], outcome["error_sequence"]),
             (
                 "webrtc_state_failed",
                 "websocket_abnormal_close > ice_failed > webrtc_failed",
