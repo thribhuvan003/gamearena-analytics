@@ -126,9 +126,9 @@ named AS (
             WHEN event = 'ice.candidate.error' THEN 'ice_candidate_error'
             WHEN event = 'ws_error' AND text LIKE '%close 1006%' THEN 'websocket_abnormal_close'
             WHEN event = 'ws_error' AND text LIKE '%i/o timeout%' THEN 'websocket_timeout'
-            WHEN event = 'ws_error' AND text LIKE '%use of closed network connection%' THEN 'socket_closed'
-            WHEN event = 'ws.disconnect' THEN 'ws_disconnected'
-            WHEN event = 'ws.reconnect.attempt' THEN 'ws_retry'
+            WHEN event = 'ws_error' AND text LIKE '%use of closed network connection%' THEN 'websocket_already_closed'
+            WHEN event = 'ws.disconnect' THEN 'websocket_disconnected'
+            WHEN event = 'ws.reconnect.attempt' THEN 'websocket_retry'
             WHEN event = 'ws.reconnect.exhausted' THEN 'websocket_retries_exhausted'
             WHEN event = 'media.decode.error' THEN 'media_decode_error'
             WHEN app_report AND text LIKE '%webrtc connection failed%' THEN 'webrtc_failed'
@@ -147,8 +147,8 @@ expected AS (
     SELECT
         *,
         CASE
-            WHEN category IN ('webrtc_disconnected', 'ice_disconnected', 'socket_closed',
-                              'ws_disconnected', 'ws_retry', 'session_ended') THEN 'activity'
+            WHEN category IN ('webrtc_disconnected', 'ice_disconnected', 'websocket_already_closed',
+                              'websocket_disconnected', 'websocket_retry', 'session_ended') THEN 'activity'
             WHEN category = 'ice_candidate_error' THEN 'warning'
             WHEN category = 'uncategorized' AND NOT looks_failed THEN 'warning'
             ELSE 'error'
@@ -218,10 +218,10 @@ expected AS (
         e.first_error_at,
         coalesce(e.webrtc_at, e.ice_at, e.websocket_at, e.first_error_at) AS error_type_at,
         CASE
-            WHEN e.webrtc_at IS NOT NULL THEN 'webrtc.connection.state · failed'
-            WHEN e.ice_at IS NOT NULL THEN 'ice.connection.state · failed'
+            WHEN e.webrtc_at IS NOT NULL THEN 'webrtc_state_failed'
+            WHEN e.ice_at IS NOT NULL THEN 'ice_state_failed'
             WHEN e.websocket_at IS NOT NULL THEN 'ws_error'
-            WHEN e.first_error_at IS NOT NULL THEN 'other errors'
+            WHEN e.first_error_at IS NOT NULL THEN 'other_error'
         END AS error_type,
         CASE
             WHEN o.video_at IS NULL AND e.error_count > 0 THEN 'no_video_with_errors'
