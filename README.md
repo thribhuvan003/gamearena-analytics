@@ -75,6 +75,8 @@ A session is classified again when its event count, its newest event or `RULES_V
 
 **Changing a rule.** Edit `pipeline/rules.py`, make the same change in `database/check.sql`, and raise `RULES_VERSION`. The next run classifies every session again. The rules are written twice on purpose, so that a mistake in one of them shows.
 
+**Tables from an older version.** `just setup` stops on a table made before `client_sent` and `pattern` were renamed to `client_logged_events` and `error_sequence`. Run `just rebuild` once.
+
 **Not noticed automatically:** an edit that keeps a session's event count and newest time, a deleted session, and a user agent that arrives after its session was classified. `just rebuild` fixes these.
 
 ## Rules

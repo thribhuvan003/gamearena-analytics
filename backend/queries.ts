@@ -77,7 +77,7 @@ export type AgentRow = { dim: AgentDim; grp: string; connections: string; with_e
 export type AgentErrorRow = { dim: AgentDim; grp: string; event_family: string; signature: string; connections: string };
 type ConnectionRow = { session_id: string; connection_id: string; started_at: Date; video: boolean; outcome: Outcome; error_count: string; seconds: number | null };
 type ConnectionDetail = ConnectionRow & { connected_at: Date | null; ice_gathered_at: Date | null; video_at: Date | null; disconnected_at: Date | null;
-  client_sent: boolean; lifecycle_complete: boolean; reconnects: string; possible_rejoin_of: string | null };
+  client_logged_events: boolean; lifecycle_complete: boolean; reconnects: string; possible_rejoin_of: string | null };
 export type ConnectionEventRow = { kind: string; family: string; signature: string; stage: string | null; level: string; source: string; first_at: Date; times: string };
 export type EventRow = { recorded_at: Date; source: string; level: string; event: string; code: string | null; error_text: string | null; reason: string | null; state: string | null; message: string | null; phase: string | null; stage: string | null };
 type Round = { finished_at: Date | null; status: string; error: string | null };
@@ -91,7 +91,7 @@ const IN_RANGE = (column: string) =>
 // Every client connection that started in the range (alias c), read through the started_at index, which stores these columns.
 const CONNS = `(
   SELECT connection_id, session_id, started_at, connected_at, video_at, disconnected_at, outcome, has_errors, error_type, error_type_at, first_error_at,
-         client_sent, ice_gathered_at, device_type, os_name, browser_name
+         client_logged_events, ice_gathered_at, device_type, os_name, browser_name
   FROM client_outcomes
   WHERE ${IN_RANGE("started_at")}) c`;
 
@@ -101,8 +101,8 @@ const LINKED = `${CONNS} JOIN client_events e ON e.connection_id = c.connection_
 // How far a no-video connection without errors got, as SQL on alias c.
 const STEP_SQL: Record<Step, string> = {
   ice: "c.ice_gathered_at IS NOT NULL",
-  client: "c.ice_gathered_at IS NULL AND c.client_sent",
-  nothing: "c.ice_gathered_at IS NULL AND NOT c.client_sent",
+  client: "c.ice_gathered_at IS NULL AND c.client_logged_events",
+  nothing: "c.ice_gathered_at IS NULL AND NOT c.client_logged_events",
 };
 
 // Each user-agent distribution's column on alias c (pipeline/useragent.py fills it, never empty; versions are stored but not shown).
@@ -331,7 +331,7 @@ export async function getDataDays(): Promise<{ first: string | null; last: strin
 export async function getConnection(connectionId: string): Promise<ConnectionDetail | undefined> {   // One connection's milestones and outcome. Called by frontend ConnectionView.tsx
   const rows = await query<ConnectionDetail>(`
     SELECT session_id::STRING AS session_id, connection_id::STRING AS connection_id, started_at, video_at IS NOT NULL AS video, outcome, error_count::STRING AS error_count,
-           extract(epoch FROM disconnected_at - connected_at)::FLOAT8 AS seconds, connected_at, ice_gathered_at, video_at, disconnected_at, client_sent, lifecycle_complete,
+           extract(epoch FROM disconnected_at - connected_at)::FLOAT8 AS seconds, connected_at, ice_gathered_at, video_at, disconnected_at, client_logged_events, lifecycle_complete,
            reconnects::STRING AS reconnects, possible_rejoin_of::STRING AS possible_rejoin_of
     FROM client_outcomes
     WHERE connection_id = $1`, [connectionId]);

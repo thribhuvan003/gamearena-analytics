@@ -15,10 +15,10 @@ WHERE e.kind = 'error'
 GROUP BY 1, 2
 ORDER BY 1 DESC, 3 DESC;
 
--- 3. The most common error patterns (error categories in first-seen order).
-SELECT pattern, count(*) AS connections
+-- 3. The most common error sequences (error categories in first-seen order).
+SELECT error_sequence, count(*) AS connections
 FROM client_outcomes
 WHERE has_errors
-GROUP BY pattern
+GROUP BY error_sequence
 ORDER BY connections DESC
 LIMIT 15;
