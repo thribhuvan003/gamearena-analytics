@@ -732,6 +732,75 @@ class Rules(unittest.TestCase):
                 )  # None: the family its message names
                 self.assertTrue(rule.reason)
 
+    def test_no_rule_is_hidden_by_an_earlier_one(self):
+        for rule in rules.RULES:
+            event = ev(
+                1,
+                rule.events[0],
+                state=rule.state,
+                code=rule.code,
+                text=" ".join(rule.fragments),
+            )
+            with self.subTest(rule=rule.reason):
+                found = rules.classify_event(event)
+                self.assertEqual(
+                    (found.kind, found.category), (rule.kind, rule.category)
+                )
+
+    def test_the_first_rule_wins_when_several_fit(self):
+        for code, text, category in (
+            (
+                "500",
+                "WebSocket initialization failed: Host not ready",
+                "host_not_ready",
+            ),
+            ("500", "WebSocket initialization failed: Join rejected", "join_rejected"),
+            (
+                "500",
+                "WebSocket initialization failed: Handshake timeout",
+                "handshake_timeout",
+            ),
+            (
+                "400",
+                "WebSocket initialization failed: Session has ended",
+                "session_ended",
+            ),
+            (
+                "500",
+                "WebSocket initialization failed: Session has ended",
+                "websocket_init_failed",
+            ),
+            ("400", "Host not ready: Session has ended", "host_not_ready"),
+        ):
+            with self.subTest(code=code, text=text):
+                event = ev(1, "pipeline.connect.failure", code=code, text=text)
+                self.assertEqual(rules.classify_event(event).category, category)
+
+    def test_only_the_code_field_is_compared_with_a_rules_code(self):
+        ended = "Session has ended"
+        for fields, kind in (
+            ({"code": "400", "text": ended}, "activity"),
+            ({"code": "400", "state": "closed", "text": ended}, "activity"),
+            ({"code": None, "text": ended}, "error"),
+            ({"code": "4000", "text": ended}, "error"),
+            ({"code": "1400", "text": ended}, "error"),
+            ({"state": "400", "text": ended}, "error"),
+            ({"code": "500", "text": f"first · 400 · {ended}"}, "error"),
+        ):
+            with self.subTest(**fields):
+                event = ev(1, "pipeline.connection.dropped", level="error", **fields)
+                self.assertEqual(rules.classify_event(event).kind, kind)
+
+    def test_fragments_are_only_looked_for_in_the_message(self):
+        event = ev(
+            1,
+            "pipeline.connect.failure",
+            state="handshake timeout",
+            code="join rejected",
+            text="Something else",
+        )
+        self.assertEqual(rules.classify_event(event).category, "uncategorized")
+
     def test_pipeline_failures_get_a_family_from_their_text(self):
         cases = [
             (

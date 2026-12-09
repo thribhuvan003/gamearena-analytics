@@ -9,7 +9,7 @@ from collections import namedtuple
 
 # Raise this after any change of results in this file, classify.py or useragent.py.
 # The next run then classifies every session again.
-RULES_VERSION = 13
+RULES_VERSION = 14
 
 # A connection that ended this soon after it connected is not stored or counted.
 SHORT_CONNECTION_SECONDS = 2
@@ -51,12 +51,13 @@ APP_REPORTS = ("pipeline.connect.failure", "pipeline.connection.dropped")
 # A rule matches an event when all of this is true:
 #   events     the event's name is one of these
 #   state      the event's state field is this one (None = any state)
-#   fragments  the event's text (see rule_text) contains every one of these
+#   code       the event's code field is this one (None = any code)
+#   fragments  the event's message contains every one of these (written in lower case)
 # family None = take the family from the event itself (see find_family).
 Rule = namedtuple(
     "Rule",
-    "category kind events reason family state fragments",
-    defaults=(None, None, ()),
+    "category kind events reason family state code fragments",
+    defaults=(None, None, None, ()),
 )
 
 # Rules are tried in order and the first match wins.
@@ -146,7 +147,8 @@ RULES = [
         category="session_ended",
         kind="activity",
         events=APP_REPORTS,
-        fragments=("· 400 ·", "session has ended"),
+        code="400",
+        fragments=("session has ended",),
         reason="The client tried to use a session that had already ended",
     ),
     Rule(
@@ -256,12 +258,13 @@ def classify_event(event):
 
     It comes from the first rule that matches, else from its state, name and level.
     """
-    text = rule_text(event).lower()
+    message = (event["text"] or "").lower()
     for rule in RULES:
         if (
             event["event"] in rule.events
             and rule.state in (None, event["state"])
-            and all(fragment in text for fragment in rule.fragments)
+            and rule.code in (None, event["code"])
+            and all(fragment in message for fragment in rule.fragments)
         ):
             return Meaning(rule.kind, rule.family or find_family(event), rule.category)
 
@@ -284,7 +287,7 @@ def find_family(event):
             return family
 
     if event["event"].startswith("pipeline."):
-        message = mask_text(event["text"]).lower()
+        message = (event["text"] or "").strip().lower()
         for start, family in FAMILY_BY_MESSAGE_START:
             if message.startswith(start):
                 return family
@@ -314,12 +317,6 @@ def build_error_signature(event):
     if message:
         return join_parts(event["code"], message)
     return join_parts(event["event"], event["state"], event["code"])
-
-
-def rule_text(event):
-    """Return "event · state · code · message", where rules look for fragments."""
-    message = mask_text(event["text"])
-    return join_parts(event["event"], event["state"], event["code"], message)
 
 
 def join_parts(*parts):

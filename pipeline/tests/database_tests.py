@@ -645,11 +645,13 @@ class PipelineOnADatabase(unittest.TestCase):
             "Session has ended",
             "WebRTC connection failed",
             "WebSocket initialization failed: Host not ready",
+            "WebSocket initialization failed: Session has ended",
+            "\n\tWebSocket  handshake\ntimeout",
         )
         session, events = uuid4(), []
         for name, state, level, code, text in itertools.product(
             names,
-            (None, "connected", "disconnected", "failed"),
+            (None, "connected", "disconnected", "failed", "400"),
             ("info", "warn", "error"),
             (None, "400", "500"),
             texts,
