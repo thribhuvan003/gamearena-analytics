@@ -122,10 +122,13 @@ CREATE TABLE IF NOT EXISTS processed_sessions (
     rules_version INT8 NOT NULL,         -- RULES_VERSION in pipeline/rules.py
     round_id UUID NULL,                  -- the round that classified it last
 
-    -- Where a normal round starts to look, and which sessions have older rules.
+    -- Where a normal round starts to look, which sessions have older rules, and how
+    -- many sessions a round saved.
     INDEX processed_sessions_last (last_event_at),
-    INDEX processed_sessions_rules (rules_version)
+    INDEX processed_sessions_rules (rules_version),
+    INDEX processed_sessions_round (round_id)
 );
+CREATE INDEX IF NOT EXISTS processed_sessions_round ON processed_sessions (round_id);
 
 
 -- One row per round of the pipeline.
@@ -135,5 +138,10 @@ CREATE TABLE IF NOT EXISTS pipeline_rounds (
     finished_at TIMESTAMPTZ NULL,
     status STRING NOT NULL CHECK (status IN ('running', 'ok', 'failed')),
     sessions INT8 NOT NULL DEFAULT 0,    -- how many sessions it saved
-    error STRING NULL                    -- why it failed
+    error STRING NULL,                   -- why it failed
+
+    -- Each round looks for rounds that were killed while running.
+    INDEX pipeline_rounds_running (status) WHERE status = 'running'
 );
+CREATE INDEX IF NOT EXISTS pipeline_rounds_running ON pipeline_rounds (status)
+    WHERE status = 'running';
