@@ -133,15 +133,27 @@ def run_one_round(conn, lock_conn, limit, full):
         total = classify_ready_sessions(conn, lock_conn, round_id, limit, full)
     except BaseException as error:
         # Also after Ctrl+C, so that a stopped round does not stay "running".
-        conn.rollback()
-        message = f"{type(error).__name__}: {error}"
-        store.finish_round(conn, round_id, "failed", message)
-        conn.commit()
+        record_failed_round(conn, round_id, error)
         raise
 
     store.finish_round(conn, round_id, "ok")
     conn.commit()
     return total
+
+
+def record_failed_round(conn, round_id, error):
+    """Mark the round as failed.
+
+    When the database cannot do that either, this is only printed. The caller then
+    still raises the first error, and the next round closes this one.
+    """
+    try:
+        conn.rollback()
+        message = f"{type(error).__name__}: {error}"
+        store.finish_round(conn, round_id, "failed", message)
+        conn.commit()
+    except psycopg.Error as second_error:
+        print(f"Could not record the failed round: {second_error}")
 
 
 def classify_ready_sessions(conn, lock_conn, round_id, limit, full):

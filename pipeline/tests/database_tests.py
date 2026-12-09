@@ -7,6 +7,7 @@ Most tests end with database/check.sql, so the Python rules and the separate SQL
 must agree on their events.
 """
 
+import argparse
 import itertools
 import json
 import os
@@ -502,6 +503,45 @@ class PipelineOnADatabase(unittest.TestCase):
         )
         self.assertEqual((run_round(), count("client_outcomes")), (1, 2))
         self.assert_check_sql_finds_nothing()
+
+    def test_the_first_error_is_kept_when_the_connection_is_lost_too(self):
+        add_session()
+
+        def lose_the_connection_and_fail(conn, *rest):
+            conn.close()
+            raise RuntimeError("the real problem")
+
+        with (
+            mock.patch.object(pipeline, "classify_batch", lose_the_connection_and_fail),
+            self.assertRaisesRegex(RuntimeError, "the real problem"),
+        ):
+            run_round()
+        self.assertEqual(run_round(), 1)
+        self.assertEqual(
+            [
+                row["status"]
+                for row in test_db.execute(
+                    "SELECT status FROM pipeline_rounds ORDER BY started_at"
+                )
+            ],
+            ["failed", "ok"],
+        )
+
+    def test_ctrl_c_stops_the_continuous_run_when_the_connection_is_lost_too(self):
+        add_session()
+
+        def lose_the_connection_and_stop(conn, *rest):
+            conn.close()
+            raise KeyboardInterrupt
+
+        arguments = argparse.Namespace(once=False, limit=None, full=False)
+        with (
+            mock.patch.object(pipeline, "classify_batch", lose_the_connection_and_stop),
+            mock.patch.object(
+                pipeline.time, "sleep", side_effect=AssertionError("It tries again")
+            ),
+        ):
+            pipeline.run(arguments)
 
     def test_the_continuous_run_finds_new_sessions_and_very_late_events_after_a_restart(
         self,
