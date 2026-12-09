@@ -119,8 +119,8 @@ class UserAgents(unittest.TestCase):
                 "state": None,
                 "stage": None,
                 "code": None,
-                "text": None,
-                "at": datetime(2026, 10, 1, tzinfo=timezone.utc),
+                "message": None,
+                "recorded_at": datetime(2026, 10, 1, tzinfo=timezone.utc),
             }
         ]
         _, outcomes = classify.classify_session(events, {"c1": CASES[0][0]})

@@ -64,7 +64,7 @@ def find_milestones(connection_id, events):
     def times_of(name, source=None):
         """Return the times of the events with this name, and this source if given."""
         return [
-            event["at"]
+            event["recorded_at"]
             for event in events
             if event["event"] == name and source in (None, event["source"])
         ]
@@ -79,7 +79,7 @@ def find_milestones(connection_id, events):
         "connection_id": connection_id,
         "session_id": events[0]["session_id"],
         # Used for the date filter, so it always has a value.
-        "started_at": connected[0] if connected else events[0]["at"],
+        "started_at": connected[0] if connected else events[0]["recorded_at"],
         "connected_at": connected[0] if connected else None,
         "ice_gathered_at": ice_gathered[0] if ice_gathered else None,
         # Only the first video is logged, not when video stops or resumes.
@@ -128,7 +128,7 @@ def build_event_row(event):
         "id": event["id"],
         "session_id": event["session_id"],
         "connection_id": event["connection_id"],
-        "recorded_at": event["at"],
+        "recorded_at": event["recorded_at"],
         "source": event["source"],
         "level": event["level"],
         "event": event["event"],

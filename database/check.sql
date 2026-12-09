@@ -92,7 +92,7 @@ WITH logged AS (
         ltrim(
             lower(coalesce(e.payload->>'reason', e.payload->>'errorText', e.message, '')),
             E' \t\r\n'
-        ) AS text
+        ) AS message
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN processed_sessions p ON p.session_id = e.session_id
     LEFT JOIN client_outcomes o ON o.connection_id = e.connection_id
@@ -124,21 +124,21 @@ named AS (
             WHEN event = 'ice.connection.state' AND state = 'failed' THEN 'ice_failed'
             WHEN event = 'ice.connection.state' AND state = 'disconnected' THEN 'ice_disconnected'
             WHEN event = 'ice.candidate.error' THEN 'ice_candidate_error'
-            WHEN event = 'ws_error' AND text LIKE '%close 1006%' THEN 'websocket_abnormal_close'
-            WHEN event = 'ws_error' AND text LIKE '%i/o timeout%' THEN 'websocket_timeout'
-            WHEN event = 'ws_error' AND text LIKE '%use of closed network connection%' THEN 'websocket_already_closed'
+            WHEN event = 'ws_error' AND message LIKE '%close 1006%' THEN 'websocket_abnormal_close'
+            WHEN event = 'ws_error' AND message LIKE '%i/o timeout%' THEN 'websocket_timeout'
+            WHEN event = 'ws_error' AND message LIKE '%use of closed network connection%' THEN 'websocket_already_closed'
             WHEN event = 'ws.disconnect' THEN 'websocket_disconnected'
             WHEN event = 'ws.reconnect.attempt' THEN 'websocket_retry'
             WHEN event = 'ws.reconnect.exhausted' THEN 'websocket_retries_exhausted'
             WHEN event = 'media.decode.error' THEN 'media_decode_error'
-            WHEN app_report AND text LIKE '%webrtc connection failed%' THEN 'webrtc_failed'
-            WHEN app_report AND text LIKE '%max retries exceeded%' THEN 'websocket_retries_exhausted'
-            WHEN app_report AND text LIKE '%host not ready%' THEN 'host_not_ready'
-            WHEN app_report AND text LIKE '%system info request timeout%' THEN 'host_not_ready'
-            WHEN app_report AND code = '400' AND text LIKE '%session has ended%' THEN 'session_ended'
-            WHEN app_report AND text LIKE '%handshake timeout%' THEN 'handshake_timeout'
-            WHEN app_report AND text LIKE '%join rejected%' THEN 'join_rejected'
-            WHEN app_report AND text LIKE '%websocket initialization failed%' THEN 'websocket_init_failed'
+            WHEN app_report AND message LIKE '%webrtc connection failed%' THEN 'webrtc_failed'
+            WHEN app_report AND message LIKE '%max retries exceeded%' THEN 'websocket_retries_exhausted'
+            WHEN app_report AND message LIKE '%host not ready%' THEN 'host_not_ready'
+            WHEN app_report AND message LIKE '%system info request timeout%' THEN 'host_not_ready'
+            WHEN app_report AND code = '400' AND message LIKE '%session has ended%' THEN 'session_ended'
+            WHEN app_report AND message LIKE '%handshake timeout%' THEN 'handshake_timeout'
+            WHEN app_report AND message LIKE '%join rejected%' THEN 'join_rejected'
+            WHEN app_report AND message LIKE '%websocket initialization failed%' THEN 'websocket_init_failed'
             WHEN looks_failed OR level = 'warn' THEN 'uncategorized'
         END AS category
     FROM marked
@@ -157,9 +157,9 @@ expected AS (
             WHEN event LIKE 'webrtc.%' OR event LIKE 'ice.%' THEN 'webrtc'
             WHEN event LIKE 'ws%' THEN 'websocket'
             WHEN event LIKE 'media.%' THEN 'media'
-            WHEN event LIKE 'pipeline.%' AND text LIKE 'websocket%' THEN 'websocket'
-            WHEN event LIKE 'pipeline.%' AND (text LIKE 'webrtc%' OR text LIKE 'ice%') THEN 'webrtc'
-            WHEN event LIKE 'pipeline.%' AND text LIKE 'media%' THEN 'media'
+            WHEN event LIKE 'pipeline.%' AND message LIKE 'websocket%' THEN 'websocket'
+            WHEN event LIKE 'pipeline.%' AND (message LIKE 'webrtc%' OR message LIKE 'ice%') THEN 'webrtc'
+            WHEN event LIKE 'pipeline.%' AND message LIKE 'media%' THEN 'media'
             ELSE 'uncategorized'
         END AS event_family
     FROM named

@@ -90,8 +90,8 @@ SELECT
         payload->>'reason',
         payload->>'errorText',
         nullif(message, coalesce(payload->>'event', event_type::TEXT))
-    ) AS text,
-    recorded_at AS at
+    ) AS message,
+    recorded_at
 FROM {config.EVENTS_TABLE}
 WHERE session_id = ANY(%(ids)s::UUID[])
   AND recorded_at <= now()
