@@ -87,7 +87,10 @@ WITH logged AS (
         coalesce(e.payload->>'state', '') AS state,
         e.payload->>'stage' AS stage,
         coalesce(e.payload->>'code', e.payload->>'errorCode', '') AS code,
-        ltrim(lower(coalesce(e.payload->>'reason', e.payload->>'errorText', e.message, ''))) AS text
+        ltrim(
+            lower(coalesce(e.payload->>'reason', e.payload->>'errorText', e.message, '')),
+            E' \t\r\n'
+        ) AS text
     FROM gamearena_analytics.public.session_telemetry_events e
     JOIN client_outcomes o ON o.connection_id = e.connection_id
     WHERE e.connection_role::TEXT = 'client'
