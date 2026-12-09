@@ -9,7 +9,7 @@ from collections import namedtuple
 
 # Raise this after any change of results in this file, classify.py or useragent.py.
 # The next run then classifies every session again.
-RULES_VERSION = 14
+RULES_VERSION = 15
 
 # A connection that ended this soon after it connected is not stored or counted.
 SHORT_CONNECTION_SECONDS = 2
@@ -30,19 +30,11 @@ UNCATEGORIZED = "uncategorized"
 # Category None = any error with that name.
 ErrorType = namedtuple("ErrorType", "event category name")
 ERROR_TYPES = (
-    ErrorType(
-        "webrtc.connection.state",
-        "webrtc_failed",
-        "webrtc.connection.state · failed",
-    ),
-    ErrorType(
-        "ice.connection.state",
-        "ice_failed",
-        "ice.connection.state · failed",
-    ),
+    ErrorType("webrtc.connection.state", "webrtc_failed", "webrtc_state_failed"),
+    ErrorType("ice.connection.state", "ice_failed", "ice_state_failed"),
     ErrorType("ws_error", None, "ws_error"),
     # Every other error.
-    ErrorType(None, None, "other errors"),
+    ErrorType(None, None, "other_error"),
 )
 
 # Events in which the app reports a failure. What went wrong is only in their text.
@@ -183,7 +175,7 @@ RULES = [
     # Activity: reconnects and closes, whatever level they are logged with.
     # A logged failure is counted separately.
     Rule(
-        category="socket_closed",
+        category="websocket_already_closed",
         kind="activity",
         family="websocket",
         events=("ws_error",),
@@ -191,14 +183,14 @@ RULES = [
         reason="The server noticed that its own socket was already closed",
     ),
     Rule(
-        category="ws_disconnected",
+        category="websocket_disconnected",
         kind="activity",
         family="websocket",
         events=("ws.disconnect",),
         reason="The client's socket dropped. A reconnect is logged separately",
     ),
     Rule(
-        category="ws_retry",
+        category="websocket_retry",
         kind="activity",
         family="websocket",
         events=("ws.reconnect.attempt",),
@@ -258,7 +250,7 @@ def classify_event(event):
 
     It comes from the first rule that matches, else from its state, name and level.
     """
-    message = (event["text"] or "").lower()
+    message = (event["message"] or "").lower()
     for rule in RULES:
         if (
             event["event"] in rule.events
@@ -287,7 +279,7 @@ def find_family(event):
             return family
 
     if event["event"].startswith("pipeline."):
-        message = (event["text"] or "").strip().lower()
+        message = (event["message"] or "").strip().lower()
         for start, family in FAMILY_BY_MESSAGE_START:
             if message.startswith(start):
                 return family
@@ -313,7 +305,7 @@ def build_error_signature(event):
     if event["event"] in APP_REPORTS and event["code"]:
         return str(event["code"])
 
-    message = mask_text(event["text"])
+    message = mask_text(event["message"])
     if message:
         return join_parts(event["code"], message)
     return join_parts(event["event"], event["state"], event["code"])

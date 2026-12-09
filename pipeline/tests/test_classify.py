@@ -22,7 +22,7 @@ def ev(
     level="info",
     state=None,
     code=None,
-    text=None,
+    message=None,
 ):
     """One telemetry event, shaped like read.py returns it."""
     return {
@@ -36,14 +36,14 @@ def ev(
         "state": state,
         "stage": None,
         "code": code,
-        "text": text,
-        "at": START + timedelta(seconds=seconds),
+        "message": message,
+        "recorded_at": START + timedelta(seconds=seconds),
     }
 
 
-def system(seconds, event, connection="client-1", level="info", text=None):
+def system(seconds, event, connection="client-1", level="info", message=None):
     """An event the server recorded about a client connection."""
-    return ev(seconds, event, connection, "client", "system", level, text=text)
+    return ev(seconds, event, connection, "client", "system", level, message=message)
 
 
 CLOSED = "client websocket read failed: read tcp4 10.1.3.68:8080->10.1.4.5:43008: use of closed network connection"
@@ -65,7 +65,7 @@ def played(connection="client-1", at=0):
 def run(events):
     """Classify events. Returns the event rows and {connection: outcome}."""
     client_events, outcomes = classify.classify_session(
-        sorted(events, key=lambda e: e["at"]), {}
+        sorted(events, key=lambda e: e["recorded_at"]), {}
     )
     return client_events, {o["connection_id"]: o for o in outcomes}
 
@@ -141,7 +141,7 @@ class WhatCountsAsAnError(unittest.TestCase):
         rows, outcomes = run(
             played()
             + [
-                ev(40, "media.freeze", level="error", text="video froze"),
+                ev(40, "media.freeze", level="error", message="video froze"),
                 system(41, "client_disconnected"),
             ]
         )
@@ -150,7 +150,7 @@ class WhatCountsAsAnError(unittest.TestCase):
             ("error", "media", "uncategorized"),
         )
         self.assertEqual(
-            (outcomes["client-1"]["outcome"], outcomes["client-1"]["pattern"]),
+            (outcomes["client-1"]["outcome"], outcomes["client-1"]["error_sequence"]),
             ("video_with_errors", "media_error"),
         )
 
@@ -158,7 +158,7 @@ class WhatCountsAsAnError(unittest.TestCase):
         rows, outcomes = run(
             played()
             + [
-                ev(40, "media.stats", text="bitrate 3 mbps"),
+                ev(40, "media.stats", message="bitrate 3 mbps"),
                 system(41, "client_disconnected"),
             ]
         )
@@ -171,7 +171,7 @@ class WhatCountsAsAnError(unittest.TestCase):
         rows, outcomes = run(
             played()
             + [
-                ev(1.5, "ice.candidate.error", level="error", code="701", text=STUN),
+                ev(1.5, "ice.candidate.error", level="error", code="701", message=STUN),
                 system(60, "client_disconnected"),
             ]
         )
@@ -189,7 +189,7 @@ class WhatCountsAsAnError(unittest.TestCase):
                 "pipeline.connection.dropped",
                 level="error",
                 code="400",
-                text="Session has ended",
+                message="Session has ended",
             ),
         ]
         rows, outcomes = run(events)
@@ -204,7 +204,7 @@ class WhatCountsAsAnError(unittest.TestCase):
                 "pipeline.connection.dropped",
                 level="error",
                 code="500",
-                text="Session has ended",
+                message="Session has ended",
             ),
             system(60, "client_disconnected"),
         ]
@@ -229,7 +229,7 @@ class WhatCountsAsAnError(unittest.TestCase):
                             event,
                             level=level,
                             state=state,
-                            text="the previous state was failed, then disconnected",
+                            message="the previous state was failed, then disconnected",
                         )
                     )
                     self.assertEqual(found.kind, kind)
@@ -238,7 +238,7 @@ class WhatCountsAsAnError(unittest.TestCase):
         events = played() + [
             ev(100, "ws.disconnect", level="warn"),
             ev(100.1, "ws.reconnect.attempt", level="warn"),
-            system(100.2, "ws_error", level="warn", text=CLOSED),
+            system(100.2, "ws_error", level="warn", message=CLOSED),
             system(103, "client_reconnected"),
             ev(110, "ice.connection.state", level="warn", state="disconnected"),
             system(600, "client_disconnected"),
@@ -254,7 +254,7 @@ class WhatCountsAsAnError(unittest.TestCase):
         """The rule decides, not the level they are logged with."""
         for level in ("info", "warn", "error"):
             for event in (
-                system(1, "ws_error", text=CLOSED),
+                system(1, "ws_error", message=CLOSED),
                 ev(1, "ws.disconnect"),
                 ev(1, "ws.reconnect.attempt"),
                 ev(1, "ice.connection.state", state="disconnected"),
@@ -267,10 +267,10 @@ class WhatCountsAsAnError(unittest.TestCase):
 
     def test_abnormal_close_is_an_error_even_when_recovered(self):
         events = played() + [
-            system(100, "ws_error", level="warn", text=VANISHED),
+            system(100, "ws_error", level="warn", message=VANISHED),
             system(103, "client_reconnected"),
             system(600, "client_disconnected"),
-            system(600.1, "ws_error", level="warn", text=TIMEOUT),
+            system(600.1, "ws_error", level="warn", message=TIMEOUT),
         ]
         rows, outcomes = run(events)
         self.assertEqual(
@@ -299,14 +299,14 @@ class WhatCountsAsAnError(unittest.TestCase):
                 "pipeline.connection.dropped",
                 level="error",
                 code="500",
-                text="websocket initialization failed: host not ready: no active connection after 30s",
+                message="websocket initialization failed: host not ready: no active connection after 30s",
             ),
             ev(
                 31,
                 "pipeline.connection.dropped",
                 level="error",
                 code="500",
-                text="websocket initialization failed: unknown websocket error",
+                message="websocket initialization failed: unknown websocket error",
             ),
             ev(32, "ws.reconnect.exhausted", level="error"),
             ev(33, "media.decode.error", level="error", code="415"),
@@ -339,8 +339,14 @@ class WhatCountsAsAnError(unittest.TestCase):
     def test_app_reports_are_grouped_by_their_code(self):
         text = "WebSocket initialization failed: Unknown WebSocket error"
         events = played() + [
-            ev(30, "pipeline.connect.failure", level="error", code="500", text=text),
-            ev(31, "pipeline.connection.dropped", level="error", code="500", text=text),
+            ev(30, "pipeline.connect.failure", level="error", code="500", message=text),
+            ev(
+                31,
+                "pipeline.connection.dropped",
+                level="error",
+                code="500",
+                message=text,
+            ),
             ev(32, "webrtc.connection.state", level="error", state="failed"),
             system(60, "client_disconnected"),
         ]
@@ -367,7 +373,10 @@ class WhatCountsAsAnError(unittest.TestCase):
         rows, outcomes = run(events)
         self.assertEqual([row["event_family"] for row in rows], ["webrtc", "webrtc"])
         self.assertEqual(
-            (outcomes["client-1"]["pattern"], outcomes["client-1"]["error_count"]),
+            (
+                outcomes["client-1"]["error_sequence"],
+                outcomes["client-1"]["error_count"],
+            ),
             ("ice_failed > webrtc_failed", 2),
         )
 
@@ -379,7 +388,7 @@ class WhatCountsAsAnError(unittest.TestCase):
                 source="host",
                 level="error",
                 code="500",
-                text="webrtc connection failed",
+                message="webrtc connection failed",
             ),
             system(31, "client_disconnected"),
         ]
@@ -398,7 +407,7 @@ class WhatCountsAsAnError(unittest.TestCase):
             role=None,
             level="error",
             code="500",
-            text="websocket initialization failed: join rejected: connection denied",
+            message="websocket initialization failed: join rejected: connection denied",
         )
         rows, outcomes = run(played() + [failure, system(60, "client_disconnected")])
         self.assertEqual(
@@ -412,7 +421,7 @@ class WhatCountsAsAnError(unittest.TestCase):
                 "pipeline.connection.dropped",
                 level="error",
                 code="500",
-                text="webrtc connection failed",
+                message="webrtc connection failed",
             ),
             system(31, "client_disconnected"),
         ]
@@ -434,7 +443,7 @@ class MixedErrors(unittest.TestCase):
         "event": "ws_error",
         "level": "warn",
         "source": "system",
-        "text": VANISHED,
+        "message": VANISHED,
     }
 
     def error_facts(self, *errors):
@@ -455,10 +464,10 @@ class MixedErrors(unittest.TestCase):
 
     def test_the_type_follows_the_priority_not_the_order(self):
         in_priority = [
-            (self.WEBRTC, "webrtc.connection.state · failed"),
-            (self.ICE, "ice.connection.state · failed"),
+            (self.WEBRTC, "webrtc_state_failed"),
+            (self.ICE, "ice_state_failed"),
             (self.WEBSOCKET, "ws_error"),
-            (self.OTHER, "other errors"),
+            (self.OTHER, "other_error"),
         ]
         for i, (strong, name) in enumerate(in_priority):
             self.assertEqual(self.error_facts((10, strong)), (name, 10, 10))
@@ -473,15 +482,15 @@ class MixedErrors(unittest.TestCase):
 
     def test_only_a_failed_state_gets_the_failed_type(self):
         """Another state logged as an error is an error, but not a failed connection."""
-        for event, failed in (
-            ("webrtc.connection.state", self.WEBRTC),
-            ("ice.connection.state", self.ICE),
+        for event, failed, failed_type in (
+            ("webrtc.connection.state", self.WEBRTC, "webrtc_state_failed"),
+            ("ice.connection.state", self.ICE, "ice_state_failed"),
         ):
             for state in ("connected", "closed", None):
                 with self.subTest(event=event, state=state):
                     not_failed = {"event": event, "level": "error", "state": state}
                     self.assertEqual(
-                        self.error_facts((10, not_failed)), ("other errors", 10, 10)
+                        self.error_facts((10, not_failed)), ("other_error", 10, 10)
                     )
                     self.assertEqual(
                         self.error_facts((10, not_failed), (20, self.WEBSOCKET)),
@@ -489,7 +498,7 @@ class MixedErrors(unittest.TestCase):
                     )
                     self.assertEqual(
                         self.error_facts((10, not_failed), (20, failed)),
-                        (f"{event} · failed", 20, 10),
+                        (failed_type, 20, 10),
                     )
 
     def test_the_type_time_is_its_first_occurrence(self):
@@ -500,7 +509,7 @@ class MixedErrors(unittest.TestCase):
                 (40, self.ICE),
                 (50, self.WEBRTC),
             ),
-            ("webrtc.connection.state · failed", 30, 5),
+            ("webrtc_state_failed", 30, 5),
         )
 
     def test_recovery_video_then_three_types(self):
@@ -527,9 +536,9 @@ class MixedErrors(unittest.TestCase):
             (4, 4, 1, "video_with_errors"),
         )
         self.assertEqual(
-            (outcome["error_type"], outcome["pattern"]),
+            (outcome["error_type"], outcome["error_sequence"]),
             (
-                "webrtc.connection.state · failed",
+                "webrtc_state_failed",
                 "websocket_abnormal_close > ice_failed > webrtc_failed",
             ),
         )
@@ -537,8 +546,8 @@ class MixedErrors(unittest.TestCase):
 
     def test_warnings_and_activity_have_no_error_type(self):
         events = played() + [
-            ev(1.5, "ice.candidate.error", level="error", code="701", text=STUN),
-            system(50, "ws_error", level="warn", text=CLOSED),
+            ev(1.5, "ice.candidate.error", level="error", code="701", message=STUN),
+            system(50, "ws_error", level="warn", message=CLOSED),
             system(60, "client_disconnected"),
         ]
         outcome = run(events)[1]["client-1"]
@@ -572,10 +581,10 @@ class MixedErrors(unittest.TestCase):
         self.assertEqual(
             [outcomes[name]["error_type"] for name in errors],
             [
-                "webrtc.connection.state · failed",
-                "ice.connection.state · failed",
+                "webrtc_state_failed",
+                "ice_state_failed",
                 "ws_error",
-                "other errors",
+                "other_error",
                 None,
             ],
         )
@@ -588,21 +597,26 @@ class MixedErrors(unittest.TestCase):
         pick = random.Random(1)
         kinds = [self.WEBRTC, self.ICE, self.WEBSOCKET, self.OTHER]
         names = [
-            "webrtc.connection.state · failed",
-            "ice.connection.state · failed",
+            "webrtc_state_failed",
+            "ice_state_failed",
             "ws_error",
-            "other errors",
+            "other_error",
         ]
         harmless = [
             {
                 "event": "ice.candidate.error",
                 "level": "error",
                 "code": "701",
-                "text": STUN,
+                "message": STUN,
             },
-            {"event": "ws_error", "level": "warn", "source": "system", "text": CLOSED},
+            {
+                "event": "ws_error",
+                "level": "warn",
+                "source": "system",
+                "message": CLOSED,
+            },
             {"event": "ws.reconnect.attempt", "level": "warn"},
-            {"event": "pipeline.stage", "text": "webrtc connection failed"},
+            {"event": "pipeline.stage", "message": "webrtc connection failed"},
         ]
         for number in range(2000):
             errors = [
@@ -739,7 +753,7 @@ class Rules(unittest.TestCase):
                 rule.events[0],
                 state=rule.state,
                 code=rule.code,
-                text=" ".join(rule.fragments),
+                message=" ".join(rule.fragments),
             )
             with self.subTest(rule=rule.reason):
                 found = rules.classify_event(event)
@@ -772,20 +786,20 @@ class Rules(unittest.TestCase):
             ),
             ("400", "Host not ready: Session has ended", "host_not_ready"),
         ):
-            with self.subTest(code=code, text=text):
-                event = ev(1, "pipeline.connect.failure", code=code, text=text)
+            with self.subTest(code=code, message=text):
+                event = ev(1, "pipeline.connect.failure", code=code, message=text)
                 self.assertEqual(rules.classify_event(event).category, category)
 
     def test_only_the_code_field_is_compared_with_a_rules_code(self):
         ended = "Session has ended"
         for fields, kind in (
-            ({"code": "400", "text": ended}, "activity"),
-            ({"code": "400", "state": "closed", "text": ended}, "activity"),
-            ({"code": None, "text": ended}, "error"),
-            ({"code": "4000", "text": ended}, "error"),
-            ({"code": "1400", "text": ended}, "error"),
-            ({"state": "400", "text": ended}, "error"),
-            ({"code": "500", "text": f"first · 400 · {ended}"}, "error"),
+            ({"code": "400", "message": ended}, "activity"),
+            ({"code": "400", "state": "closed", "message": ended}, "activity"),
+            ({"code": None, "message": ended}, "error"),
+            ({"code": "4000", "message": ended}, "error"),
+            ({"code": "1400", "message": ended}, "error"),
+            ({"state": "400", "message": ended}, "error"),
+            ({"code": "500", "message": f"first · 400 · {ended}"}, "error"),
         ):
             with self.subTest(**fields):
                 event = ev(1, "pipeline.connection.dropped", level="error", **fields)
@@ -797,7 +811,7 @@ class Rules(unittest.TestCase):
             "pipeline.connect.failure",
             state="handshake timeout",
             code="join rejected",
-            text="Something else",
+            message="Something else",
         )
         self.assertEqual(rules.classify_event(event).category, "uncategorized")
 
@@ -818,7 +832,7 @@ class Rules(unittest.TestCase):
             ("device resolution failed: failed to fetch", "uncategorized"),
         ]
         for text, family in cases:
-            with self.subTest(text=text):
+            with self.subTest(message=text):
                 self.assertEqual(
                     rules.classify_event(
                         ev(
@@ -826,7 +840,7 @@ class Rules(unittest.TestCase):
                             "pipeline.connect.failure",
                             level="error",
                             code="500",
-                            text=text,
+                            message=text,
                         )
                     ).family,
                     family,

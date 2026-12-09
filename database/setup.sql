@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
     ice_gathered_at TIMESTAMPTZ NULL,    -- first ice.gathering.complete; does not prove that it could connect
     video_at TIMESTAMPTZ NULL,           -- first media.first_decode
     disconnected_at TIMESTAMPTZ NULL,    -- last client_disconnected; null when it connected again after it
-    client_sent BOOL NOT NULL,           -- the client itself logged at least one event
+    client_logged_events BOOL NOT NULL,  -- the client itself logged at least one event
 
     -- Errors, also those logged after the disconnect
     has_errors BOOL NOT NULL,
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
             'no_video_without_errors'
         )
     ),
-    pattern STRING NOT NULL,             -- its error categories in the order they first came; empty without errors
+    error_sequence STRING NOT NULL,      -- its error categories in the order they first came; empty without errors
     reconnects INT8 NOT NULL,            -- how often the WebSocket came back; says nothing about video
     possible_rejoin_of UUID NULL,        -- a guess from timing: it started right after that connection ended
     round_id UUID NULL,                  -- the round that saved this row
@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
     -- The dashboard filters by started_at and counts these columns without reading the table rows.
     INDEX client_outcomes_dashboard (started_at) STORING (
         session_id, connected_at, video_at, disconnected_at, outcome, has_errors,
-        error_type, error_type_at, first_error_at, client_sent, ice_gathered_at,
+        error_type, error_type_at, first_error_at, client_logged_events, ice_gathered_at,
         device_type, os_name, browser_name
     )
 );
@@ -77,11 +77,15 @@ ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS error_type_at TIMESTAMPTZ N
 ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS first_error_at TIMESTAMPTZ NULL;
 CREATE INDEX IF NOT EXISTS client_outcomes_dashboard ON client_outcomes (started_at) STORING (
     session_id, connected_at, video_at, disconnected_at, outcome, has_errors,
-    error_type, error_type_at, first_error_at, client_sent, ice_gathered_at,
+    error_type, error_type_at, first_error_at, client_logged_events, ice_gathered_at,
     device_type, os_name, browser_name
 );
 DROP INDEX IF EXISTS client_outcomes@client_outcomes_started;
 DROP INDEX IF EXISTS client_outcomes@client_outcomes_by_start;
+
+-- A table from before client_sent and pattern were renamed stops here. Run just rebuild:
+-- it deletes the derived tables and makes them again from the raw telemetry.
+SELECT client_logged_events, error_sequence FROM client_outcomes LIMIT 0;
 
 
 -- One row per event of a client connection that is not plain information.
@@ -122,10 +126,13 @@ CREATE TABLE IF NOT EXISTS processed_sessions (
     rules_version INT8 NOT NULL,         -- RULES_VERSION in pipeline/rules.py
     round_id UUID NULL,                  -- the round that classified it last
 
-    -- Where a normal round starts to look, and which sessions have older rules.
+    -- Where a normal round starts to look, which sessions have older rules, and how
+    -- many sessions a round saved.
     INDEX processed_sessions_last (last_event_at),
-    INDEX processed_sessions_rules (rules_version)
+    INDEX processed_sessions_rules (rules_version),
+    INDEX processed_sessions_round (round_id)
 );
+CREATE INDEX IF NOT EXISTS processed_sessions_round ON processed_sessions (round_id);
 
 
 -- One row per round of the pipeline.
@@ -135,5 +142,10 @@ CREATE TABLE IF NOT EXISTS pipeline_rounds (
     finished_at TIMESTAMPTZ NULL,
     status STRING NOT NULL CHECK (status IN ('running', 'ok', 'failed')),
     sessions INT8 NOT NULL DEFAULT 0,    -- how many sessions it saved
-    error STRING NULL                    -- why it failed
+    error STRING NULL,                   -- why it failed
+
+    -- Each round looks for rounds that were killed while running.
+    INDEX pipeline_rounds_running (status) WHERE status = 'running'
 );
+CREATE INDEX IF NOT EXISTS pipeline_rounds_running ON pipeline_rounds (status)
+    WHERE status = 'running';
