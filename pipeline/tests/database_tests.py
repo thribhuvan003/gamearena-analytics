@@ -7,6 +7,7 @@ Most tests end with database/check.sql, so the Python rules and the separate SQL
 must agree on their events.
 """
 
+import argparse
 import itertools
 import json
 import os
@@ -248,6 +249,8 @@ class PipelineOnADatabase(unittest.TestCase):
             test_db.execute(f"DELETE FROM {table} WHERE true")
 
     def assert_check_sql_finds_nothing(self):
+        """Run database/check.sql and return its numbers."""
+        numbers = {}
         sql = (ROOT / "database/check.sql").read_text(encoding="utf-8")
         sql = sql.replace(
             "gamearena_analytics.public.session_telemetry_events", EVENTS
@@ -257,8 +260,9 @@ class PipelineOnADatabase(unittest.TestCase):
             for name, value in (cursor.fetchone() or {}).items():
                 if name.endswith(("_missing", "_extra", "_wrong", "changed_since")):
                     self.assertEqual(value, 0, f"{name} in database/check.sql")
+                numbers[name] = value
             if not cursor.nextset():
-                return
+                return numbers
 
     # Which sessions are ready
 
@@ -503,6 +507,45 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assertEqual((run_round(), count("client_outcomes")), (1, 2))
         self.assert_check_sql_finds_nothing()
 
+    def test_the_first_error_is_kept_when_the_connection_is_lost_too(self):
+        add_session()
+
+        def lose_the_connection_and_fail(conn, *rest):
+            conn.close()
+            raise RuntimeError("the real problem")
+
+        with (
+            mock.patch.object(pipeline, "classify_batch", lose_the_connection_and_fail),
+            self.assertRaisesRegex(RuntimeError, "the real problem"),
+        ):
+            run_round()
+        self.assertEqual(run_round(), 1)
+        self.assertEqual(
+            [
+                row["status"]
+                for row in test_db.execute(
+                    "SELECT status FROM pipeline_rounds ORDER BY started_at"
+                )
+            ],
+            ["failed", "ok"],
+        )
+
+    def test_ctrl_c_stops_the_continuous_run_when_the_connection_is_lost_too(self):
+        add_session()
+
+        def lose_the_connection_and_stop(conn, *rest):
+            conn.close()
+            raise KeyboardInterrupt
+
+        arguments = argparse.Namespace(once=False, limit=None, full=False)
+        with (
+            mock.patch.object(pipeline, "classify_batch", lose_the_connection_and_stop),
+            mock.patch.object(
+                pipeline.time, "sleep", side_effect=AssertionError("It tries again")
+            ),
+        ):
+            pipeline.run(arguments)
+
     def test_the_continuous_run_finds_new_sessions_and_very_late_events_after_a_restart(
         self,
     ):
@@ -589,6 +632,24 @@ class PipelineOnADatabase(unittest.TestCase):
         )
         self.assert_check_sql_finds_nothing()
 
+    def test_short_connections_are_left_out_and_counted(self):
+        session, connection = add_session(errors=[WEBRTC_FAILED])
+        for error in (WEBRTC_FAILED, WEBSOCKET_LOST, None):
+            short = uuid4()
+            add_events(
+                [
+                    make_event(session, short, 65, "client_connected"),
+                    *([make_event(session, short, 65, **error)] if error else []),
+                    make_event(session, short, 65, "client_disconnected"),
+                ]
+            )
+        run_round()
+        self.assertEqual((count("client_outcomes"), count("client_events")), (1, 1))
+        numbers = self.assert_check_sql_finds_nothing()
+        self.assertEqual(
+            (numbers["too_short_left_out"], numbers["too_short_with_errors"]), (3, 2)
+        )
+
     def test_odd_payloads_do_not_stop_the_pipeline(self):
         session, connection = add_session()
         for payload in (
@@ -645,11 +706,13 @@ class PipelineOnADatabase(unittest.TestCase):
             "Session has ended",
             "WebRTC connection failed",
             "WebSocket initialization failed: Host not ready",
+            "WebSocket initialization failed: Session has ended",
+            "\n\tWebSocket  handshake\ntimeout",
         )
         session, events = uuid4(), []
         for name, state, level, code, text in itertools.product(
             names,
-            (None, "connected", "disconnected", "failed"),
+            (None, "connected", "disconnected", "failed", "400"),
             ("info", "warn", "error"),
             (None, "400", "500"),
             texts,

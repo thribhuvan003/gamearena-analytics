@@ -75,9 +75,11 @@ LEFT JOIN client_outcomes o ON o.connection_id = e.connection_id;
 
 -- Check 2, events: each event of a stored connection that is not plain information is stored once,
 -- as logged, with the right kind, family and category.
+-- too_short_with_errors = how many of the connections left out in check 1 logged an error.
 WITH logged AS (
     SELECT
         e.id,
+        o.connection_id IS NOT NULL AS is_stored,
         e.session_id,
         e.connection_id,
         e.recorded_at,
@@ -87,10 +89,15 @@ WITH logged AS (
         coalesce(e.payload->>'state', '') AS state,
         e.payload->>'stage' AS stage,
         coalesce(e.payload->>'code', e.payload->>'errorCode', '') AS code,
-        ltrim(lower(coalesce(e.payload->>'reason', e.payload->>'errorText', e.message, ''))) AS text
+        ltrim(
+            lower(coalesce(e.payload->>'reason', e.payload->>'errorText', e.message, '')),
+            E' \t\r\n'
+        ) AS text
     FROM gamearena_analytics.public.session_telemetry_events e
-    JOIN client_outcomes o ON o.connection_id = e.connection_id
+    JOIN processed_sessions p ON p.session_id = e.session_id
+    LEFT JOIN client_outcomes o ON o.connection_id = e.connection_id
     WHERE e.connection_role::TEXT = 'client'
+      AND e.connection_id IS NOT NULL
       AND e.recorded_at <= now()
 ),
 marked AS (
@@ -164,7 +171,7 @@ SELECT
     (
         SELECT count(*)
         FROM client_events x
-        WHERE NOT EXISTS (SELECT 1 FROM expected WHERE expected.id = x.id)
+        WHERE NOT EXISTS (SELECT 1 FROM expected WHERE expected.id = x.id AND expected.is_stored)
     ) AS events_extra,
     count(*) FILTER (
         WHERE s.session_id <> e.session_id
@@ -178,9 +185,15 @@ SELECT
     count(*) FILTER (WHERE s.kind <> e.kind) AS kind_wrong,
     count(*) FILTER (WHERE s.event_family <> e.event_family) AS family_wrong,
     count(*) FILTER (WHERE s.category <> e.category) AS category_wrong,
-    count(*) FILTER (WHERE s.signature = '') AS empty_signature_wrong
+    count(*) FILTER (WHERE s.signature = '') AS empty_signature_wrong,
+    (
+        SELECT count(DISTINCT connection_id)
+        FROM expected
+        WHERE kind = 'error' AND NOT is_stored
+    ) AS too_short_with_errors
 FROM expected e
-LEFT JOIN client_events s ON s.id = e.id;
+LEFT JOIN client_events s ON s.id = e.id
+WHERE e.is_stored;
 
 
 -- Check 3, errors and outcome: worked out from the events that check 2 compared.
