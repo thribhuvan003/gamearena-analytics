@@ -250,7 +250,7 @@ def classify_event(event):
 
     It comes from the first rule that matches, else from its state, name and level.
     """
-    message = (event["text"] or "").lower()
+    message = (event["message"] or "").lower()
     for rule in RULES:
         if (
             event["event"] in rule.events
@@ -279,7 +279,7 @@ def find_family(event):
             return family
 
     if event["event"].startswith("pipeline."):
-        message = (event["text"] or "").strip().lower()
+        message = (event["message"] or "").strip().lower()
         for start, family in FAMILY_BY_MESSAGE_START:
             if message.startswith(start):
                 return family
@@ -305,7 +305,7 @@ def build_error_signature(event):
     if event["event"] in APP_REPORTS and event["code"]:
         return str(event["code"])
 
-    message = mask_text(event["text"])
+    message = mask_text(event["message"])
     if message:
         return join_parts(event["code"], message)
     return join_parts(event["event"], event["state"], event["code"])
