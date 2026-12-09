@@ -37,9 +37,10 @@ CONNECTIONS_TABLE = os.environ.get(
     "gamearena_source.public.session_client_connections",
 )
 
-# Sessions per batch, and seconds between two rounds.
+# Sessions per batch, and seconds between two rounds. A session is only ready
+# SETTLE_MINUTES after it ended, so checking more often than this gains nothing.
 BATCH_SIZE = int(os.environ.get("ANALYTICS_BATCH_SIZE", "200"))
-WAIT_SECONDS = int(os.environ.get("ANALYTICS_WAIT_SECONDS", "30"))
+WAIT_SECONDS = int(os.environ.get("ANALYTICS_WAIT_SECONDS", "300"))
 
 # A session is ready when it ended and was quiet for SETTLE_MINUTES, or when it was
 # quiet for INACTIVE_HOURS without a session_ended.

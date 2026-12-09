@@ -31,7 +31,7 @@ just check      # every missing, extra and wrong must be 0
 Then, in two terminals:
 
 ```bash
-just live       # the pipeline, a round every 30 seconds
+just live       # the pipeline, a round every 5 minutes
 just dev        # the dashboard at http://127.0.0.1:3000
 ```
 
@@ -43,7 +43,7 @@ None of these deletes results:
 | --- | --- |
 | `just setup` | Create the derived database and its tables. Safe to run again |
 | `just run` | Classify new and changed sessions once |
-| `just live` | Do that every 30 seconds until Ctrl+C |
+| `just live` | Do that every 5 minutes until Ctrl+C |
 | `just reconcile` | Compare every session with its saved result and classify the changed ones |
 | `just status` | Show the outcomes, the sessions that wait and the last rounds |
 | `just check` | Work out the results again in SQL and compare. Also shows how many short connections were left out, and how many of them had an error |
@@ -149,7 +149,7 @@ If a setting is missing, every page answers 503 instead of opening without a log
 | `ANALYTICS_EVENTS_TABLE` | `gamearena_analytics.public.session_telemetry_events` |
 | `ANALYTICS_CONNECTIONS_TABLE` | `gamearena_source.public.session_client_connections` |
 | `ANALYTICS_BATCH_SIZE` | `200` sessions |
-| `ANALYTICS_WAIT_SECONDS` | `30` |
+| `ANALYTICS_WAIT_SECONDS` | `300` |
 | `ANALYTICS_SETTLE_MINUTES` | `10` |
 | `ANALYTICS_INACTIVE_HOURS` | `2` |
 | `ANALYTICS_LOOKBACK_HOURS` | `24` |
