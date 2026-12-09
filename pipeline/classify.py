@@ -24,12 +24,12 @@ def classify_session(events, user_agents):
             events_by_connection.setdefault(event["connection_id"], []).append(event)
 
     client_events = []
-    outcomes = []
+    connections = []
     for connection_id, connection_events in events_by_connection.items():
-        outcome = find_milestones(connection_id, connection_events)
+        connection = find_milestones(connection_id, connection_events)
 
         # Agreed rule: neither a short connection nor its events are stored.
-        if is_short_connection(outcome):
+        if is_short_connection(connection):
             continue
 
         event_rows = []
@@ -39,20 +39,20 @@ def classify_session(events, user_agents):
                 event_rows.append(row)
 
         error_rows = [row for row in event_rows if row["kind"] == "error"]
-        outcome.update(summarize_errors(error_rows))
+        connection.update(summarize_errors(error_rows))
 
         user_agent = user_agents.get(connection_id)
-        outcome["user_agent"] = user_agent
-        outcome.update(useragent.parse(user_agent))
+        connection["user_agent"] = user_agent
+        connection.update(useragent.parse(user_agent))
 
-        outcome["lifecycle_complete"] = is_lifecycle_complete(outcome)
-        outcome["outcome"] = decide_outcome(outcome)
+        connection["lifecycle_complete"] = is_lifecycle_complete(connection)
+        connection["outcome"] = decide_outcome(connection)
 
         client_events += event_rows
-        outcomes.append(outcome)
+        connections.append(connection)
 
-    mark_possible_rejoins(outcomes)
-    return client_events, outcomes
+    mark_possible_rejoins(connections)
+    return client_events, connections
 
 
 def find_milestones(connection_id, events):
@@ -107,10 +107,10 @@ def find_final_disconnect(connect_times, disconnect_times):
     return last_disconnect
 
 
-def is_short_connection(outcome):
+def is_short_connection(connection):
     """Check whether the connection was so short that it is left out."""
-    connected_at = outcome["connected_at"]
-    disconnected_at = outcome["disconnected_at"]
+    connected_at = connection["connected_at"]
+    disconnected_at = connection["disconnected_at"]
     if connected_at is None or disconnected_at is None:
         return False
 
@@ -183,47 +183,47 @@ def error_name(row):
     return row["category"]
 
 
-def is_lifecycle_complete(outcome):
+def is_lifecycle_complete(connection):
     """Check whether connect, first video and disconnect were logged in that order."""
-    connected_at = outcome["connected_at"]
-    video_at = outcome["video_at"]
-    disconnected_at = outcome["disconnected_at"]
+    connected_at = connection["connected_at"]
+    video_at = connection["video_at"]
+    disconnected_at = connection["disconnected_at"]
     if connected_at is None or video_at is None or disconnected_at is None:
         return False
 
     return connected_at <= video_at <= disconnected_at
 
 
-def decide_outcome(outcome):
+def decide_outcome(connection):
     """Return one of the five outcomes, from video, errors and a complete lifecycle."""
-    if outcome["video_at"] is None:
-        if outcome["has_errors"]:
+    if connection["video_at"] is None:
+        if connection["has_errors"]:
             return "no_video_with_errors"
         return "no_video_without_errors"
 
-    if outcome["has_errors"]:
+    if connection["has_errors"]:
         return "video_with_errors"
-    if outcome["lifecycle_complete"]:
+    if connection["lifecycle_complete"]:
         return "completed_without_errors"
     return "video_incomplete_without_errors"
 
 
-def mark_possible_rejoins(outcomes):
+def mark_possible_rejoins(connections):
     """Note when a connection started shortly after another one in its session ended.
 
     Only a guess from timing. It can also be another player joining.
     """
     longest_gap = timedelta(seconds=rules.REJOIN_WITHIN_SECONDS)
 
-    for outcome in outcomes:
-        started_at = outcome["started_at"]
+    for connection in connections:
+        started_at = connection["started_at"]
         just_ended = [
             other
-            for other in outcomes
-            if other is not outcome
+            for other in connections
+            if other is not connection
             and other["disconnected_at"] is not None
             and started_at - longest_gap <= other["disconnected_at"] <= started_at
         ]
         if just_ended:
             latest = max(just_ended, key=lambda other: other["disconnected_at"])
-            outcome["possible_rejoin_of"] = latest["connection_id"]
+            connection["possible_rejoin_of"] = latest["connection_id"]
