@@ -249,6 +249,8 @@ class PipelineOnADatabase(unittest.TestCase):
             test_db.execute(f"DELETE FROM {table} WHERE true")
 
     def assert_check_sql_finds_nothing(self):
+        """Run database/check.sql and return its numbers."""
+        numbers = {}
         sql = (ROOT / "database/check.sql").read_text(encoding="utf-8")
         sql = sql.replace(
             "gamearena_analytics.public.session_telemetry_events", EVENTS
@@ -258,8 +260,9 @@ class PipelineOnADatabase(unittest.TestCase):
             for name, value in (cursor.fetchone() or {}).items():
                 if name.endswith(("_missing", "_extra", "_wrong", "changed_since")):
                     self.assertEqual(value, 0, f"{name} in database/check.sql")
+                numbers[name] = value
             if not cursor.nextset():
-                return
+                return numbers
 
     # Which sessions are ready
 
@@ -628,6 +631,24 @@ class PipelineOnADatabase(unittest.TestCase):
             {outcome_of(player)["os_name"] for player in players}, {"Linux"}
         )
         self.assert_check_sql_finds_nothing()
+
+    def test_short_connections_are_left_out_and_counted(self):
+        session, connection = add_session(errors=[WEBRTC_FAILED])
+        for error in (WEBRTC_FAILED, WEBSOCKET_LOST, None):
+            short = uuid4()
+            add_events(
+                [
+                    make_event(session, short, 65, "client_connected"),
+                    *([make_event(session, short, 65, **error)] if error else []),
+                    make_event(session, short, 65, "client_disconnected"),
+                ]
+            )
+        run_round()
+        self.assertEqual((count("client_outcomes"), count("client_events")), (1, 1))
+        numbers = self.assert_check_sql_finds_nothing()
+        self.assertEqual(
+            (numbers["too_short_left_out"], numbers["too_short_with_errors"]), (3, 2)
+        )
 
     def test_odd_payloads_do_not_stop_the_pipeline(self):
         session, connection = add_session()
