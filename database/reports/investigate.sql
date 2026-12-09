@@ -7,7 +7,7 @@ SELECT floor(extract(epoch FROM error_type_at - connected_at))::INT8 AS seconds_
        count(*) AS connections,
        count(video_at) AS of_them_with_video
 FROM client_outcomes
-WHERE error_type IN ('webrtc.connection.state · failed', 'ice.connection.state · failed')
+WHERE error_type IN ('webrtc_state_failed', 'ice_state_failed')
 GROUP BY 1
 ORDER BY connections DESC
 LIMIT 10;
@@ -80,7 +80,7 @@ SELECT (o.started_at AT TIME ZONE 'UTC')::DATE AS day,
        round(100.0 * count(*) FILTER (WHERE failed) / count(*), 1) AS percent,
        count(DISTINCT CASE WHEN failed THEN s.device_id END) AS hosts_with_failures,
        count(DISTINCT CASE WHEN failed THEN c.auth_id END) AS sign_in_ids_with_failures
-FROM (SELECT *, coalesce(error_type IN ('webrtc.connection.state · failed', 'ice.connection.state · failed'), false) AS failed FROM client_outcomes) o
+FROM (SELECT *, coalesce(error_type IN ('webrtc_state_failed', 'ice_state_failed'), false) AS failed FROM client_outcomes) o
 JOIN gamearena_source.public.session_client_connections c ON c.id = o.connection_id
 LEFT JOIN gamearena_source.public.host_sessions s ON s.id = o.session_id
 GROUP BY 1

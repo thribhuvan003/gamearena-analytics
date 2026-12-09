@@ -455,10 +455,10 @@ class MixedErrors(unittest.TestCase):
 
     def test_the_type_follows_the_priority_not_the_order(self):
         in_priority = [
-            (self.WEBRTC, "webrtc.connection.state · failed"),
-            (self.ICE, "ice.connection.state · failed"),
+            (self.WEBRTC, "webrtc_state_failed"),
+            (self.ICE, "ice_state_failed"),
             (self.WEBSOCKET, "ws_error"),
-            (self.OTHER, "other errors"),
+            (self.OTHER, "other_error"),
         ]
         for i, (strong, name) in enumerate(in_priority):
             self.assertEqual(self.error_facts((10, strong)), (name, 10, 10))
@@ -473,15 +473,15 @@ class MixedErrors(unittest.TestCase):
 
     def test_only_a_failed_state_gets_the_failed_type(self):
         """Another state logged as an error is an error, but not a failed connection."""
-        for event, failed in (
-            ("webrtc.connection.state", self.WEBRTC),
-            ("ice.connection.state", self.ICE),
+        for event, failed, failed_type in (
+            ("webrtc.connection.state", self.WEBRTC, "webrtc_state_failed"),
+            ("ice.connection.state", self.ICE, "ice_state_failed"),
         ):
             for state in ("connected", "closed", None):
                 with self.subTest(event=event, state=state):
                     not_failed = {"event": event, "level": "error", "state": state}
                     self.assertEqual(
-                        self.error_facts((10, not_failed)), ("other errors", 10, 10)
+                        self.error_facts((10, not_failed)), ("other_error", 10, 10)
                     )
                     self.assertEqual(
                         self.error_facts((10, not_failed), (20, self.WEBSOCKET)),
@@ -489,7 +489,7 @@ class MixedErrors(unittest.TestCase):
                     )
                     self.assertEqual(
                         self.error_facts((10, not_failed), (20, failed)),
-                        (f"{event} · failed", 20, 10),
+                        (failed_type, 20, 10),
                     )
 
     def test_the_type_time_is_its_first_occurrence(self):
@@ -500,7 +500,7 @@ class MixedErrors(unittest.TestCase):
                 (40, self.ICE),
                 (50, self.WEBRTC),
             ),
-            ("webrtc.connection.state · failed", 30, 5),
+            ("webrtc_state_failed", 30, 5),
         )
 
     def test_recovery_video_then_three_types(self):
@@ -529,7 +529,7 @@ class MixedErrors(unittest.TestCase):
         self.assertEqual(
             (outcome["error_type"], outcome["pattern"]),
             (
-                "webrtc.connection.state · failed",
+                "webrtc_state_failed",
                 "websocket_abnormal_close > ice_failed > webrtc_failed",
             ),
         )
@@ -572,10 +572,10 @@ class MixedErrors(unittest.TestCase):
         self.assertEqual(
             [outcomes[name]["error_type"] for name in errors],
             [
-                "webrtc.connection.state · failed",
-                "ice.connection.state · failed",
+                "webrtc_state_failed",
+                "ice_state_failed",
                 "ws_error",
-                "other errors",
+                "other_error",
                 None,
             ],
         )
@@ -588,10 +588,10 @@ class MixedErrors(unittest.TestCase):
         pick = random.Random(1)
         kinds = [self.WEBRTC, self.ICE, self.WEBSOCKET, self.OTHER]
         names = [
-            "webrtc.connection.state · failed",
-            "ice.connection.state · failed",
+            "webrtc_state_failed",
+            "ice_state_failed",
             "ws_error",
-            "other errors",
+            "other_error",
         ]
         harmless = [
             {

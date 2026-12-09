@@ -344,7 +344,7 @@ class PipelineOnADatabase(unittest.TestCase):
         after = outcome_of(connection)
         self.assertEqual(
             (after["error_type"], after["error_count"]),
-            ("webrtc.connection.state · failed", 2),
+            ("webrtc_state_failed", 2),
         )
         self.assertEqual(after["first_error_at"], before["first_error_at"])
         self.assertEqual(
@@ -625,7 +625,7 @@ class PipelineOnADatabase(unittest.TestCase):
         run_round()
         self.assertEqual(
             [outcome_of(player)["error_type"] for player in players],
-            ["webrtc.connection.state · failed", "ws_error", None],
+            ["webrtc_state_failed", "ws_error", None],
         )
         self.assertEqual(
             {outcome_of(player)["os_name"] for player in players}, {"Linux"}

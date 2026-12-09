@@ -64,10 +64,18 @@ export const FAMILY_LABELS: Record<string, string> = {
 
 // The error types of /summary in plain words.
 export const ERROR_NAMES: Record<ErrorType, string> = {
-  "webrtc.connection.state · failed": "WebRTC connection failure",
-  "ice.connection.state · failed": "ICE connection failure",
+  webrtc_state_failed: "WebRTC connection failure",
+  ice_state_failed: "ICE connection failure",
   ws_error: "WebSocket error",
-  "other errors": "Other errors",
+  other_error: "Other errors",
+};
+
+// What was logged for each error type.
+export const ERROR_LOGGED: Record<ErrorType, string> = {
+  webrtc_state_failed: "webrtc.connection.state · failed",
+  ice_state_failed: "ice.connection.state · failed",
+  ws_error: "ws_error",
+  other_error: "all other logged errors",
 };
 
 // The three user-agent distributions.

@@ -249,7 +249,7 @@ export async function getFreshness(): Promise<{ dataUntil: Date | null; latest?:
 // ---------- Summary page (/summary) ----------
 
 // Each connection with errors has one error type, so the types add up. The pipeline picks it (pipeline/rules.py ERROR_TYPES, the same names and order).
-export const ERROR_TYPES = ["webrtc.connection.state · failed", "ice.connection.state · failed", "ws_error", "other errors"] as const;
+export const ERROR_TYPES = ["webrtc_state_failed", "ice_state_failed", "ws_error", "other_error"] as const;
 export type ErrorType = (typeof ERROR_TYPES)[number];
 // Its first error came after, or before, video was logged as started (media.first_decode). Neither is true without an error or without video. As SQL on alias c.
 const AFTER_VIDEO = "c.first_error_at >= c.video_at";
