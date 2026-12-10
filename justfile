@@ -31,10 +31,10 @@ live:
 full:
     {{python}} -m pipeline run --full
 
-# DELETES the four derived tables, never the raw telemetry. Stop every pipeline first
+# DELETES the four derived tables (and client_outcomes, their old name), never the raw telemetry. Stop every pipeline first
 reset:
     {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
-    {{db}} -e "DROP TABLE IF EXISTS client_events, client_connection_summary, processed_sessions, pipeline_rounds"
+    {{db}} -e "DROP TABLE IF EXISTS client_events, client_connection_summary, client_outcomes, processed_sessions, pipeline_rounds"
 
 # DELETES the four derived tables, creates them again and classifies every session
 rebuild: reset setup full
