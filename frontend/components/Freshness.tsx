@@ -13,7 +13,8 @@ export default async function Freshness() {
       <p className="subtitle">
         {dataUntil ? `Data until ${toMinute(dataUntil)}` : "No data yet"} · {lastOk?.finished_at ? `pipeline last finished ${toMinute(lastOk.finished_at)}` : "the pipeline has not finished a run yet"}
       </p>
-      {latest && latest.status !== "ok" && <p className="note" role="status">Latest pipeline round: {latest.status}{latest.error ? ` (${latest.error})` : ""}. Numbers may be incomplete until a round finishes.</p>}
+      {latest?.status === "running" && <p className="note" role="status">The latest pipeline round has not finished: it is still running, or it stopped. Numbers may be incomplete until a round finishes.</p>}
+      {latest?.status === "failed" && <p className="note" role="status">The latest pipeline round failed{latest.error ? ` (${latest.error})` : ""}. Numbers may be incomplete until a round finishes.</p>}
     </>
   );
 }

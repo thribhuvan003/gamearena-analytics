@@ -1,6 +1,6 @@
-# Runs the pipeline: python -m pipeline run | status (used by the just commands).
-# One round: take the lock -> find finished sessions -> per 200 sessions: read,
-# classify, save -> mark the round ok or failed.
+# Runs the pipeline: python -m pipeline run | status | check (used by the just commands).
+# One round: find ready sessions -> per 200: pick them up, read, classify, save ->
+# mark the round ok or failed. Several pipelines can run at once.
 
 import argparse
 import signal
@@ -8,9 +8,9 @@ import time
 
 import psycopg
 
-from pipeline import classify, config, db, read, rules, status, store
+from pipeline import classify, config, db, read, status, store
 
-# Try a batch up to 5 times when CockroachDB asks for a retry.
+# Try a transaction up to 5 times when CockroachDB asks for a retry.
 BATCH_TRIES = 5
 BATCH_RETRY_SECONDS = 1
 
@@ -49,11 +49,19 @@ def main():
         "status",
         help="show totals and the last rounds; changes nothing",
     )
+    commands.add_parser(
+        "check",
+        help="run database/check.sql; fails if a result is wrong",
+    )
 
     args = parser.parse_args()
     if args.command == "status":
         with db.connect() as conn:
             status.show_status(conn)
+        return
+    if args.command == "check":
+        with db.connect() as conn:
+            status.run_check(conn)
         return
 
     if args.limit is not None and args.limit < 1:
@@ -81,21 +89,12 @@ def run(args):
             full = args.full or full_check_due
 
             try:
-                # Separate connection for the lock, so it stays held while batches commit.
-                with db.connect() as lock_conn, db.connect() as conn:
-                    store.hold_lock(lock_conn)
-                    sessions_processed = run_one_round(
-                        conn, lock_conn, args.limit, full
-                    )
+                with db.connect() as conn:
+                    sessions_processed = run_one_round(conn, args.limit, full)
 
                 if full:
                     next_full_check = time.monotonic() + config.FULL_CHECK_HOURS * 3600
                 print(f"Done. {sessions_processed} sessions classified this round")
-
-            except store.AnotherPipelineRunning as error:
-                if run_once:
-                    raise SystemExit(f"{error} Try again when it is done.")
-                print(f"{error} Next try in {config.WAIT_SECONDS} s")
 
             except psycopg.OperationalError as error:
                 if run_once:
@@ -114,15 +113,13 @@ def run(args):
 
 
 # One round: record it as running, process the sessions, mark it ok or failed.
-# Returns how many sessions were processed.
-def run_one_round(conn, lock_conn, limit, full):
+# Returns how many sessions were saved.
+def run_one_round(conn, limit, full):
     round_id = store.start_round(conn)
     conn.commit()
 
     try:
-        sessions_processed = classify_ready_sessions(
-            conn, lock_conn, round_id, limit, full
-        )
+        sessions_processed = classify_ready_sessions(conn, round_id, limit, full)
     except BaseException as error:
         # Also on Ctrl+C, so the round is not left as "running".
         record_failed_round(conn, round_id, error)
@@ -133,7 +130,7 @@ def run_one_round(conn, lock_conn, limit, full):
     return sessions_processed
 
 
-# Mark the round failed. If that fails too, only print it; the next round marks it.
+# Mark the round failed. If that fails too, only print it; the round stays "running".
 def record_failed_round(conn, round_id, error):
     try:
         conn.rollback()
@@ -144,8 +141,9 @@ def record_failed_round(conn, round_id, error):
         print(f"Could not record the failed round: {second_error}")
 
 
-# Process the finished sessions 200 at a time. Returns how many.
-def classify_ready_sessions(conn, lock_conn, round_id, limit, full):
+# Find the ready sessions, then pick up and process them 200 at a time. Sessions another
+# pipeline picked up first are skipped. Returns how many sessions were saved.
+def classify_ready_sessions(conn, round_id, limit, full):
     ready_sessions = read.find_ready_sessions(conn, limit, full)
     # End this long read now, or the first batch could conflict with it.
     conn.commit()
@@ -153,55 +151,74 @@ def classify_ready_sessions(conn, lock_conn, round_id, limit, full):
     if ready_sessions:
         print(f"{len(ready_sessions)} sessions are ready to classify")
 
+    saved = 0
     for start in range(0, len(ready_sessions), config.BATCH_SIZE):
-        # Stop if the lock was lost.
-        store.hold_lock(lock_conn)
+        ready = ready_sessions[start : start + config.BATCH_SIZE]
+        batch = in_transaction(conn, lambda: store.pick_sessions(conn, ready, round_id))
+        if not batch:
+            continue
 
-        batch = ready_sessions[start : start + config.BATCH_SIZE]
-        connection_count, event_count = classify_batch(conn, batch, round_id)
+        try:
+            sessions, connections, events = in_transaction(
+                conn, lambda: classify_batch(conn, batch, round_id)
+            )
+        except BaseException:
+            release_failed_batch(conn, batch, round_id)
+            raise
+
+        saved += sessions
         print(
-            f"Saved {start + len(batch)} of {len(ready_sessions)} sessions "
-            f"(this batch: {connection_count} client connections, "
-            f"{event_count} events)"
+            f"{start + len(ready)} of {len(ready_sessions)} looked at. This batch: "
+            f"{sessions} sessions, {connections} client connections, {events} events"
         )
 
-    return len(ready_sessions)
+    return saved
 
 
-# Read, classify and save one batch in one transaction. Returns (connections, events).
+# Read, classify and save one batch. Returns (sessions, connections, events) saved.
 def classify_batch(conn, batch, round_id):
     session_ids = [session.session_id for session in batch]
+    events_by_session = read.read_events(conn, session_ids)
+    user_agents = read.read_user_agents(conn, session_ids)
 
+    client_events = []
+    outcomes = []
+    for events in events_by_session.values():
+        new_events, new_outcomes = classify.classify_session(events, user_agents)
+        client_events += new_events
+        outcomes += new_outcomes
+
+    return store.save_sessions(conn, batch, client_events, outcomes, round_id)
+
+
+# Run work() in one transaction and commit. When CockroachDB asks for a retry,
+# nothing of it was saved, so try again, up to BATCH_TRIES times.
+def in_transaction(conn, work):
     for attempt in range(1, BATCH_TRIES + 1):
         try:
-            events_by_session = read.read_events(conn, session_ids)
-            user_agents = read.read_user_agents(conn, session_ids)
-
-            client_events = []
-            outcomes = []
-            for events in events_by_session.values():
-                new_events, new_outcomes = classify.classify_session(
-                    events, user_agents
-                )
-                client_events += new_events
-                outcomes += new_outcomes
-
-            store.save_sessions(
-                conn, batch, client_events, outcomes, rules.RULES_VERSION, round_id
-            )
+            result = work()
             conn.commit()
-            return len(outcomes), len(client_events)
-
+            return result
         except psycopg.errors.SerializationFailure:
-            # CockroachDB asks to retry the transaction. Nothing of this batch was saved.
             conn.rollback()
             if attempt == BATCH_TRIES:
                 raise
             print(
-                "The database asked to try this batch again "
+                "The database asked to try again "
                 f"(try {attempt} of {BATCH_TRIES} failed)"
             )
             time.sleep(BATCH_RETRY_SECONDS)
+
+
+# After a failed batch, give its sessions back so the next round can take them at once.
+# If that fails too, they are free again after CLAIM_TIMEOUT_MINUTES.
+def release_failed_batch(conn, batch, round_id):
+    try:
+        conn.rollback()
+        store.release_sessions(conn, batch, round_id)
+        conn.commit()
+    except psycopg.Error as error:
+        print(f"Could not release the sessions of the failed batch: {error}")
 
 
 if __name__ == "__main__":

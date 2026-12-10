@@ -245,7 +245,7 @@ class WhatCountsAsAnError(unittest.TestCase):
         rows, outcomes = run(events)
         self.assertEqual({row["kind"] for row in rows}, {"activity"})
         self.assertEqual(
-            (outcomes["client-1"]["outcome"], outcomes["client-1"]["reconnects"]),
+            (outcomes["client-1"]["outcome"], outcomes["client-1"]["reconnect_count"]),
             ("completed_without_errors", 1),
         )
 
@@ -529,7 +529,7 @@ class MixedErrors(unittest.TestCase):
             (
                 len(rows),
                 outcome["error_count"],
-                outcome["reconnects"],
+                outcome["reconnect_count"],
                 outcome["outcome"],
             ),
             (4, 4, 1, "video_with_errors"),
@@ -541,7 +541,7 @@ class MixedErrors(unittest.TestCase):
                 "websocket_abnormal_close > ice_failed > webrtc_failed",
             ),
         )
-        self.assertLess(outcome["first_error_at"], outcome["video_at"])
+        self.assertLess(outcome["first_error_at"], outcome["first_decode_at"])
 
     def test_warnings_and_activity_have_no_error_type(self):
         events = played() + [
@@ -658,7 +658,7 @@ class MixedErrors(unittest.TestCase):
                 self.assertEqual(
                     (
                         seconds("first_error_at"),
-                        seconds("video_at"),
+                        seconds("first_decode_at"),
                         seconds("disconnected_at"),
                     ),
                     (min((at for at, _ in errors), default=None), video, 100),

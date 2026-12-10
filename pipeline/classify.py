@@ -1,4 +1,4 @@
-# Turns one session's events into client_events and client_outcomes rows. No database.
+# Turns one session's events into client_events and client_connection_summary rows. No database.
 # Called by __main__.py. Each client connection is judged only on its own events.
 
 from datetime import timedelta
@@ -7,7 +7,7 @@ from pipeline import rules, useragent
 
 
 # Classify each client connection of one session.
-# Returns (client_events rows, client_outcomes rows).
+# Returns (client_events rows, client_connection_summary rows).
 def classify_session(events, user_agents):
     events_by_connection = {}
     for event in events:
@@ -18,7 +18,7 @@ def classify_session(events, user_agents):
     client_events = []
     connections = []
     for connection_id, connection_events in events_by_connection.items():
-        connection = find_milestones(connection_id, connection_events)
+        connection = connection_from_events(connection_id, connection_events)
 
         # Agreed rule: connections of 2 s or less are not stored, nor their events.
         if is_short_connection(connection):
@@ -46,22 +46,23 @@ def classify_session(events, user_agents):
     return client_events, connections
 
 
-# Return the connect, ICE, first video and disconnect times (None = not logged).
-def find_milestones(connection_id, events):
+# Start the record of one client connection: its IDs, connect, ICE, first video and
+# disconnect times (None = not logged), reconnect count and whether the client logged events.
+def connection_from_events(connection_id, events):
 
     # Times of the events with this name (and source, if given).
-    def times_of(name, source=None):
+    def get_event_times(name, source=None):
         return [
             event["recorded_at"]
             for event in events
             if event["event"] == name and source in (None, event["source"])
         ]
 
-    connected = times_of("client_connected")
-    reconnected = times_of("client_reconnected")
-    disconnected = times_of("client_disconnected")
-    ice_gathered = times_of("ice.gathering.complete", source="client")
-    first_decode = times_of("media.first_decode", source="client")
+    connected = get_event_times("client_connected")
+    reconnected = get_event_times("client_reconnected")
+    disconnected = get_event_times("client_disconnected")
+    ice_gathering_complete = get_event_times("ice.gathering.complete", source="client")
+    first_decode = get_event_times("media.first_decode", source="client")
 
     return {
         "connection_id": connection_id,
@@ -69,13 +70,15 @@ def find_milestones(connection_id, events):
         # Never empty, because the date filter uses it.
         "started_at": connected[0] if connected else events[0]["recorded_at"],
         "connected_at": connected[0] if connected else None,
-        "ice_gathered_at": ice_gathered[0] if ice_gathered else None,
+        "ice_gathering_complete_at": (
+            ice_gathering_complete[0] if ice_gathering_complete else None
+        ),
         # Only the first video is logged, not when it stops or resumes.
-        "video_at": first_decode[0] if first_decode else None,
+        "first_decode_at": first_decode[0] if first_decode else None,
         "disconnected_at": find_final_disconnect(connected + reconnected, disconnected),
         "client_logged_events": any(event["source"] == "client" for event in events),
         # WebSocket reconnects; says nothing about video.
-        "reconnects": len(reconnected),
+        "reconnect_count": len(reconnected),
     }
 
 
@@ -120,7 +123,7 @@ def build_event_row(event):
         "kind": classification.kind,
         "event_family": classification.family,
         "category": classification.category,
-        "signature": rules.build_error_signature(event),
+        "signature": rules.error_label(event),
     }
 
 
@@ -166,17 +169,17 @@ def error_name(row):
 # True if connect, first video and disconnect were all logged, in that order.
 def is_lifecycle_complete(connection):
     connected_at = connection["connected_at"]
-    video_at = connection["video_at"]
+    first_decode_at = connection["first_decode_at"]
     disconnected_at = connection["disconnected_at"]
-    if connected_at is None or video_at is None or disconnected_at is None:
+    if connected_at is None or first_decode_at is None or disconnected_at is None:
         return False
 
-    return connected_at <= video_at <= disconnected_at
+    return connected_at <= first_decode_at <= disconnected_at
 
 
 # Pick one of the five outcomes from: video?, errors?, complete lifecycle?
 def decide_outcome(connection):
-    if connection["video_at"] is None:
+    if connection["first_decode_at"] is None:
         if connection["has_errors"]:
             return "no_video_with_errors"
         return "no_video_without_errors"

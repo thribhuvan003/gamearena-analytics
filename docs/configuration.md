@@ -14,17 +14,18 @@ The pipeline and the dashboard read the same `ANALYTICS_*` environment variables
 | `ANALYTICS_CONNECTIONS_TABLE` | `gamearena_source.public.session_client_connections` | `database.schema.table` |
 | `ANALYTICS_STATEMENT_TIMEOUT_SECONDS` | `600` | A longer query fails the round. `0` = no limit |
 
-`database/check.sql` and `database/reports/` use the default table names. Edit them if yours differ; `just check` stops when they do not match the settings.
+`database/reports/` uses the default table names. Edit them if yours differ. `just check` uses the tables in the settings.
 
 ## Pipeline
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `ANALYTICS_BATCH_SIZE` | `200` | Sessions per transaction |
+| `ANALYTICS_BATCH_SIZE` | `200` | Sessions a pipeline picks up and saves at a time |
 | `ANALYTICS_WAIT_SECONDS` | `300` | Seconds between rounds of `just live` |
 | `ANALYTICS_SETTLE_MINUTES` | `10` | Wait after `session_ended` before a session is ready |
 | `ANALYTICS_INACTIVE_HOURS` | `2` | Without `session_ended`, a session is ready after this many quiet hours |
 | `ANALYTICS_LOOKBACK_HOURS` | `24` | How far a normal round looks back from the newest processed session. Must be more than `ANALYTICS_INACTIVE_HOURS` |
+| `ANALYTICS_CLAIM_TIMEOUT_MINUTES` | `30` | After this, another pipeline takes over the sessions of a pipeline that stopped. Must be longer than one batch takes |
 | `ANALYTICS_FULL_CHECK_HOURS` | `24` | Hours between full checks in `just live` (the same check as `just full`). The old name `ANALYTICS_RECONCILE_HOURS` still works |
 
 ## Fixed in code

@@ -218,7 +218,7 @@ FAMILY_BY_MESSAGE_START = (
     ("media", "media"),
 )
 
-Meaning = namedtuple("Meaning", "kind family category")
+EventClassification = namedtuple("EventClassification", "kind family category")
 
 IP_ADDRESS = re.compile(r"\d{1,3}(\.\d{1,3}){3}(:\d+)?")
 UUID = re.compile(
@@ -239,7 +239,9 @@ def classify_event(event):
             and rule.code in (None, event["code"])
             and all(fragment in message for fragment in rule.fragments)
         ):
-            return Meaning(rule.kind, rule.family or find_family(event), rule.category)
+            return EventClassification(
+                rule.kind, rule.family or find_family(event), rule.category
+            )
 
     looks_failed = (
         event["state"] == "failed"
@@ -247,10 +249,10 @@ def classify_event(event):
         or event["level"] == "error"
     )
     if looks_failed:
-        return Meaning("error", find_family(event), UNCATEGORIZED)
+        return EventClassification("error", find_family(event), UNCATEGORIZED)
     if event["level"] == "warn":
-        return Meaning("warning", find_family(event), UNCATEGORIZED)
-    return Meaning("info", None, None)
+        return EventClassification("warning", find_family(event), UNCATEGORIZED)
+    return EventClassification("info", None, None)
 
 
 # Return the event family, from its name or, for an app report, its message.
@@ -277,9 +279,9 @@ def error_type_priority(event_name, category):
     return len(ERROR_TYPES) - 1
 
 
-# The label that groups the same errors on the dashboard: an app report's code ("500"),
-# else "code · message", or "event · state" when there is no message.
-def build_error_signature(event):
+# The label that groups the same errors on the dashboard, saved as signature: an app
+# report's code ("500"), else "code · message", or "event · state" when there is no message.
+def error_label(event):
     if event["event"] in APP_REPORTS and event["code"]:
         return str(event["code"])
 

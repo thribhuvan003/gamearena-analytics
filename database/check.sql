@@ -1,11 +1,11 @@
 -- just check: works the results out again from the raw telemetry in plain SQL and compares. Only reads.
--- Every *_missing, *_extra and *_wrong must be 0. Each check builds on the ones before it.
+-- Every *_missing, *_extra and *_wrong must be 0; just check fails otherwise. Each check builds on the ones before it.
 --
 -- The rules are written here a second time on purpose, separately from pipeline/rules.py and
 -- pipeline/classify.py, so a mistake in one of them shows.
 --
--- The two raw tables are the defaults of ANALYTICS_EVENTS_TABLE and ANALYTICS_CONNECTIONS_TABLE.
--- Change them here if yours differ. Events with a future date do not count until that time.
+-- The two raw tables are the defaults; just check swaps in ANALYTICS_EVENTS_TABLE and
+-- ANALYTICS_CONNECTIONS_TABLE. Events with a future date do not count until that time.
 
 
 -- Check 1, connections: each client connection of a processed session is stored once, with the right times.
@@ -22,14 +22,14 @@ WITH times AS (
         max(e.recorded_at) FILTER (WHERE e.event_type::TEXT = 'client_disconnected') AS last_disconnect_at,
         min(e.recorded_at) FILTER (
             WHERE e.source::TEXT = 'client' AND e.payload->>'event' = 'ice.gathering.complete'
-        ) AS ice_gathered_at,
+        ) AS ice_gathering_complete_at,
         min(e.recorded_at) FILTER (
             WHERE e.source::TEXT = 'client' AND e.payload->>'event' = 'media.first_decode'
-        ) AS video_at,
-        count(*) FILTER (WHERE e.event_type::TEXT = 'client_reconnected') AS reconnects,
+        ) AS first_decode_at,
+        count(*) FILTER (WHERE e.event_type::TEXT = 'client_reconnected') AS reconnect_count,
         bool_or(e.source::TEXT = 'client') AS client_logged_events
     FROM gamearena_analytics.public.session_telemetry_events e
-    JOIN processed_sessions p ON p.session_id = e.session_id
+    JOIN processed_sessions p ON p.session_id = e.session_id AND p.processed_at IS NOT NULL
     WHERE e.connection_role::TEXT = 'client'
       AND e.connection_id IS NOT NULL
       AND e.recorded_at <= now()
@@ -45,7 +45,7 @@ with_end AS (
 expected AS (
     SELECT
         *,
-        coalesce(connected_at <= video_at AND video_at <= disconnected_at, false) AS lifecycle_complete
+        coalesce(connected_at <= first_decode_at AND first_decode_at <= disconnected_at, false) AS lifecycle_complete
     FROM with_end
     WHERE NOT coalesce(disconnected_at - connected_at <= INTERVAL '2 seconds', false)
 )
@@ -55,22 +55,22 @@ SELECT
     count(*) FILTER (WHERE o.connection_id IS NULL) AS connections_missing,
     (
         SELECT count(*)
-        FROM client_outcomes x
+        FROM client_connection_summary x
         WHERE NOT EXISTS (SELECT 1 FROM expected WHERE expected.connection_id = x.connection_id)
     ) AS connections_extra,
     count(*) FILTER (WHERE o.session_id IS DISTINCT FROM e.session_id) AS session_wrong,
     count(*) FILTER (
         WHERE o.started_at IS DISTINCT FROM coalesce(e.connected_at, e.first_event_at)
            OR o.connected_at IS DISTINCT FROM e.connected_at
-           OR o.ice_gathered_at IS DISTINCT FROM e.ice_gathered_at
-           OR o.video_at IS DISTINCT FROM e.video_at
+           OR o.ice_gathering_complete_at IS DISTINCT FROM e.ice_gathering_complete_at
+           OR o.first_decode_at IS DISTINCT FROM e.first_decode_at
            OR o.disconnected_at IS DISTINCT FROM e.disconnected_at
            OR o.lifecycle_complete IS DISTINCT FROM e.lifecycle_complete
     ) AS times_wrong,
-    count(*) FILTER (WHERE o.reconnects IS DISTINCT FROM e.reconnects) AS reconnects_wrong,
+    count(*) FILTER (WHERE o.reconnect_count IS DISTINCT FROM e.reconnect_count) AS reconnect_count_wrong,
     count(*) FILTER (WHERE o.client_logged_events IS DISTINCT FROM e.client_logged_events) AS client_logged_events_wrong
 FROM expected e
-LEFT JOIN client_outcomes o ON o.connection_id = e.connection_id;
+LEFT JOIN client_connection_summary o ON o.connection_id = e.connection_id;
 
 
 -- Check 2, events: each event of a stored connection that is not plain information is stored once,
@@ -94,8 +94,8 @@ WITH logged AS (
             E' \t\r\n'
         ) AS message
     FROM gamearena_analytics.public.session_telemetry_events e
-    JOIN processed_sessions p ON p.session_id = e.session_id
-    LEFT JOIN client_outcomes o ON o.connection_id = e.connection_id
+    JOIN processed_sessions p ON p.session_id = e.session_id AND p.processed_at IS NOT NULL
+    LEFT JOIN client_connection_summary o ON o.connection_id = e.connection_id
     WHERE e.connection_role::TEXT = 'client'
       AND e.connection_id IS NOT NULL
       AND e.recorded_at <= now()
@@ -224,13 +224,13 @@ expected AS (
             WHEN e.first_error_at IS NOT NULL THEN 'other_error'
         END AS error_type,
         CASE
-            WHEN o.video_at IS NULL AND e.error_count > 0 THEN 'no_video_with_errors'
-            WHEN o.video_at IS NULL THEN 'no_video_without_errors'
+            WHEN o.first_decode_at IS NULL AND e.error_count > 0 THEN 'no_video_with_errors'
+            WHEN o.first_decode_at IS NULL THEN 'no_video_without_errors'
             WHEN e.error_count > 0 THEN 'video_with_errors'
             WHEN o.lifecycle_complete THEN 'completed_without_errors'
             ELSE 'video_incomplete_without_errors'
         END AS outcome
-    FROM client_outcomes o
+    FROM client_connection_summary o
     LEFT JOIN errors e ON e.connection_id = o.connection_id
 )
 SELECT
@@ -244,7 +244,7 @@ SELECT
     ) AS error_type_wrong,
     count(*) FILTER (WHERE o.outcome <> e.outcome) AS outcome_wrong
 FROM expected e
-JOIN client_outcomes o ON o.connection_id = e.connection_id;
+JOIN client_connection_summary o ON o.connection_id = e.connection_id;
 
 
 -- Check 4, families: the same logged error (event and message) is always in one family,
@@ -274,11 +274,11 @@ SELECT
            OR o.browser_name IS NULL
            OR o.browser_engine IS NULL
     ) AS device_fields_missing
-FROM client_outcomes o
+FROM client_connection_summary o
 LEFT JOIN gamearena_source.public.session_client_connections s ON s.id = o.connection_id;
 
 
--- Check 6, sessions: what was saved about each processed session.
+-- Check 6, sessions: what was saved about each processed session (picked up and never saved: left out).
 -- changed_since = it got events after that. The next run classifies it again once it is ready.
 WITH raw_sessions AS (
     SELECT
@@ -297,10 +297,11 @@ SELECT
         WHERE r.event_count <> p.event_count OR r.last_event_at <> p.last_event_at
     ) AS changed_since,
     count(*) FILTER (
-        WHERE r.event_count = p.event_count AND (p.closed_by = 'session_ended') <> r.ended
-    ) AS closed_by_wrong
+        WHERE r.event_count = p.event_count AND (p.end_reason = 'session_ended') <> r.ended
+    ) AS end_reason_wrong
 FROM processed_sessions p
-LEFT JOIN raw_sessions r ON r.session_id = p.session_id;
+LEFT JOIN raw_sessions r ON r.session_id = p.session_id
+WHERE p.processed_at IS NOT NULL;
 
 
 -- Information, not a failure: "400 Session has ended" counts as activity, because so far it was only

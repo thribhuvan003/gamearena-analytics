@@ -1,9 +1,12 @@
-# Writes the results to the derived tables and holds the pipeline lock.
-# Called by __main__.py.
+# Picks up sessions and writes their results to the derived tables. Called by __main__.py.
+#
+# Several pipelines can run at once. Each picks up its own sessions in processed_sessions:
+# round_id says which round has a session, picked_up_at when it took it. Only that round
+# may save the session, and saving sets processed_at in the same transaction.
 
-# Only one pipeline at a time. The lock ends with its connection, so a killed
-# pipeline frees it. Needs CockroachDB 26.3+. The number is just a shared key.
-LOCK_SQL = "SELECT pg_try_advisory_xact_lock(20261208)"
+from datetime import timedelta
+
+from pipeline import config, rules
 
 START_ROUND_SQL = """
 INSERT INTO pipeline_rounds (status)
@@ -11,28 +14,89 @@ VALUES ('running')
 RETURNING round_id
 """
 
-# We hold the lock, so any round still "running" never finished: mark it failed.
-FAIL_UNFINISHED_ROUNDS_SQL = """
-UPDATE pipeline_rounds
-SET status = 'failed',
-    finished_at = now(),
-    error = 'Stopped before finishing'
-WHERE status = 'running'
-"""
-
 FINISH_ROUND_SQL = """
 UPDATE pipeline_rounds
 SET status = %(status)s,
     finished_at = now(),
-    sessions = (SELECT count(*) FROM processed_sessions WHERE round_id = %(round_id)s),
     error = %(error)s
 WHERE round_id = %(round_id)s
 """
 
+# Saved in the same transaction as the batch, so the count is exact.
+COUNT_SAVED_SQL = """
+UPDATE pipeline_rounds
+SET sessions = sessions + %(saved)s
+WHERE round_id = %(round_id)s
+"""
+
+# One statement, so two pipelines never get the same session. A session with no row is
+# new: it is added with what this round found. A session that has a row is taken when:
+# - it is not saved since its last pickup, and was given back (picked_up_at null) or its
+#   pipeline did not save it within CLAIM_TIMEOUT_MINUTES (it stopped), or
+# - it was saved, and differs from what this round found (not saved by another pipeline
+#   in the meantime).
+# Never a session saved with newer rules than this pipeline has.
+PICK_SQL = """
+INSERT INTO processed_sessions AS p (
+    session_id, last_event_at, event_count, end_reason,
+    rules_version, round_id, picked_up_at
+)
+SELECT
+    session_id, last_event_at, event_count, end_reason,
+    %(rules_version)s, %(round_id)s, now()
+FROM unnest(
+    %(session_id)s::UUID[],
+    %(last_event_at)s::TIMESTAMPTZ[],
+    %(event_count)s::INT8[],
+    %(end_reason)s::TEXT[]
+) AS found(session_id, last_event_at, event_count, end_reason)
+ON CONFLICT (session_id) DO UPDATE
+SET round_id = excluded.round_id,
+    picked_up_at = excluded.picked_up_at
+WHERE p.rules_version <= excluded.rules_version
+  AND CASE
+        WHEN p.picked_up_at IS NULL OR p.processed_at IS NULL
+            OR p.processed_at < p.picked_up_at
+            THEN p.picked_up_at IS NULL OR p.picked_up_at < now() - %(claim_timeout)s
+        ELSE (p.last_event_at, p.event_count, p.rules_version)
+            <> (excluded.last_event_at, excluded.event_count, excluded.rules_version)
+      END
+RETURNING session_id
+"""
+
+# Keep only the sessions this round still has, and mark them saved.
+MARK_SAVED_SQL = """
+UPDATE processed_sessions AS p
+SET last_event_at = saved.last_event_at,
+    event_count = saved.event_count,
+    end_reason = saved.end_reason,
+    rules_version = %(rules_version)s,
+    processed_at = now()
+FROM unnest(
+    %(session_id)s::UUID[],
+    %(last_event_at)s::TIMESTAMPTZ[],
+    %(event_count)s::INT8[],
+    %(end_reason)s::TEXT[]
+) AS saved(session_id, last_event_at, event_count, end_reason)
+WHERE p.session_id = saved.session_id
+  AND p.round_id = %(round_id)s
+  AND p.rules_version <= %(rules_version)s
+RETURNING p.session_id
+"""
+
+# Give back sessions after a failed batch: picked_up_at = null, so any round takes them
+# at once. Only this round's own, unsaved sessions.
+RELEASE_SQL = """
+UPDATE processed_sessions
+SET picked_up_at = NULL
+WHERE session_id = ANY(%(ids)s::UUID[])
+  AND round_id = %(round_id)s
+  AND (processed_at IS NULL OR processed_at < picked_up_at)
+"""
+
 DELETE_SQL = (
     "DELETE FROM client_events WHERE session_id = ANY(%(ids)s::UUID[])",
-    "DELETE FROM client_outcomes WHERE session_id = ANY(%(ids)s::UUID[])",
-    "DELETE FROM processed_sessions WHERE session_id = ANY(%(ids)s::UUID[])",
+    "DELETE FROM client_connection_summary WHERE session_id = ANY(%(ids)s::UUID[])",
 )
 
 # Columns and SQL types of each table, as in database/setup.sql.
@@ -41,8 +105,8 @@ OUTCOME_COLUMNS = {
     "session_id": "UUID",
     "started_at": "TIMESTAMPTZ",
     "connected_at": "TIMESTAMPTZ",
-    "ice_gathered_at": "TIMESTAMPTZ",
-    "video_at": "TIMESTAMPTZ",
+    "ice_gathering_complete_at": "TIMESTAMPTZ",
+    "first_decode_at": "TIMESTAMPTZ",
     "disconnected_at": "TIMESTAMPTZ",
     "client_logged_events": "BOOL",
     "has_errors": "BOOL",
@@ -53,7 +117,7 @@ OUTCOME_COLUMNS = {
     "lifecycle_complete": "BOOL",
     "outcome": "TEXT",
     "error_sequence": "TEXT",
-    "reconnects": "INT8",
+    "reconnect_count": "INT8",
     "user_agent": "TEXT",
     "device_type": "TEXT",
     "os_name": "TEXT",
@@ -74,55 +138,66 @@ EVENT_COLUMNS = {
     "category": "TEXT",
     "signature": "TEXT",
 }
-PROCESSED_COLUMNS = {
-    "session_id": "UUID",
-    "last_event_at": "TIMESTAMPTZ",
-    "event_count": "INT8",
-    "closed_by": "TEXT",
-    "rules_version": "INT8",
-    "round_id": "UUID",
-}
 
-
-# Another pipeline holds the lock.
-class AnotherPipelineRunning(Exception):
-    pass
-
-
-# Take the lock, or check we still have it. Fails if another pipeline has it.
-def hold_lock(lock_conn):
-    has_lock = lock_conn.execute(LOCK_SQL).fetchone()[0]
-    if not has_lock:
-        raise AnotherPipelineRunning("Another pipeline is running.")
+# What the round found about each session (read.ReadySession).
+FOUND_COLUMNS = ("session_id", "last_event_at", "event_count", "end_reason")
 
 
 # Add a "running" round and return its ID.
 def start_round(conn):
-    conn.execute(FAIL_UNFINISHED_ROUNDS_SQL)
     return conn.execute(START_ROUND_SQL).fetchone()[0]
 
 
-# Save the round's result (ok or failed) and how many sessions it saved.
+# Save the round's result: ok or failed, and why.
 def finish_round(conn, round_id, status, error=None):
     parameters = {"round_id": round_id, "status": status, "error": error}
     conn.execute(FINISH_ROUND_SQL, parameters)
 
 
-# Replace these sessions' saved rows. The caller commits, so readers never see a mix.
-def save_sessions(
-    conn, ready_sessions, client_events, outcomes, rules_version, round_id
-):
-    session_ids = [session.session_id for session in ready_sessions]
-    for sql in DELETE_SQL:
-        conn.execute(sql, {"ids": session_ids})
+# Pick up the ready sessions no other pipeline has. Returns the ones this round got.
+# The caller commits at once, so the other pipelines see them as taken.
+def pick_sessions(conn, ready_sessions, round_id):
+    parameters = found_parameters(ready_sessions, round_id)
+    parameters["claim_timeout"] = timedelta(minutes=config.CLAIM_TIMEOUT_MINUTES)
+    picked = {row[0] for row in conn.execute(PICK_SQL, parameters)}
+    return [session for session in ready_sessions if session.session_id in picked]
 
-    processed = [
-        {**session._asdict(), "rules_version": rules_version, "round_id": round_id}
-        for session in ready_sessions
-    ]
+
+# Replace the results of the sessions this round still has, and mark them saved.
+# A session another round took over (after CLAIM_TIMEOUT_MINUTES) is left alone.
+# The caller commits, so readers never see a mix. Returns (sessions, connections, events) saved.
+def save_sessions(conn, batch, client_events, outcomes, round_id):
+    parameters = found_parameters(batch, round_id)
+    saved = {row[0] for row in conn.execute(MARK_SAVED_SQL, parameters)}
+
+    for sql in DELETE_SQL:
+        conn.execute(sql, {"ids": list(saved)})
+    client_events = [row for row in client_events if row["session_id"] in saved]
+    outcomes = [row for row in outcomes if row["session_id"] in saved]
     insert_rows(conn, "client_events", EVENT_COLUMNS, client_events)
-    insert_rows(conn, "client_outcomes", OUTCOME_COLUMNS, outcomes)
-    insert_rows(conn, "processed_sessions", PROCESSED_COLUMNS, processed)
+    insert_rows(conn, "client_connection_summary", OUTCOME_COLUMNS, outcomes)
+
+    conn.execute(COUNT_SAVED_SQL, {"saved": len(saved), "round_id": round_id})
+    return len(saved), len(outcomes), len(client_events)
+
+
+# Give back the sessions of a batch that failed.
+def release_sessions(conn, batch, round_id):
+    parameters = {
+        "ids": [session.session_id for session in batch],
+        "round_id": round_id,
+    }
+    conn.execute(RELEASE_SQL, parameters)
+
+
+# What the round found about each session, as SQL parameters: one list per column.
+def found_parameters(sessions, round_id):
+    parameters = {
+        name: [getattr(session, name) for session in sessions] for name in FOUND_COLUMNS
+    }
+    parameters["round_id"] = round_id
+    parameters["rules_version"] = rules.RULES_VERSION
+    return parameters
 
 
 # Insert all rows in one statement: one array per column, unnest turns them into rows.

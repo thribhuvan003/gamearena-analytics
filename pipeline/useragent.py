@@ -4,7 +4,7 @@
 
 import re
 
-# The columns of client_outcomes that parse() fills.
+# The columns of client_connection_summary that parse() fills.
 FIELDS = ("device_type", "os_name", "browser_name", "browser_engine")
 UNKNOWN = "Unknown"
 

@@ -31,10 +31,10 @@ live:
 full:
     {{python}} -m pipeline run --full
 
-# DELETES the four derived tables, never the raw telemetry. Stops if a pipeline is running
+# DELETES the four derived tables, never the raw telemetry. Stop every pipeline first
 reset:
-    {{python}} -c "from pipeline import config, db, store; config.check_local_docker(); store.hold_lock(db.connect())"
-    {{db}} -e "DROP TABLE IF EXISTS client_events, client_outcomes, processed_sessions, pipeline_rounds"
+    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
+    {{db}} -e "DROP TABLE IF EXISTS client_events, client_connection_summary, processed_sessions, pipeline_rounds"
 
 # DELETES the four derived tables, creates them again and classifies every session
 rebuild: reset setup full
@@ -43,10 +43,9 @@ rebuild: reset setup full
 status:
     {{python}} -m pipeline status
 
-# Check the saved results against the raw telemetry (every missing, extra and wrong must be 0)
+# Check the saved results against the raw telemetry; fails unless every missing, extra and wrong is 0
 check:
-    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker(check_source=True)"
-    {{db}} < database/check.sql
+    {{python}} -m pipeline check
 
 # Show the outcomes, errors by family and error patterns
 report:

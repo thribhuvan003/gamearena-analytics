@@ -1,4 +1,4 @@
-// queries.ts: every read-only SQL the dashboard runs. Numbers come from the pipeline's tables (database/setup.sql): client_outcomes
+// queries.ts: every read-only SQL the dashboard runs. Numbers come from the pipeline's tables (database/setup.sql): client_connection_summary
 // (one row per client connection) and client_events (its classified events). Only a connection's timeline and the pipeline errors' reasons read the raw telemetry.
 // Used by frontend/ and backend/verify.ts. A number's count and its list share one WHERE (cohortWhere).
 
@@ -49,7 +49,7 @@ export const STEPS = ["ice", "client", "nothing"] as const;
 export type Step = (typeof STEPS)[number];
 // Error families (pipeline/rules.py FAMILIES).
 export const FAMILIES = ["webrtc", "websocket", "media", "uncategorized"] as const;
-// The three user-agent distributions (pipeline/useragent.py parses them once into client_outcomes).
+// The three user-agent distributions (pipeline/useragent.py parses them once into client_connection_summary).
 export const AGENT_DIMS = ["device", "os", "browser"] as const;
 export type AgentDim = (typeof AGENT_DIMS)[number];
 // The same, and the three together, for /summary.
@@ -76,7 +76,7 @@ export type ErrorRow = { video: boolean; family: string; signature: string; conn
 export type AgentRow = { dim: AgentDim; grp: string; connections: string; with_errors: string };
 export type AgentErrorRow = { dim: AgentDim; grp: string; event_family: string; signature: string; connections: string };
 type ConnectionRow = { session_id: string; connection_id: string; started_at: Date; video: boolean; outcome: Outcome; error_count: string; seconds: number | null };
-type ConnectionDetail = ConnectionRow & { connected_at: Date | null; ice_gathered_at: Date | null; video_at: Date | null; disconnected_at: Date | null; reconnects: string };
+type ConnectionDetail = ConnectionRow & { connected_at: Date | null; ice_gathering_complete_at: Date | null; first_decode_at: Date | null; disconnected_at: Date | null; reconnect_count: string };
 export type ConnectionEventRow = { family: string; signature: string; stage: string | null; level: string; source: string; first_at: Date; times: string };
 export type EventRow = { recorded_at: Date; source: string; level: string; event: string; code: string | null; error_text: string | null; reason: string | null; state: string | null; message: string | null; phase: string | null; stage: string | null };
 type Round = { finished_at: Date | null; status: string; error: string | null };
@@ -89,9 +89,9 @@ const IN_RANGE = (column: string) =>
 
 // Every client connection that started in the range (alias c), read through the started_at index, which stores these columns.
 const CONNS = `(
-  SELECT connection_id, session_id, started_at, connected_at, video_at, disconnected_at, outcome, has_errors, error_type, error_type_at, first_error_at,
-         client_logged_events, ice_gathered_at, device_type, os_name, browser_name
-  FROM client_outcomes
+  SELECT connection_id, session_id, started_at, connected_at, first_decode_at, disconnected_at, outcome, has_errors, error_type, error_type_at, first_error_at,
+         client_logged_events, ice_gathering_complete_at, device_type, os_name, browser_name
+  FROM client_connection_summary
   WHERE ${IN_RANGE("started_at")}) c`;
 
 // The linked events of those connections (alias e joined to c).
@@ -99,9 +99,9 @@ const LINKED = `${CONNS} JOIN client_events e ON e.connection_id = c.connection_
 
 // How far a no-video connection without errors got, as SQL on alias c.
 const STEP_SQL: Record<Step, string> = {
-  ice: "c.ice_gathered_at IS NOT NULL",
-  client: "c.ice_gathered_at IS NULL AND c.client_logged_events",
-  nothing: "c.ice_gathered_at IS NULL AND NOT c.client_logged_events",
+  ice: "c.ice_gathering_complete_at IS NOT NULL",
+  client: "c.ice_gathering_complete_at IS NULL AND c.client_logged_events",
+  nothing: "c.ice_gathering_complete_at IS NULL AND NOT c.client_logged_events",
 };
 
 // Each user-agent distribution's column on alias c (pipeline/useragent.py fills it, never empty; versions are stored but not shown).
@@ -130,13 +130,13 @@ function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   /
     case "all":
       return { where: "true", params };
     case "video":
-      return { where: cohort.video ? "c.video_at IS NOT NULL" : "c.video_at IS NULL", params };
+      return { where: cohort.video ? "c.first_decode_at IS NOT NULL" : "c.first_decode_at IS NULL", params };
     case "outcome":
       return { where: `c.outcome = ${next(cohort.outcome)}`, params };
     case "step":
       return { where: `c.outcome = 'no_video_without_errors' AND ${STEP_SQL[cohort.step]}`, params };
     case "errors": {
-      const video = cohort.video ? "c.video_at IS NOT NULL" : "c.video_at IS NULL";
+      const video = cohort.video ? "c.first_decode_at IS NOT NULL" : "c.first_decode_at IS NULL";
       return { where: `${video} AND ${errorExists(cohort.family, cohort.signature, next)}`, params };
     }
     case "type": {
@@ -167,10 +167,10 @@ export async function listCohort(range: Range, cohort: Cohort, page: number): Pr
   const { where, params } = cohortWhere(cohort);
   const all = [range.from, range.to, ...params];
   return query<ConnectionRow>(`
-    SELECT c.session_id::STRING AS session_id, c.connection_id::STRING AS connection_id, c.started_at, c.video_at IS NOT NULL AS video, c.outcome, o.error_count::STRING AS error_count,
+    SELECT c.session_id::STRING AS session_id, c.connection_id::STRING AS connection_id, c.started_at, c.first_decode_at IS NOT NULL AS video, c.outcome, o.error_count::STRING AS error_count,
            extract(epoch FROM o.disconnected_at - o.connected_at)::FLOAT8 AS seconds
     FROM ${CONNS}
-    JOIN client_outcomes o ON o.connection_id = c.connection_id
+    JOIN client_connection_summary o ON o.connection_id = c.connection_id
     WHERE ${where}
     ORDER BY c.started_at DESC, c.connection_id
     LIMIT ${PAGE_SIZE} OFFSET $${all.length + 1}`, [...all, page * PAGE_SIZE]);
@@ -182,14 +182,14 @@ export async function getOverview(range: Range): Promise<Overview> {   // Total,
   const outcomes = OUTCOMES.map((name) => `count(*) FILTER (WHERE c.outcome = '${name}') AS ${name}`).join(", ");
   const steps = STEPS.map((step) => `count(*) FILTER (WHERE c.outcome = 'no_video_without_errors' AND ${STEP_SQL[step]}) AS ${step}`).join(", ");
   const rows = await query<Overview>(`
-    SELECT count(*) AS total, count(c.video_at) AS video, count(*) - count(c.video_at) AS no_video, ${outcomes}, ${steps}
+    SELECT count(*) AS total, count(c.first_decode_at) AS video, count(*) - count(c.first_decode_at) AS no_video, ${outcomes}, ${steps}
     FROM ${CONNS}`, [range.from, range.to]);
   return rows[0];
 }
 
 export async function getFamilies(range: Range): Promise<FamilyRow[]> {   // Connections with errors per family, video or not (a connection can be in several families)
   return query<FamilyRow>(`
-    SELECT c.video_at IS NOT NULL AS video, e.event_family AS family, count(DISTINCT e.connection_id) AS connections, count(*) AS occurrences
+    SELECT c.first_decode_at IS NOT NULL AS video, e.event_family AS family, count(DISTINCT e.connection_id) AS connections, count(*) AS occurrences
     FROM ${LINKED}
     WHERE e.kind = 'error'
     GROUP BY 1, 2
@@ -198,7 +198,7 @@ export async function getFamilies(range: Range): Promise<FamilyRow[]> {   // Con
 
 export async function getErrors(range: Range): Promise<ErrorRow[]> {   // Connections per exact error (event · state · code · message, as logged) within each family, video or not
   return query<ErrorRow>(`
-    SELECT c.video_at IS NOT NULL AS video, e.event_family AS family, e.signature, count(DISTINCT e.connection_id) AS connections
+    SELECT c.first_decode_at IS NOT NULL AS video, e.event_family AS family, e.signature, count(DISTINCT e.connection_id) AS connections
     FROM ${LINKED}
     WHERE e.kind = 'error'
     GROUP BY 1, 2, 3
@@ -228,7 +228,7 @@ export async function getStepSeconds(range: Range): Promise<Partial<Record<Step,
     FROM (SELECT CASE WHEN ${STEP_SQL.ice} THEN 'ice' WHEN ${STEP_SQL.client} THEN 'client' ELSE 'nothing' END AS step,
                  extract(epoch FROM o.disconnected_at - o.connected_at)::FLOAT8 AS seconds
           FROM ${CONNS}
-          JOIN client_outcomes o ON o.connection_id = c.connection_id
+          JOIN client_connection_summary o ON o.connection_id = c.connection_id
           WHERE c.outcome = 'no_video_without_errors' AND o.connected_at IS NOT NULL AND o.disconnected_at IS NOT NULL)
     GROUP BY step`, [range.from, range.to]);
   return Object.fromEntries(rows.map((row) => [row.step, Number(row.seconds)]));
@@ -236,7 +236,7 @@ export async function getStepSeconds(range: Range): Promise<Partial<Record<Step,
 
 export async function getFreshness(): Promise<{ dataUntil: Date | null; latest?: Round; lastOk?: Round }> {   // The newest classified event (a future date from a wrong clock does not count), the latest pipeline round and the last one that finished ok
   const [newest, rounds] = await Promise.all([
-    query<{ at: Date | null }>("SELECT max(last_event_at) AS at FROM processed_sessions WHERE last_event_at <= now()"),
+    query<{ at: Date | null }>("SELECT max(last_event_at) AS at FROM processed_sessions WHERE processed_at IS NOT NULL AND last_event_at <= now()"),
     query<Round>(`
       (SELECT finished_at, status, error FROM pipeline_rounds ORDER BY started_at DESC LIMIT 1)
       UNION ALL
@@ -251,8 +251,8 @@ export async function getFreshness(): Promise<{ dataUntil: Date | null; latest?:
 export const ERROR_TYPES = ["webrtc_state_failed", "ice_state_failed", "ws_error", "other_error"] as const;
 export type ErrorType = (typeof ERROR_TYPES)[number];
 // Its first error came after, or before, video was logged as started (media.first_decode). Neither is true without an error or without video. As SQL on alias c.
-const AFTER_VIDEO = "c.first_error_at >= c.video_at";
-const BEFORE_VIDEO = "c.first_error_at < c.video_at";
+const AFTER_VIDEO = "c.first_error_at >= c.first_decode_at";
+const BEFORE_VIDEO = "c.first_error_at < c.first_decode_at";
 
 export type DayCount = { day: string; type: ErrorType | null; connections: number; after: number; noVideo: number };
 export const NEAR_END_SECONDS = 5;   // "near the end" = in the last seconds before the final disconnect; an error logged after it does not count
@@ -265,7 +265,7 @@ type Group = { dim: GroupDim; name: string; total: number; errors: Record<ErrorT
 export async function getDayCounts(range: Range): Promise<DayCount[]> {   // Per day (UTC) and error type (null = no error): connections, how many had their first error after video started, and how many never logged a video start
   const rows = await query<Record<"day" | "connections" | "after" | "no_video", string> & { type: ErrorType | null }>(`
     SELECT (c.started_at AT TIME ZONE 'UTC')::DATE::STRING AS day, c.error_type AS type, count(*) AS connections,
-           count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.video_at IS NULL) AS no_video
+           count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.first_decode_at IS NULL) AS no_video
     FROM ${CONNS}
     GROUP BY 1, 2
     ORDER BY 1`, [range.from, range.to]);
@@ -304,7 +304,7 @@ export async function getGroups(range: Range): Promise<Group[]> {   // Per OS, d
 export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ after: number; noVideo: number; messages: { text: string; connections: string }[] }> {   // One error type's connections: how many had their first error after video started, how many have no video, and every error they logged
   const params = [range.from, range.to, type];
   const [counts, messages] = await Promise.all([
-    query<{ after: string; no_video: string }>(`SELECT count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.video_at IS NULL) AS no_video FROM ${CONNS} WHERE c.error_type = $3`, params),
+    query<{ after: string; no_video: string }>(`SELECT count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.first_decode_at IS NULL) AS no_video FROM ${CONNS} WHERE c.error_type = $3`, params),
     // The signature of a pipeline error is only its code, so its reason comes from the raw event.
     query<{ text: string; connections: string }>(`
       SELECT concat_ws(' · ', CASE WHEN strpos(e.signature, e.event) <> 1 THEN e.event END, e.signature, r.payload->>'reason') AS text,
@@ -321,7 +321,7 @@ export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ af
 export async function getDataDays(): Promise<{ first: string | null; last: string | null }> {   // First and last day (UTC) any client connection started, for the date filter
   const rows = await query<{ first: string | null; last: string | null }>(`
     SELECT (min(started_at) AT TIME ZONE 'UTC')::DATE::STRING AS first, (max(started_at) AT TIME ZONE 'UTC')::DATE::STRING AS last
-    FROM client_outcomes`);
+    FROM client_connection_summary`);
   return rows[0];
 }
 
@@ -329,10 +329,10 @@ export async function getDataDays(): Promise<{ first: string | null; last: strin
 
 export async function getConnection(connectionId: string): Promise<ConnectionDetail | undefined> {   // One connection's milestones and outcome
   const rows = await query<ConnectionDetail>(`
-    SELECT session_id::STRING AS session_id, connection_id::STRING AS connection_id, started_at, video_at IS NOT NULL AS video, outcome, error_count::STRING AS error_count,
-           extract(epoch FROM disconnected_at - connected_at)::FLOAT8 AS seconds, connected_at, ice_gathered_at, video_at, disconnected_at,
-           reconnects::STRING AS reconnects
-    FROM client_outcomes
+    SELECT session_id::STRING AS session_id, connection_id::STRING AS connection_id, started_at, first_decode_at IS NOT NULL AS video, outcome, error_count::STRING AS error_count,
+           extract(epoch FROM disconnected_at - connected_at)::FLOAT8 AS seconds, connected_at, ice_gathering_complete_at, first_decode_at, disconnected_at,
+           reconnect_count::STRING AS reconnect_count
+    FROM client_connection_summary
     WHERE connection_id = $1`, [connectionId]);
   return rows[0];
 }

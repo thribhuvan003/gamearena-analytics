@@ -13,15 +13,20 @@ BEGINNING = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 ReadySession = namedtuple(
     "ReadySession",
-    "session_id last_event_at event_count closed_by",
+    "session_id last_event_at event_count end_reason",
 )
 
-LAST_PROCESSED_SQL = "SELECT max(last_event_at) FROM processed_sessions"
+LAST_PROCESSED_SQL = """
+SELECT max(last_event_at) FROM processed_sessions WHERE processed_at IS NOT NULL
+"""
 
-# Finished sessions that are new or changed since they were saved, oldest first.
+# Finished sessions this pipeline can pick up, oldest first. The same rules as PICK_SQL in store.py:
+# - new: no row yet,
+# - not saved since its last pickup, and given back or not saved within
+#   CLAIM_TIMEOUT_MINUTES (its pipeline stopped),
+# - saved, and changed since: different event count, last event time, or older rules.
+# Never a session saved with newer rules than this pipeline has.
 # Finished: 10 min after session_ended (late events can still arrive), or 2 h with no events.
-# Changed: different event count, last event time or rules version than saved.
-# A late event changes the count, so a later round classifies the session again.
 READY_SESSIONS_SQL = f"""
 WITH candidates AS (
     SELECT DISTINCT session_id
@@ -29,9 +34,13 @@ WITH candidates AS (
     WHERE recorded_at > %(since)s
       AND recorded_at <= now()
     UNION
+    -- Not saved since the last pickup: found whatever the lookback.
     SELECT session_id
     FROM processed_sessions
-    WHERE rules_version <> %(rules_version)s
+    WHERE rules_version < %(rules_version)s
+       OR picked_up_at IS NULL
+       OR processed_at IS NULL
+       OR processed_at < picked_up_at
 ),
 summary AS (
     SELECT
@@ -48,15 +57,18 @@ SELECT
     s.session_id,
     s.last_event_at,
     s.event_count,
-    CASE WHEN s.ended THEN 'session_ended' ELSE 'inactive' END AS closed_by
+    CASE WHEN s.ended THEN 'session_ended' ELSE 'inactive' END AS end_reason
 FROM summary s
 LEFT JOIN processed_sessions p ON p.session_id = s.session_id
-WHERE (
-        p.session_id IS NULL
-        OR s.event_count <> p.event_count
-        OR s.last_event_at <> p.last_event_at
-        OR p.rules_version <> %(rules_version)s
-    )
+WHERE (p.session_id IS NULL OR p.rules_version <= %(rules_version)s)
+  AND CASE
+        WHEN p.session_id IS NULL THEN true
+        WHEN p.picked_up_at IS NULL OR p.processed_at IS NULL
+            OR p.processed_at < p.picked_up_at
+            THEN p.picked_up_at IS NULL OR p.picked_up_at < now() - %(claim_timeout)s
+        ELSE (p.last_event_at, p.event_count, p.rules_version)
+            <> (s.last_event_at, s.event_count, %(rules_version)s)
+      END
   AND (
         (s.ended AND s.last_event_at <= now() - %(settle_time)s)
         OR s.last_event_at <= now() - %(inactive_time)s
@@ -98,7 +110,8 @@ WHERE session_id = ANY(%(ids)s::UUID[])
 
 
 # Return the finished sessions that need classifying, oldest first.
-# Normal round: only sessions with events in the 24 h before the last saved one.
+# Normal round: sessions with events in the 24 h before the last saved one, and sessions
+# picked up but never saved (their pipeline failed or stopped).
 # full=True: every session, to catch events that arrived very late.
 def find_ready_sessions(conn, limit=None, full=False):
     last_processed_at = conn.execute(LAST_PROCESSED_SQL).fetchone()[0]
@@ -113,6 +126,7 @@ def find_ready_sessions(conn, limit=None, full=False):
         "rules_version": rules.RULES_VERSION,
         "settle_time": timedelta(minutes=config.SETTLE_MINUTES),
         "inactive_time": timedelta(hours=config.INACTIVE_HOURS),
+        "claim_timeout": timedelta(minutes=config.CLAIM_TIMEOUT_MINUTES),
     }
     if limit is not None:
         sql += " LIMIT %(limit)s"
