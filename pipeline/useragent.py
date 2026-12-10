@@ -1,38 +1,15 @@
-"""Read the device, operating system and browser from a user agent.
+"""Read the device type, operating system and browser from a user agent.
 
-Browsers now always send the same value for some parts. Those parts are
-"Not reported", never a guess:
-  Windows 10 and 11 both send "Windows NT 10.0"      -> version "10 or 11"
-  every Mac browser sends "Mac OS X 10_15_7"         -> version "Not reported"
-  Chrome on Android sends "Android 10; K"            -> version "Not reported"
-  ChromeOS and Linux send no real version            -> version "Not reported"
-  Brave sends exactly what Chrome sends              -> counted as Chrome
-  an iPad that asks for the desktop site sends a Mac -> counted as a Mac
-Anything else that is not recognised is "Unknown".
+Called by classify.classify_session for each connection. Brave sends exactly what
+Chrome sends, so it is counted as Chrome; an iPad that asks for the desktop site is
+counted as a Mac. Anything not recognised is "Unknown".
 """
 
 import re
 
 # The columns of client_outcomes that parse() fills.
-FIELDS = (
-    "device_type",
-    "os_name",
-    "os_version",
-    "browser_name",
-    "browser_version",
-    "browser_engine",
-)
+FIELDS = ("device_type", "os_name", "browser_name", "browser_engine")
 UNKNOWN = "Unknown"
-NOT_REPORTED = "Not reported"
-
-WINDOWS_VERSIONS = {
-    "10.0": "10 or 11",
-    "6.3": "8.1",
-    "6.2": "8",
-    "6.1": "7",
-    "6.0": "Vista",
-    "5.1": "XP",
-}
 
 # A TV platform or brand, or an Android model (the text before " Build/") with "TV"
 # in its name, like MiTV-AXSO0.
@@ -42,9 +19,8 @@ TV = re.compile(
     re.IGNORECASE,
 )
 
-# (name, pattern that finds the major version, engine). The first match wins, so the
-# order matters: Edge, Opera, Samsung and Yandex also say "Chrome/", and Chrome also
-# says "Safari/".
+# (name, pattern, engine). The first match wins, so the order matters: Edge, Opera,
+# Samsung and Yandex also say "Chrome/", and Chrome also says "Safari/".
 BROWSERS = (
     ("Edge", r"Edg(?:e|A)?/(\d+)", "Chromium"),
     ("Opera", r"OPR/(\d+)", "Chromium"),
@@ -76,83 +52,57 @@ def parse(user_agent):
     if not user_agent:
         return dict.fromkeys(FIELDS, UNKNOWN)
 
-    device_type, os_name, os_version = find_device_and_os(user_agent)
-    browser_name, browser_version, browser_engine = find_browser(
-        user_agent, device_type, os_name
-    )
+    device_type, os_name = find_device_and_os(user_agent)
+    browser_name, browser_engine = find_browser(user_agent, device_type, os_name)
     return {
         "device_type": device_type,
         "os_name": os_name,
-        "os_version": os_version,
         "browser_name": browser_name,
-        "browser_version": browser_version,
         "browser_engine": browser_engine,
     }
 
 
 def find_device_and_os(user_agent):
-    """Return the device type, operating system and its reported version."""
+    """Return the device type and the operating system."""
     if TV.search(user_agent):
         if re.search(r"NetCast|Web0S|webOS", user_agent, re.IGNORECASE):
-            return "Smart TV", "webOS", NOT_REPORTED
+            return "Smart TV", "webOS"
         if "Tizen" in user_agent:
-            return "Smart TV", "Tizen", NOT_REPORTED
+            return "Smart TV", "Tizen"
         if "Android" in user_agent:
-            return "Smart TV", "Android TV", NOT_REPORTED
-        return "Smart TV", "Other", NOT_REPORTED
+            return "Smart TV", "Android TV"
+        return "Smart TV", "Other"
 
-    ios = re.search(r"(iPhone|iPad|iPod)[^)]*? OS (\d+)_(\d+)", user_agent)
+    ios = re.search(r"(iPhone|iPad|iPod)[^)]*? OS \d+_\d+", user_agent)
     if ios:
-        device, major, minor = ios.groups()
-        device_type = "Tablet" if device == "iPad" else "Mobile"
-        return device_type, "iOS", f"{major}.{minor}"
+        return ("Tablet" if ios.group(1) == "iPad" else "Mobile"), "iOS"
 
     if "Android" in user_agent:
         # Phones say Mobile, tablets do not.
-        device_type = "Mobile" if "Mobile" in user_agent else "Tablet"
-        version = first_match(r"Android (\d+(?:\.\d+)?)", user_agent)
-        # Chrome always sends version 10 and model K, whatever the phone is.
-        if version is None or "Android 10; K)" in user_agent:
-            version = NOT_REPORTED
-        return device_type, "Android", version
-
+        return ("Mobile" if "Mobile" in user_agent else "Tablet"), "Android"
     if "Windows NT" in user_agent:
-        version = first_match(r"Windows NT (\d+\.\d+)", user_agent)
-        return "Desktop", "Windows", WINDOWS_VERSIONS.get(version, UNKNOWN)
-
+        return "Desktop", "Windows"
     if "Macintosh" in user_agent:
-        version = first_match(r"Mac OS X (\d+[_.]\d+)", user_agent)
-        if version is None or version in ("10_15", "10.15"):
-            return "Desktop", "macOS", NOT_REPORTED
-        return "Desktop", "macOS", version.replace("_", ".")
-
+        return "Desktop", "macOS"
     if "CrOS" in user_agent:
-        return "Desktop", "ChromeOS", NOT_REPORTED
+        return "Desktop", "ChromeOS"
     if "Linux" in user_agent or "X11" in user_agent:
-        return "Desktop", "Linux", NOT_REPORTED
-    return UNKNOWN, UNKNOWN, UNKNOWN
+        return "Desktop", "Linux"
+    return UNKNOWN, UNKNOWN
 
 
 def find_browser(user_agent, device_type, os_name):
-    """Return the browser name, its major version and its engine."""
+    """Return the browser name and its engine."""
     if device_type == "Smart TV":
-        version = first_match(r"Chrome/(\d+)", user_agent)
-        if version:
-            return "TV browser", version, "Chromium"
-        return "TV browser", UNKNOWN, UNKNOWN
+        if re.search(r"Chrome/\d+", user_agent):
+            return "TV browser", "Chromium"
+        return "TV browser", UNKNOWN
 
     known_browsers = IOS_BROWSERS if os_name == "iOS" else BROWSERS
     for name, pattern, engine in known_browsers:
-        version = first_match(pattern, user_agent)
-        if version:
-            return name, version, engine
+        if re.search(pattern, user_agent):
+            return name, engine
 
     if os_name == "iOS":
-        return "In-app browser", UNKNOWN, "WebKit"
-    return UNKNOWN, UNKNOWN, UNKNOWN
-
-
-def first_match(pattern, text):
-    """Return what the pattern's first group found, or None."""
-    match = re.search(pattern, text)
-    return match.group(1) if match else None
+        return "In-app browser", "WebKit"
+    return UNKNOWN, UNKNOWN

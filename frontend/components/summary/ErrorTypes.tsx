@@ -8,7 +8,7 @@ import type { ErrorType, Range } from "@backend/queries";
 
 type TypeCount = { type: ErrorType; connections: number };
 
-export default function ErrorTypes({ range, types, errors, total }: { range: Range; types: TypeCount[]; errors: number; total: number }) {   // The tiles; errors = all connections with an error, total = all connections. Called by app/summary/page.tsx
+export default function ErrorTypes({ range, types, errors, total }: { range: Range; types: TypeCount[]; errors: number; total: number }) {   // The tiles; errors = all connections with an error, total = all connections
   return (
     <section className="error-types" aria-label="Error types">
       <div className="panel-head">

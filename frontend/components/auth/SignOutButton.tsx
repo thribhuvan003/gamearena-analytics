@@ -3,8 +3,8 @@
 
 import { authClient } from "@/lib/auth/client";
 
-export default function SignOutButton() {   // The button. Called by app/page.tsx when sign-in is on; client code because sign-out runs in the browser
-  async function signOut() {   // Ends the session, then opens /sign-in even if the server call failed. Called when the button is clicked
+export default function SignOutButton() {   // The button. Shown when sign-in is on. Client code because sign-out runs in the browser
+  async function signOut() {   // Ends the session, then opens /sign-in even if the server call failed
     await authClient.signOut().catch(() => null);
     window.location.assign("/sign-in");
   }

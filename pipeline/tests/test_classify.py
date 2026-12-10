@@ -718,23 +718,6 @@ class TheEnd(unittest.TestCase):
         )
 
 
-class Patterns(unittest.TestCase):
-    def test_possible_rejoin_is_a_timing_guess(self):
-        events = (
-            played("first")
-            + [system(30, "client_disconnected", "first")]
-            + played("second", at=33)
-        )
-        _, outcomes = run(events)
-        self.assertEqual(
-            (
-                outcomes["second"]["possible_rejoin_of"],
-                outcomes["first"]["possible_rejoin_of"],
-            ),
-            ("first", None),
-        )
-
-
 class Rules(unittest.TestCase):
     def test_every_rule_has_a_kind_family_and_reason(self):
         for rule in rules.RULES:

@@ -7,7 +7,7 @@ import TreeRow, { Dropdown } from "./TreeRow";
 import { FAMILY_LABELS } from "@/lib/format";
 import type { ErrorRow, FamilyRow, Range } from "@backend/queries";
 
-export default function ErrorFamilies({ range, video, families, errors }: { range: Range; video: boolean; families: FamilyRow[]; errors: ErrorRow[] }) {   // The families of one side (video or not). Called by Outcomes
+export default function ErrorFamilies({ range, video, families, errors }: { range: Range; video: boolean; families: FamilyRow[]; errors: ErrorRow[] }) {   // The families of one side (video or not)
   return (
     <>
       <p className="tree-hint" style={{ paddingLeft: "62px" }}>A connection can be in several families. Each error is shown exactly as it was logged.</p>

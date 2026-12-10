@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react";
 
 type Tab = { name: string; content: ReactNode };
 
-export default function Tabs({ tabs, menu }: { tabs: Tab[]; menu?: string }) {   // The buttons, or a dropdown with the label menu, and the open tab's content. Called by the summary cards
+export default function Tabs({ tabs, menu }: { tabs: Tab[]; menu?: string }) {   // The buttons, or a dropdown with the label menu, and the open tab's content
   const [open, setOpen] = useState(tabs[0].name);
   const tab = tabs.find((each) => each.name === open) ?? tabs[0];   // the open tab can disappear when the dates change
   return (

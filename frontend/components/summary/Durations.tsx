@@ -8,7 +8,7 @@ import { cohortView, href } from "@/lib/links";
 import { DURATIONS, NEAR_END_SECONDS, type Durations as DurationData, type ErrorType, type Range } from "@backend/queries";
 import { BAR, BAR_LIGHT } from "./colors";
 
-export default function Durations({ range, data, types }: { range: Range; data: DurationData; types: ErrorType[] }) {   // The card. Called by app/summary/page.tsx
+export default function Durations({ range, data, types }: { range: Range; data: DurationData; types: ErrorType[] }) {   // The card
   const count = (isIn: (row: DurationData["counts"][number]) => boolean) => data.counts.filter(isIn).reduce((sum, row) => sum + row.connections, 0);
   const total = count(() => true);
   const tabs = types.map((type) => {

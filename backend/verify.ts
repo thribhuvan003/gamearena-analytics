@@ -16,7 +16,7 @@ const SOURCE_TABLE = EVENTS_TABLE.split(".").slice(1).join(".");
 let failures = 0;
 let checks = 0;
 
-function check(label: string, actual: unknown, expected: unknown) {   // Records one comparison; prints only mismatches. Called by every check below
+function check(label: string, actual: unknown, expected: unknown) {   // Records one comparison; prints only mismatches
   checks++;
   if (String(actual) !== String(expected)) {
     failures++;
@@ -24,7 +24,7 @@ function check(label: string, actual: unknown, expected: unknown) {   // Records
   }
 }
 
-async function independent(range: Range) {   // From raw rows: client connections in classified sessions that started in the range, those with video, and those with a complete lifecycle. Called by verifyRange
+async function independent(range: Range) {   // From raw rows: client connections in classified sessions that started in the range, those with video, and those with a complete lifecycle
   const { rows: processed } = await derived.query<{ id: string }>(`SELECT session_id::STRING AS id FROM processed_sessions`);
   const { rows: all } = await raw.query<{ id: string; started: Date; video: boolean; complete: boolean; short: boolean }>(`
     SELECT id, started, decoded IS NOT NULL AS video, coalesce(connected <= decoded AND decoded <= disconnected, false) AS complete,
@@ -47,7 +47,7 @@ async function independent(range: Range) {   // From raw rows: client connection
   return { all: ids(() => true), video: ids((row) => row.video), complete: ids((row) => row.complete) };
 }
 
-async function sameCount(range: Range, cohort: Cohort, shown: string | number, label: string): Promise<string> {   // The number shown equals its list's count, and its link reopens the same list; returns the count. Called by drillDown and verifySummary
+async function sameCount(range: Range, cohort: Cohort, shown: string | number, label: string): Promise<string> {   // The number shown equals its list's count, and its link reopens the same list; returns the count
   const back = toCohort(readView(href(range, cohortView(cohort)).query));
   check(`${label} link`, JSON.stringify(back), JSON.stringify(cohort));
   const count = await countCohort(range, cohort);
@@ -55,7 +55,7 @@ async function sameCount(range: Range, cohort: Cohort, shown: string | number, l
   return count;
 }
 
-async function drillDown(range: Range, cohort: Cohort, shown: string | number, label: string): Promise<Set<string>> {   // The number shown equals its list (paged to the end, no duplicates) and its link reopens the same list; returns the list's IDs. Called by verifyRange
+async function drillDown(range: Range, cohort: Cohort, shown: string | number, label: string): Promise<Set<string>> {   // The number shown equals its list (paged to the end, no duplicates) and its link reopens the same list; returns the list's IDs
   const count = await sameCount(range, cohort, shown, label);
   const seen: string[] = [];
   for (let page = 0; ; page++) {
@@ -68,12 +68,12 @@ async function drillDown(range: Range, cohort: Cohort, shown: string | number, l
   return new Set(seen);
 }
 
-function same(label: string, actual: Set<string>, expected: Set<string>) {   // Two ID sets are equal. Called by verifyRange
+function same(label: string, actual: Set<string>, expected: Set<string>) {   // Two ID sets are equal
   check(`${label} size`, actual.size, expected.size);
   check(`${label} IDs not expected`, [...actual].filter((id) => !expected.has(id)).length, 0);
 }
 
-async function verifyRange(range: Range) {   // Every number on the page for one date range, against raw and against its list. Called by main
+async function verifyRange(range: Range) {   // Every number on the page for one date range, against raw and against its list
   console.log(`\n=== Range ${range.from ?? "start"} to ${range.to ?? "end"}`);
   const ind = await independent(range);
   const [overview, families, errors] = await Promise.all([getOverview(range), getFamilies(range), getErrors(range)]);
@@ -134,7 +134,7 @@ async function verifyRange(range: Range) {   // Every number on the page for one
   console.log(`Total ${overview.total} · clean ${overview.completed_without_errors} · video with errors ${overview.video_with_errors} · no video with errors ${overview.no_video_with_errors} · ${families.length} family rows, ${errors.length} error rows`);
 }
 
-async function verifySummary(range: Range, total: string, anyErrors: Set<string>, ind: Awaited<ReturnType<typeof independent>>) {   // The numbers of /summary: every type equals its list, no connection has two types, no video, before video and after video add up, and days, durations and groups add up. Called by verifyRange
+async function verifySummary(range: Range, total: string, anyErrors: Set<string>, ind: Awaited<ReturnType<typeof independent>>) {   // The numbers of /summary: every type equals its list, no connection has two types, no video, before video and after video add up, and days, durations and groups add up
   const sum = (values: (string | number)[]) => values.reduce<number>((all, value) => all + Number(value), 0);
   const days = await getDayCounts(range);
   const count = (type: ErrorType) => sum(days.filter((row) => row.type === type).map((row) => row.connections));
@@ -181,7 +181,7 @@ async function verifySummary(range: Range, total: string, anyErrors: Set<string>
   }
 }
 
-async function main() {   // Runs the checks for all data, its last ten days and an empty range, then exits with the result. Called when the script starts
+async function main() {   // Runs the checks for all data, its last ten days and an empty range, then exits with the result
   await raw.connect();
   await derived.connect();
   await verifyRange({ from: null, to: null });

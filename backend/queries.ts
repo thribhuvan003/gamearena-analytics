@@ -29,12 +29,12 @@ const pool = new pg.Pool({
 export const EVENTS_TABLE = process.env.ANALYTICS_EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
 if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}$/.test(EVENTS_TABLE)) throw new Error("ANALYTICS_EVENTS_TABLE must be database.schema.table");
 
-async function query<Row extends pg.QueryResultRow>(sql: string, params: unknown[] = []): Promise<Row[]> {   // Runs one SELECT and returns its rows. Called by every function below
+async function query<Row extends pg.QueryResultRow>(sql: string, params: unknown[] = []): Promise<Row[]> {   // Runs one SELECT and returns its rows
   const result = await pool.query<Row>(sql, params);
   return result.rows;
 }
 
-export async function closePool(): Promise<void> {   // Closes the pool so a script can exit. Called by backend/verify.ts
+export async function closePool(): Promise<void> {   // Closes the pool so a script can exit
   await pool.end();
 }
 
@@ -76,9 +76,8 @@ export type ErrorRow = { video: boolean; family: string; signature: string; conn
 export type AgentRow = { dim: AgentDim; grp: string; connections: string; with_errors: string };
 export type AgentErrorRow = { dim: AgentDim; grp: string; event_family: string; signature: string; connections: string };
 type ConnectionRow = { session_id: string; connection_id: string; started_at: Date; video: boolean; outcome: Outcome; error_count: string; seconds: number | null };
-type ConnectionDetail = ConnectionRow & { connected_at: Date | null; ice_gathered_at: Date | null; video_at: Date | null; disconnected_at: Date | null;
-  client_logged_events: boolean; lifecycle_complete: boolean; reconnects: string; possible_rejoin_of: string | null };
-export type ConnectionEventRow = { kind: string; family: string; signature: string; stage: string | null; level: string; source: string; first_at: Date; times: string };
+type ConnectionDetail = ConnectionRow & { connected_at: Date | null; ice_gathered_at: Date | null; video_at: Date | null; disconnected_at: Date | null; reconnects: string };
+export type ConnectionEventRow = { family: string; signature: string; stage: string | null; level: string; source: string; first_at: Date; times: string };
 export type EventRow = { recorded_at: Date; source: string; level: string; event: string; code: string | null; error_text: string | null; reason: string | null; state: string | null; message: string | null; phase: string | null; stage: string | null };
 type Round = { finished_at: Date | null; status: string; error: string | null };
 
@@ -114,7 +113,7 @@ const DURATION_ENDS = ["10 s", "30 s", "1 min", "5 min", "30 min"];   // where e
 const DURATION_SQL = `CASE WHEN ${LASTED} IS NULL OR ${LASTED} < '0 s'::INTERVAL THEN NULL
   ${DURATION_ENDS.map((end, i) => `WHEN ${LASTED} < '${end}'::INTERVAL THEN '${DURATIONS[i]}'`).join(" ")} ELSE '${DURATIONS.at(-1)}' END`;
 
-// The connection has an error (optionally of one family and one exact error), as SQL on alias c. Called by cohortWhere for errors and agent
+// The connection has an error (optionally of one family and one exact error), as SQL on alias c. Shown for errors and agent
 function errorExists(family: string | undefined, signature: string | undefined, next: (value: unknown) => string): string {
   const parts = ["e.kind = 'error'"];
   if (family !== undefined) parts.push(`e.event_family = ${next(family)}`);
@@ -124,7 +123,7 @@ function errorExists(family: string | undefined, signature: string | undefined, 
 
 // ---------- Cohorts: one condition per number, for its count and its list ----------
 
-function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   // The WHERE on alias c and its extra parameters ($3…). Called by countCohort and listCohort
+function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   // The WHERE on alias c and its extra parameters ($3…)
   const params: unknown[] = [];
   const next = (value: unknown) => `$${params.push(value) + 2}`;   // adds a parameter and returns its placeholder
   switch (cohort.kind) {
@@ -158,13 +157,13 @@ function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   /
 
 export const PAGE_SIZE = 50;
 
-export async function countCohort(range: Range, cohort: Cohort): Promise<string> {   // How many connections a list holds. Called by frontend Sheet.tsx and backend/verify.ts
+export async function countCohort(range: Range, cohort: Cohort): Promise<string> {   // How many connections a list holds
   const { where, params } = cohortWhere(cohort);
   const rows = await query<{ n: string }>(`SELECT count(*) AS n FROM ${CONNS} WHERE ${where}`, [range.from, range.to, ...params]);
   return rows[0].n;
 }
 
-export async function listCohort(range: Range, cohort: Cohort, page: number): Promise<ConnectionRow[]> {   // One page of a list, newest first. Called by frontend Sheet.tsx and backend/verify.ts
+export async function listCohort(range: Range, cohort: Cohort, page: number): Promise<ConnectionRow[]> {   // One page of a list, newest first
   const { where, params } = cohortWhere(cohort);
   const all = [range.from, range.to, ...params];
   return query<ConnectionRow>(`
@@ -179,7 +178,7 @@ export async function listCohort(range: Range, cohort: Cohort, page: number): Pr
 
 // ---------- The page ----------
 
-export async function getOverview(range: Range): Promise<Overview> {   // Total, video or not, the five outcomes, and how far no-video connections without errors got. Called by frontend Outcomes.tsx and backend/verify.ts
+export async function getOverview(range: Range): Promise<Overview> {   // Total, video or not, the five outcomes, and how far no-video connections without errors got
   const outcomes = OUTCOMES.map((name) => `count(*) FILTER (WHERE c.outcome = '${name}') AS ${name}`).join(", ");
   const steps = STEPS.map((step) => `count(*) FILTER (WHERE c.outcome = 'no_video_without_errors' AND ${STEP_SQL[step]}) AS ${step}`).join(", ");
   const rows = await query<Overview>(`
@@ -188,7 +187,7 @@ export async function getOverview(range: Range): Promise<Overview> {   // Total,
   return rows[0];
 }
 
-export async function getFamilies(range: Range): Promise<FamilyRow[]> {   // Connections with errors per family, video or not (a connection can be in several families). Called by frontend Outcomes.tsx and backend/verify.ts
+export async function getFamilies(range: Range): Promise<FamilyRow[]> {   // Connections with errors per family, video or not (a connection can be in several families)
   return query<FamilyRow>(`
     SELECT c.video_at IS NOT NULL AS video, e.event_family AS family, count(DISTINCT e.connection_id) AS connections, count(*) AS occurrences
     FROM ${LINKED}
@@ -197,7 +196,7 @@ export async function getFamilies(range: Range): Promise<FamilyRow[]> {   // Con
     ORDER BY 3 DESC`, [range.from, range.to]);
 }
 
-export async function getErrors(range: Range): Promise<ErrorRow[]> {   // Connections per exact error (event · state · code · message, as logged) within each family, video or not. Called by frontend Outcomes.tsx and backend/verify.ts
+export async function getErrors(range: Range): Promise<ErrorRow[]> {   // Connections per exact error (event · state · code · message, as logged) within each family, video or not
   return query<ErrorRow>(`
     SELECT c.video_at IS NOT NULL AS video, e.event_family AS family, e.signature, count(DISTINCT e.connection_id) AS connections
     FROM ${LINKED}
@@ -206,7 +205,7 @@ export async function getErrors(range: Range): Promise<ErrorRow[]> {   // Connec
     ORDER BY 4 DESC`, [range.from, range.to]);
 }
 
-export async function getAgents(range: Range): Promise<AgentRow[]> {   // Per device type, OS and browser: connections and how many had errors. Called by frontend Devices.tsx and backend/verify.ts
+export async function getAgents(range: Range): Promise<AgentRow[]> {   // Per device type, OS and browser: connections and how many had errors
   const parts = AGENT_DIMS.map((dim) => `
     SELECT '${dim}' AS dim, ${GROUP_COLUMNS[dim]} AS grp, count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS with_errors
     FROM ${CONNS}
@@ -214,7 +213,7 @@ export async function getAgents(range: Range): Promise<AgentRow[]> {   // Per de
   return query<AgentRow>(`${parts.join(" UNION ALL ")} ORDER BY connections DESC, grp`, [range.from, range.to]);
 }
 
-export async function getAgentErrors(range: Range): Promise<AgentErrorRow[]> {   // Per device type, OS and browser: connections per exact error, most first. Called by frontend Devices.tsx and backend/verify.ts
+export async function getAgentErrors(range: Range): Promise<AgentErrorRow[]> {   // Per device type, OS and browser: connections per exact error, most first
   const parts = AGENT_DIMS.map((dim) => `
     SELECT '${dim}' AS dim, ${GROUP_COLUMNS[dim]} AS grp, e.event_family, e.signature, count(DISTINCT e.connection_id) AS connections
     FROM ${LINKED}
@@ -223,7 +222,7 @@ export async function getAgentErrors(range: Range): Promise<AgentErrorRow[]> {  
   return query<AgentErrorRow>(`${parts.join(" UNION ALL ")} ORDER BY connections DESC, event_family, signature`, [range.from, range.to]);
 }
 
-export async function getStepSeconds(range: Range): Promise<Partial<Record<Step, number>>> {   // Median time from connect to final disconnect for each no-video, no-error step. Called by frontend Outcomes.tsx
+export async function getStepSeconds(range: Range): Promise<Partial<Record<Step, number>>> {   // Median time from connect to final disconnect for each no-video, no-error step
   const rows = await query<{ step: Step; seconds: number }>(`
     SELECT step, percentile_disc(0.5) WITHIN GROUP (ORDER BY seconds) AS seconds
     FROM (SELECT CASE WHEN ${STEP_SQL.ice} THEN 'ice' WHEN ${STEP_SQL.client} THEN 'client' ELSE 'nothing' END AS step,
@@ -235,7 +234,7 @@ export async function getStepSeconds(range: Range): Promise<Partial<Record<Step,
   return Object.fromEntries(rows.map((row) => [row.step, Number(row.seconds)]));
 }
 
-export async function getFreshness(): Promise<{ dataUntil: Date | null; latest?: Round; lastOk?: Round }> {   // The newest classified event (a future date from a wrong clock does not count), the latest pipeline round and the last one that finished ok. Called by frontend Freshness.tsx
+export async function getFreshness(): Promise<{ dataUntil: Date | null; latest?: Round; lastOk?: Round }> {   // The newest classified event (a future date from a wrong clock does not count), the latest pipeline round and the last one that finished ok
   const [newest, rounds] = await Promise.all([
     query<{ at: Date | null }>("SELECT max(last_event_at) AS at FROM processed_sessions WHERE last_event_at <= now()"),
     query<Round>(`
@@ -263,7 +262,7 @@ export type Durations = {
 };
 type Group = { dim: GroupDim; name: string; total: number; errors: Record<ErrorType, number> };
 
-export async function getDayCounts(range: Range): Promise<DayCount[]> {   // Per day (UTC) and error type (null = no error): connections, how many had their first error after video started, and how many never logged a video start. Called by frontend app/summary/page.tsx
+export async function getDayCounts(range: Range): Promise<DayCount[]> {   // Per day (UTC) and error type (null = no error): connections, how many had their first error after video started, and how many never logged a video start
   const rows = await query<Record<"day" | "connections" | "after" | "no_video", string> & { type: ErrorType | null }>(`
     SELECT (c.started_at AT TIME ZONE 'UTC')::DATE::STRING AS day, c.error_type AS type, count(*) AS connections,
            count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.video_at IS NULL) AS no_video
@@ -273,7 +272,7 @@ export async function getDayCounts(range: Range): Promise<DayCount[]> {   // Per
   return rows.map(({ day, type, ...row }) => ({ day, type, connections: Number(row.connections), after: Number(row.after), noVideo: Number(row.no_video) }));
 }
 
-export async function getDurations(range: Range): Promise<Durations> {   // Connections per duration and error type, and each type's median and errors near the end. Called by frontend app/summary/page.tsx
+export async function getDurations(range: Range): Promise<Durations> {   // Connections per duration and error type, and each type's median and errors near the end
   const params = [range.from, range.to];
   const [counts, types] = await Promise.all([
     query<{ duration: Duration | null; type: ErrorType | null; connections: string }>(`
@@ -293,7 +292,7 @@ export async function getDurations(range: Range): Promise<Durations> {   // Conn
   };
 }
 
-export async function getGroups(range: Range): Promise<Group[]> {   // Per OS, device, browser and the three together: connections, and how many have each error type. Called by frontend AffectedDevices.tsx
+export async function getGroups(range: Range): Promise<Group[]> {   // Per OS, device, browser and the three together: connections, and how many have each error type
   const perType = ERROR_TYPES.map((type) => `count(*) FILTER (WHERE c.error_type = '${type}')`).join(", ");
   const rows = await query<{ dim: GroupDim; name: string; total: string; errors: string[] }>(`
     WITH base AS (SELECT c.os_name, c.device_type, c.browser_name, c.error_type FROM ${CONNS})
@@ -302,7 +301,7 @@ export async function getGroups(range: Range): Promise<Group[]> {   // Per OS, d
   return rows.map(({ dim, name, total, errors }) => ({ dim, name, total: Number(total), errors: Object.fromEntries(ERROR_TYPES.map((type, i) => [type, Number(errors[i])])) as Record<ErrorType, number> }));
 }
 
-export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ after: number; noVideo: number; messages: { text: string; connections: string }[] }> {   // One error type's connections: how many had their first error after video started, how many have no video, and every error they logged. Called by frontend TypeDetail.tsx
+export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ after: number; noVideo: number; messages: { text: string; connections: string }[] }> {   // One error type's connections: how many had their first error after video started, how many have no video, and every error they logged
   const params = [range.from, range.to, type];
   const [counts, messages] = await Promise.all([
     query<{ after: string; no_video: string }>(`SELECT count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.video_at IS NULL) AS no_video FROM ${CONNS} WHERE c.error_type = $3`, params),
@@ -319,7 +318,7 @@ export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ af
   return { after: Number(counts[0].after), noVideo: Number(counts[0].no_video), messages };
 }
 
-export async function getDataDays(): Promise<{ first: string | null; last: string | null }> {   // First and last day (UTC) any client connection started, for the date filter. Called by frontend page.tsx
+export async function getDataDays(): Promise<{ first: string | null; last: string | null }> {   // First and last day (UTC) any client connection started, for the date filter
   const rows = await query<{ first: string | null; last: string | null }>(`
     SELECT (min(started_at) AT TIME ZONE 'UTC')::DATE::STRING AS first, (max(started_at) AT TIME ZONE 'UTC')::DATE::STRING AS last
     FROM client_outcomes`);
@@ -328,22 +327,22 @@ export async function getDataDays(): Promise<{ first: string | null; last: strin
 
 // ---------- One connection ----------
 
-export async function getConnection(connectionId: string): Promise<ConnectionDetail | undefined> {   // One connection's milestones and outcome. Called by frontend ConnectionView.tsx
+export async function getConnection(connectionId: string): Promise<ConnectionDetail | undefined> {   // One connection's milestones and outcome
   const rows = await query<ConnectionDetail>(`
     SELECT session_id::STRING AS session_id, connection_id::STRING AS connection_id, started_at, video_at IS NOT NULL AS video, outcome, error_count::STRING AS error_count,
-           extract(epoch FROM disconnected_at - connected_at)::FLOAT8 AS seconds, connected_at, ice_gathered_at, video_at, disconnected_at, client_logged_events, lifecycle_complete,
-           reconnects::STRING AS reconnects, possible_rejoin_of::STRING AS possible_rejoin_of
+           extract(epoch FROM disconnected_at - connected_at)::FLOAT8 AS seconds, connected_at, ice_gathered_at, video_at, disconnected_at,
+           reconnects::STRING AS reconnects
     FROM client_outcomes
     WHERE connection_id = $1`, [connectionId]);
   return rows[0];
 }
 
-export async function getConnectionEvents(connectionId: string): Promise<ConnectionEventRow[]> {   // One connection's errors: each once per stage, with when it was first logged and how many times. Called by frontend ConnectionView.tsx
+export async function getConnectionEvents(connectionId: string): Promise<ConnectionEventRow[]> {   // One connection's errors: each once per stage, with when it was first logged and how many times
   return query<ConnectionEventRow>(`
-    SELECT kind, event_family AS family, signature, stage, level, source, min(recorded_at) AS first_at, count(*)::STRING AS times
+    SELECT event_family AS family, signature, stage, level, source, min(recorded_at) AS first_at, count(*)::STRING AS times
     FROM client_events
     WHERE connection_id = $1 AND kind = 'error'
-    GROUP BY kind, event_family, signature, stage, level, source
+    GROUP BY event_family, signature, stage, level, source
     ORDER BY min(recorded_at)`, [connectionId]);
 }
 
@@ -352,7 +351,7 @@ export const EVENT_PAGE_SIZE = 100;
 // One connection's raw events (its session first, so the lookup stays within that session's rows).
 const TIMELINE_WHERE = "e.session_id = $1 AND e.connection_id = $2::UUID AND e.recorded_at <= now()";
 
-export async function getTimeline(sessionId: string, connectionId: string, page: number): Promise<EventRow[]> {   // One page of a connection's raw timeline, oldest first; message only when it says more than the event name. Called by frontend ConnectionView.tsx
+export async function getTimeline(sessionId: string, connectionId: string, page: number): Promise<EventRow[]> {   // One page of a connection's raw timeline, oldest first; message only when it says more than the event name
   return query<EventRow>(`
     SELECT e.recorded_at, e.source::STRING AS source, e.level::STRING AS level,
            coalesce(e.payload->>'event', e.event_type::STRING) AS event,
@@ -366,7 +365,7 @@ export async function getTimeline(sessionId: string, connectionId: string, page:
     LIMIT ${EVENT_PAGE_SIZE} OFFSET $3`, [sessionId, connectionId, page * EVENT_PAGE_SIZE]);
 }
 
-export async function countTimeline(sessionId: string, connectionId: string): Promise<string> {   // How many raw events the timeline has, for its pager. Called by frontend ConnectionView.tsx
+export async function countTimeline(sessionId: string, connectionId: string): Promise<string> {   // How many raw events the timeline has, for its pager
   const rows = await query<{ n: string }>(`SELECT count(*) AS n FROM ${EVENTS_TABLE} e WHERE ${TIMELINE_WHERE}`, [sessionId, connectionId]);
   return rows[0].n;
 }

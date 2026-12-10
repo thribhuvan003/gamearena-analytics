@@ -9,7 +9,7 @@ import { BARE_AXIS, GREY_INK, INK, useChart, type ChartOption } from "./useChart
 
 export type Day = { day: string; total: number; errors: number };   // day = "2026-10-01"; total = all its connections, errors = those with the error
 
-function chartOption(days: Day[], highest: number): ChartOption {   // highest = the position of the highest day. Called by TrendChart
+function chartOption(days: Day[], highest: number): ChartOption {   // highest = the position of the highest day
   const hoverText = ({ day, total, errors }: Day) =>
     `<b>${formatDay(day)}</b><br>${total === 0 ? "No connections" : `${formatNumber(errors)} of ${formatNumber(total)} connections (<b>${percent(errors, total)}</b>)`}`;
   return {
@@ -31,7 +31,7 @@ function chartOption(days: Day[], highest: number): ChartOption {   // highest =
   };
 }
 
-export default function TrendChart({ days, highest, label }: { days: Day[]; highest: number; label: string }) {   // The chart; label = what a screen reader says it is. Called by DailyErrors.tsx
+export default function TrendChart({ days, highest, label }: { days: Day[]; highest: number; label: string }) {   // The chart; label = what a screen reader says it is
   const box = useChart(useMemo(() => chartOption(days, highest), [days, highest]));
   const spoken = days.map(({ day, errors }) => `${formatShortDay(day)} ${errors}`).join(", ");
   return <div ref={box} role="img" aria-label={`${label}: ${spoken}`} style={{ height: 260 }} />;

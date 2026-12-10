@@ -31,9 +31,9 @@ live:
 full:
     {{python}} -m pipeline run --full
 
-# DELETES the four derived tables, never the raw telemetry. Run just setup after it
+# DELETES the four derived tables, never the raw telemetry. Stops if a pipeline is running
 reset:
-    {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
+    {{python}} -c "from pipeline import config, db, store; config.check_local_docker(); store.hold_lock(db.connect())"
     {{db}} -e "DROP TABLE IF EXISTS client_events, client_outcomes, processed_sessions, pipeline_rounds"
 
 # DELETES the four derived tables, creates them again and classifies every session
@@ -63,10 +63,6 @@ test:
 # Run the whole pipeline on new test databases and delete them
 test-db:
     {{python}} -m unittest pipeline.tests.database_tests
-
-# Install the Node dependencies
-install:
-    npm ci
 
 # Start the dashboard at http://127.0.0.1:3000
 dev:

@@ -5,7 +5,7 @@ import type { Range } from "@backend/queries";
 
 const PAGES = [{ href: "/", title: "Connections" }, { href: "/summary", title: "Summary" }];
 
-export default function PageNav({ current, range }: { current: string; range: Range }) {   // The nav row above the page title; the chosen dates stay. Called by the two pages
+export default function PageNav({ current, range }: { current: string; range: Range }) {   // The nav row above the page title; the chosen dates stay
   const query = { ...(range.from && { from: range.from }), ...(range.to && { to: range.to }) };
   return (
     <nav className="page-nav">
