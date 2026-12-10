@@ -87,36 +87,6 @@ A normal round looks at sessions with events in the last 24 hours. A full check 
 
 Only one pipeline runs at a time: a round holds a database lock, which needs CockroachDB 26.3+ (a [preview feature](https://docs.cockroachlabs.com/docs/releases/v26.3)).
 
-## Default settings
-
-| Setting | Value |
-| --- | --- |
-| Batch size | 200 sessions |
-| Round interval | 5 minutes |
-| Settle time after `session_ended` | 10 minutes |
-| Inactivity threshold | 2 hours |
-| Lookback window | 24 hours |
-| Full check | At `just live` startup and every 24 hours |
-| Attempts per batch | 5 |
-
-All settings and their environment variables: [docs/configuration.md](docs/configuration.md).
-
-## Classification
-
-The first matching rule in `pipeline/rules.py` decides whether an event is an error, a warning, activity or plain information. Plain information is not stored.
-
-Each connection with errors gets one error type, the first it logged in this order: WebRTC failed → ICE failed → WebSocket error → other. This is a reporting priority, not a root cause; every error is kept.
-
-Each connection gets one of five outcomes from three facts: video started, errors logged, and connect → video → disconnect logged in order.
-
-Excluded: connections of 2 seconds or less (with their events) and events without a connection ID.
-
-No recorded error does not prove a connection was fine. See [docs/limitations.md](docs/limitations.md).
-
-**Changing a rule:** edit `pipeline/rules.py`, make the same change in `database/check.sql`, and raise `RULES_VERSION`. The next round processes every session again.
-
-**Tables from an older version:** if `just setup` stops at `client_logged_events` or `error_sequence`, run `just rebuild` once.
-
 ## Project structure
 
 ```text

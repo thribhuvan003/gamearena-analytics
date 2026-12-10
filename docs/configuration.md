@@ -37,6 +37,8 @@ The pipeline and the dashboard read the same `ANALYTICS_*` environment variables
 | `BATCH_TRIES`, `BATCH_RETRY_SECONDS` | `5`, `1` | `pipeline/__main__.py` |
 | `FULL_COMPARE_RETRY_SECONDS` | `3600` | `pipeline/__main__.py`. Wait after a failed full check |
 
+To change a rule, edit `pipeline/rules.py`, make the same change in `database/check.sql`, and raise `RULES_VERSION`.
+
 ## Trying a change safely
 
 Set `ANALYTICS_DB_NAME` to a new name, then run `just setup` and `just run`. The saved results stay untouched.
