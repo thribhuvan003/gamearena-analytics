@@ -76,17 +76,17 @@ Derived tables (`gamearena_derived`, defined in `database/setup.sql`):
 
 ## Pipeline
 
-1. Find up to 200 sessions that are ready: 10 minutes after `session_ended`, or after 2 hours without events. New sessions, changed sessions and sessions processed with an older `RULES_VERSION` are ready.
-2. Pick them up: one statement sets `round_id` and `picked_up_at` in `processed_sessions`, so another pipeline skips them.
+1. Find the sessions that are ready: 10 minutes after `session_ended`, or after 2 hours without events. New sessions, changed sessions and sessions processed with an older `RULES_VERSION` are ready.
+2. Split them into batches of up to 200. Pick up each batch before processing it: one statement sets `round_id` and `picked_up_at` in `processed_sessions`, so another pipeline skips those sessions.
 3. Read their events and user agents, and classify each client connection.
 4. Save in one transaction: replace the sessions' rows and set `processed_at`, only for sessions this round still has.
-5. Repeat until no session is ready, then record the round as `ok` or `failed` in `pipeline_rounds`.
+5. After the last batch, record the round as `ok` or `failed` in `pipeline_rounds`.
 
-A transaction the database asks to retry is tried up to 5 times. A failed batch gives its sessions back. Ctrl+C or `docker stop` marks the round `failed`. A round still `running` has no finish recorded: it is running, or its process was killed or lost the database.
+A transaction the database asks to retry is tried up to 5 times. If a batch fails, its sessions are given back when the database can still be reached; if not, another pipeline takes them over after the timeout below. Ctrl+C or `docker stop` marks the round `failed`. A round still `running` has no finish recorded: it is running, or its process was killed or lost the database.
 
 A normal round looks at sessions with events in the last 24 hours. A full check (`just full`) looks at every session; `just live` runs one at startup and every 24 hours. If you only use `just run`, run `just full` once a day.
 
-Several pipelines can run at once and never work on the same session. If a pipeline stops in the middle of a batch, another one takes its sessions over after `ANALYTICS_CLAIM_TIMEOUT_MINUTES` (30). A pipeline never picks up or replaces a session saved with a newer `RULES_VERSION` than its own.
+Several pipelines can run at once. Each session has one owner at a time: the round that picked it up. If the owner has not saved it after `ANALYTICS_CLAIM_TIMEOUT_MINUTES` (30), another pipeline can take it over, and the previous owner can no longer save it. Keep the timeout longer than the slowest batch, or that batch's work is done twice. A pipeline never picks up or replaces a session saved with a newer `RULES_VERSION` than its own.
 
 ## Project structure
 

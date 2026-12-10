@@ -243,12 +243,12 @@ def classify_event(event):
                 rule.kind, rule.family or find_family(event), rule.category
             )
 
-    looks_failed = (
+    is_error = (
         event["state"] == "failed"
         or event["event"].endswith(FAILURE_EVENT_ENDINGS)
         or event["level"] == "error"
     )
-    if looks_failed:
+    if is_error:
         return EventClassification("error", find_family(event), UNCATEGORIZED)
     if event["level"] == "warn":
         return EventClassification("warning", find_family(event), UNCATEGORIZED)
@@ -281,7 +281,7 @@ def error_type_priority(event_name, category):
 
 # The label that groups the same errors on the dashboard, saved as signature: an app
 # report's code ("500"), else "code · message", or "event · state" when there is no message.
-def error_label(event):
+def event_label(event):
     if event["event"] in APP_REPORTS and event["code"]:
         return str(event["code"])
 
