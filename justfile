@@ -27,8 +27,8 @@ run:
 live:
     {{python}} -m pipeline run
 
-# Compare every session with its saved result and classify the changed ones
-reconcile:
+# Check every session against its saved result and classify the changed ones
+full:
     {{python}} -m pipeline run --full
 
 # DELETES the four derived tables, never the raw telemetry. Run just setup after it
@@ -37,7 +37,7 @@ reset:
     {{db}} -e "DROP TABLE IF EXISTS client_events, client_outcomes, processed_sessions, pipeline_rounds"
 
 # DELETES the four derived tables, creates them again and classifies every session
-rebuild: reset setup reconcile
+rebuild: reset setup full
 
 # Show the outcomes, the sessions that wait and the last rounds
 status:
