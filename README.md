@@ -44,7 +44,7 @@ None of these deletes results:
 | `just setup` | Create the derived database and its tables. Safe to run again |
 | `just run` | Classify new and changed sessions once |
 | `just live` | Do that every 5 minutes until Ctrl+C |
-| `just reconcile` | Compare every session with its saved result and classify the changed ones |
+| `just full` | Check every session against its saved result and classify the changed ones |
 | `just status` | Show the outcomes, the sessions that wait and the last rounds |
 | `just check` | Work out the results again in SQL and compare. Also shows how many short connections were left out, and how many of them had an error |
 | `just report` | Show the outcomes, errors by family and error patterns |
@@ -69,7 +69,7 @@ None of these deletes results:
 2. **Classify them.** Each client connection is judged by its own events.
 3. **Save them.** A batch replaces the old rows of its sessions in one transaction, so running it again never makes duplicates.
 
-A session is classified again when its event count, its newest event or `RULES_VERSION` changed. A normal round looks at the last 24 hours. `just reconcile` looks at every session, and `just live` does that when it starts and once a day. If you only use `just run`, run `just reconcile` about once a day.
+A session is classified again when its event count, its newest event or `RULES_VERSION` changed. A normal round looks at the last 24 hours. `just full` looks at every session, and `just live` does that when it starts and once a day. If you only use `just run`, run `just full` about once a day.
 
 **One pipeline at a time.** A round holds a database lock and checks it before every batch. The lock needs CockroachDB 26.3, where it is a [preview feature](https://docs.cockroachlabs.com/docs/releases/v26.3).
 
