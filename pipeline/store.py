@@ -1,11 +1,8 @@
-# Write to the derived tables (database/setup.sql) and hold the pipeline lock.
-#
-# Called by __main__.py: hold_lock before and during a round, start_round and
-# finish_round around it, save_sessions once per batch.
+# Writes the results to the derived tables and holds the pipeline lock.
+# Called by __main__.py.
 
-# The database keeps this lock until the transaction or its connection ends, so a
-# killed pipeline does not hold it. Needs CockroachDB 26.3 or newer.
-# The number only has to be the same in every pipeline.
+# Only one pipeline at a time. The lock ends with its connection, so a killed
+# pipeline frees it. Needs CockroachDB 26.3+. The number is just a shared key.
 LOCK_SQL = "SELECT pg_try_advisory_xact_lock(20261208)"
 
 START_ROUND_SQL = """
@@ -14,8 +11,7 @@ VALUES ('running')
 RETURNING round_id
 """
 
-# The pipeline that starts a round holds the lock, so a round that is still "running"
-# did not finish (killed, or its failure could not be recorded).
+# We hold the lock, so any round still "running" never finished: mark it failed.
 FAIL_UNFINISHED_ROUNDS_SQL = """
 UPDATE pipeline_rounds
 SET status = 'failed',
@@ -39,7 +35,7 @@ DELETE_SQL = (
     "DELETE FROM processed_sessions WHERE session_id = ANY(%(ids)s::UUID[])",
 )
 
-# The columns of each table and their SQL types, in the order of database/setup.sql.
+# Columns and SQL types of each table, as in database/setup.sql.
 OUTCOME_COLUMNS = {
     "connection_id": "UUID",
     "session_id": "UUID",
@@ -93,30 +89,26 @@ class AnotherPipelineRunning(Exception):
     pass
 
 
-# Take the lock, or make sure that this connection still has it.
-#
-# Fails when another pipeline has the lock or the connection is lost.
+# Take the lock, or check we still have it. Fails if another pipeline has it.
 def hold_lock(lock_conn):
     has_lock = lock_conn.execute(LOCK_SQL).fetchone()[0]
     if not has_lock:
         raise AnotherPipelineRunning("Another pipeline is running.")
 
 
-# Add a running round to the history and return its ID.
+# Add a "running" round and return its ID.
 def start_round(conn):
     conn.execute(FAIL_UNFINISHED_ROUNDS_SQL)
     return conn.execute(START_ROUND_SQL).fetchone()[0]
 
 
-# Record whether the round was ok or failed, and how many sessions it saved.
+# Save the round's result (ok or failed) and how many sessions it saved.
 def finish_round(conn, round_id, status, error=None):
     parameters = {"round_id": round_id, "status": status, "error": error}
     conn.execute(FINISH_ROUND_SQL, parameters)
 
 
-# Replace everything that was saved for these sessions.
-#
-# The caller commits, so readers see the old rows or the new ones, never a mix.
+# Replace these sessions' saved rows. The caller commits, so readers never see a mix.
 def save_sessions(
     conn, ready_sessions, client_events, outcomes, rules_version, round_id
 ):
@@ -133,9 +125,7 @@ def save_sessions(
     insert_rows(conn, "processed_sessions", PROCESSED_COLUMNS, processed)
 
 
-# Insert all rows with one statement.
-#
-# Each column is sent as one array, and unnest turns the arrays back into rows.
+# Insert all rows in one statement: one array per column, unnest turns them into rows.
 def insert_rows(conn, table, columns, rows):
     if not rows:
         return

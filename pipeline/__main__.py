@@ -1,7 +1,6 @@
-# Entry point: python -m pipeline run | status (called by the just recipes).
-#
-# Flow of one round: hold_lock -> find_ready_sessions -> per batch of 200: read_events,
-# classify_session, save_sessions -> finish_round.
+# Runs the pipeline: python -m pipeline run | status (used by the just commands).
+# One round: take the lock -> find finished sessions -> per 200 sessions: read,
+# classify, save -> mark the round ok or failed.
 
 import argparse
 import signal
@@ -11,15 +10,15 @@ import psycopg
 
 from pipeline import classify, config, db, read, rules, status, store
 
-# How often one batch is tried when CockroachDB asks for a retry.
+# Try a batch up to 5 times when CockroachDB asks for a retry.
 BATCH_TRIES = 5
 BATCH_RETRY_SECONDS = 1
 
-# Wait after a failed full check before the next one.
+# After a failed full check, wait 1 h before the next one.
 FULL_CHECK_RETRY_SECONDS = 3600
 
 
-# Parse the command line and run the requested command.
+# Read the command line and run the command.
 def main():
     parser = argparse.ArgumentParser(
         prog="python -m pipeline",
@@ -62,21 +61,18 @@ def main():
     run(args)
 
 
-# Run one round, or a round every WAIT_SECONDS until stopped.
-#
-# The continuous run does a full check at startup and every FULL_CHECK_HOURS. It
-# retries after a database problem. Any other error, like a bug or a missing table,
-# stops it so that somebody sees it.
+# just run: one round. just live: a round every 5 min, and a full check at start
+# and every 24 h. Live mode retries database errors; any other error stops it.
 def run(args):
     print(
         f"Pipeline started: {config.EVENTS_TABLE} -> {config.DB_NAME} "
         f"on {config.DB_HOST}:{config.DB_PORT}, batch size {config.BATCH_SIZE}"
     )
     run_once = args.once or args.full or args.limit is not None
-    # Monotonic time, so a clock change cannot skip or repeat a full check.
+    # Monotonic clock, so changing the system time cannot break the schedule.
     next_full_check = time.monotonic()
 
-    # Stopping a container then ends like Ctrl+C.
+    # docker stop is handled like Ctrl+C.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
 
     try:
@@ -85,8 +81,7 @@ def run(args):
             full = args.full or full_check_due
 
             try:
-                # The lock has its own connection, so it stays held while the other
-                # one commits batch after batch.
+                # Separate connection for the lock, so it stays held while batches commit.
                 with db.connect() as lock_conn, db.connect() as conn:
                     store.hold_lock(lock_conn)
                     sessions_processed = run_one_round(
@@ -118,9 +113,8 @@ def run(args):
         print("Stopped. Saved batches are kept; an unfinished batch was not saved.")
 
 
-# Classify what is ready and record the round as ok or failed.
-#
-# Returns the number of sessions processed.
+# One round: record it as running, process the sessions, mark it ok or failed.
+# Returns how many sessions were processed.
 def run_one_round(conn, lock_conn, limit, full):
     round_id = store.start_round(conn)
     conn.commit()
@@ -130,7 +124,7 @@ def run_one_round(conn, lock_conn, limit, full):
             conn, lock_conn, round_id, limit, full
         )
     except BaseException as error:
-        # Also after Ctrl+C, so that a stopped round does not stay "running".
+        # Also on Ctrl+C, so the round is not left as "running".
         record_failed_round(conn, round_id, error)
         raise
 
@@ -139,10 +133,7 @@ def run_one_round(conn, lock_conn, limit, full):
     return sessions_processed
 
 
-# Mark the round as failed.
-#
-# If the database fails here too, this only prints, so the caller still raises the
-# first error. The next round then marks this one as failed.
+# Mark the round failed. If that fails too, only print it; the next round marks it.
 def record_failed_round(conn, round_id, error):
     try:
         conn.rollback()
@@ -153,20 +144,17 @@ def record_failed_round(conn, round_id, error):
         print(f"Could not record the failed round: {second_error}")
 
 
-# Classify and save the ready sessions in batches of BATCH_SIZE.
-#
-# Returns the number of sessions processed.
+# Process the finished sessions 200 at a time. Returns how many.
 def classify_ready_sessions(conn, lock_conn, round_id, limit, full):
     ready_sessions = read.find_ready_sessions(conn, limit, full)
-    # Ends this long read. If it stayed open, the first batch would conflict with
-    # other users of the tables.
+    # End this long read now, or the first batch could conflict with it.
     conn.commit()
 
     if ready_sessions:
         print(f"{len(ready_sessions)} sessions are ready to classify")
 
     for start in range(0, len(ready_sessions), config.BATCH_SIZE):
-        # Stops the round here when the lock was lost.
+        # Stop if the lock was lost.
         store.hold_lock(lock_conn)
 
         batch = ready_sessions[start : start + config.BATCH_SIZE]
@@ -180,9 +168,7 @@ def classify_ready_sessions(conn, lock_conn, round_id, limit, full):
     return len(ready_sessions)
 
 
-# Read, classify and save these sessions in one transaction.
-#
-# Returns the number of connections and events saved.
+# Read, classify and save one batch in one transaction. Returns (connections, events).
 def classify_batch(conn, batch, round_id):
     session_ids = [session.session_id for session in batch]
 
@@ -207,8 +193,7 @@ def classify_batch(conn, batch, round_id):
             return len(outcomes), len(client_events)
 
         except psycopg.errors.SerializationFailure:
-            # CockroachDB could not order this transaction with a concurrent one and
-            # asks for a retry. Nothing of this batch was saved.
+            # CockroachDB asks to retry the transaction. Nothing of this batch was saved.
             conn.rollback()
             if attempt == BATCH_TRIES:
                 raise

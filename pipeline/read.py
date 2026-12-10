@@ -1,10 +1,6 @@
-# Find the sessions that are ready, and read their events and user agents.
-#
-# Called by __main__.py (each round) and status.py. Only reads the raw telemetry.
-#
-# "Now" is the database's clock, so the last sessions are classified too when no new
-# telemetry arrives. An event with a later date (a wrong clock) is left out until that
-# time. It cannot keep a session open or become its end.
+# Reads the raw telemetry: finds finished sessions, then reads their events and user agents.
+# Called by __main__.py every round and by status.py. Never writes.
+# "Now" is the database clock. Events dated in the future are ignored until that time.
 
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
@@ -22,14 +18,10 @@ ReadySession = namedtuple(
 
 LAST_PROCESSED_SQL = "SELECT max(last_event_at) FROM processed_sessions"
 
-# Sessions that are ready, and new or changed. Oldest first.
-#   candidates  sessions with events after %(since)s, or classified with other rules
-#   changed     another event count, newest event or rules version than was saved
-#   ready       ended and quiet for SETTLE_MINUTES, so that late events can arrive,
-#               or quiet for INACTIVE_HOURS without a session_ended
-#
-# The count and the newest event are saved as they are here. An event that arrives
-# after this query makes them differ, so a later round classifies the session again.
+# Finished sessions that are new or changed since they were saved, oldest first.
+# Finished: 10 min after session_ended (late events can still arrive), or 2 h with no events.
+# Changed: different event count, last event time or rules version than saved.
+# A late event changes the count, so a later round classifies the session again.
 READY_SESSIONS_SQL = f"""
 WITH candidates AS (
     SELECT DISTINCT session_id
@@ -72,7 +64,7 @@ WHERE (
 ORDER BY s.last_event_at, s.session_id
 """
 
-# Every event of these sessions in time order, with only the fields the rules use.
+# All events of these sessions, oldest first, with only the fields the rules need.
 EVENTS_SQL = f"""
 SELECT
     id,
@@ -97,7 +89,7 @@ WHERE session_id = ANY(%(ids)s::UUID[])
 ORDER BY session_id, recorded_at, id
 """
 
-# The id in this table is the connection_id in the telemetry.
+# User agent of each connection. id here = connection_id in the events.
 USER_AGENTS_SQL = f"""
 SELECT id, user_agent
 FROM {config.CONNECTIONS_TABLE}
@@ -105,11 +97,9 @@ WHERE session_id = ANY(%(ids)s::UUID[])
 """
 
 
-# Find new or changed sessions that are ready to classify, oldest first.
-#
-# A normal round looks at sessions with events up to LOOKBACK_HOURS before the
-# newest processed event. full = a full check of every session, which also finds
-# events that arrived later than that.
+# Return the finished sessions that need classifying, oldest first.
+# Normal round: only sessions with events in the 24 h before the last saved one.
+# full=True: every session, to catch events that arrived very late.
 def find_ready_sessions(conn, limit=None, full=False):
     last_processed_at = conn.execute(LAST_PROCESSED_SQL).fetchone()[0]
     if full or last_processed_at is None:
@@ -131,7 +121,7 @@ def find_ready_sessions(conn, limit=None, full=False):
     return [ReadySession(*row) for row in conn.execute(sql, parameters)]
 
 
-# Return {session_id: its events in time order}. An event is a dict.
+# Return {session_id: its events, oldest first}.
 def read_events(conn, session_ids):
     events_by_session = {session_id: [] for session_id in session_ids}
 
@@ -142,7 +132,7 @@ def read_events(conn, session_ids):
     return events_by_session
 
 
-# Return {connection_id: user agent} for the connections of these sessions.
+# Return {connection_id: user agent}.
 def read_user_agents(conn, session_ids):
     rows = conn.execute(USER_AGENTS_SQL, {"ids": session_ids}).fetchall()
     return dict(rows)
