@@ -1,4 +1,4 @@
-"""just status: outcomes, sessions waiting and the last rounds. Only reads."""
+# just status: outcomes, sessions waiting and recent rounds. Read only.
 
 from pipeline import config, read, rules
 
@@ -9,7 +9,7 @@ GROUP BY outcome
 ORDER BY count(*) DESC
 """
 
-# Errors that no rule names yet. They are counted as errors all the same.
+# Errors no rule names yet (still counted as errors).
 UNCATEGORIZED_SQL = """
 SELECT count(*), count(DISTINCT signature)
 FROM client_events
@@ -21,7 +21,7 @@ SELECT count(*), count(*) FILTER (WHERE rules_version <> %(rules_version)s)
 FROM processed_sessions
 """
 
-# Sessions that are new or got events since they were classified, ready or not.
+# Sessions that are new or have new events since saved, finished or not.
 NEW_OR_CHANGED_SQL = f"""
 WITH raw_sessions AS (
     SELECT
@@ -50,8 +50,8 @@ LIMIT 5
 """
 
 
+# Print the status.
 def show_status(conn):
-    """Print the outcomes, the sessions that wait and the last rounds."""
     print("Client connections by outcome:")
     for outcome, connections in conn.execute(OUTCOMES_SQL).fetchall():
         print(f"  {outcome:<32} {connections:,}")

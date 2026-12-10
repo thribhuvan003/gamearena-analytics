@@ -1,29 +1,23 @@
-"""The classification rules: is an event an error, a warning, activity or plain info.
-
-Used by classify.py. To teach the pipeline a new event, add a Rule to RULES, make the
-same change in database/check.sql, and raise RULES_VERSION.
-"""
+# The rules that decide if an event is an error, a warning, activity or plain info.
+# Used by classify.py. To change a rule: edit it here and in database/check.sql,
+# and raise RULES_VERSION.
 
 import re
 from collections import namedtuple
 
-# Raise this after any change of results in this file, classify.py or useragent.py.
-# The next run then classifies every session again.
+# Raise this when results change; the next round reclassifies every session.
 RULES_VERSION = 15
 
-# A connection that ended this soon after it connected is not stored or counted.
+# Connections this short (seconds) are not stored or counted.
 SHORT_CONNECTION_SECONDS = 2
 
 # ICE is part of the WebRTC connection, so its errors are in the webrtc family.
 FAMILIES = ("webrtc", "websocket", "media", "uncategorized")
 UNCATEGORIZED = "uncategorized"
 
-# Every connection with errors gets exactly one error type, so the types add up to
-# all connections with errors. It is the first type in this list that the connection
-# logged. This is a reporting priority, not a proven cause, and every error is kept.
-#
-# An error has a type when its event name and its category match.
-# Category None = any error with that name.
+# Each connection with errors gets one error type: the first in this list it logged.
+# This is a reporting priority, not the cause; every error is still kept.
+# category None = any error with that event name.
 ErrorType = namedtuple("ErrorType", "event category name")
 ERROR_TYPES = (
     ErrorType("webrtc.connection.state", "webrtc_failed", "webrtc_state_failed"),
@@ -33,15 +27,11 @@ ERROR_TYPES = (
     ErrorType(None, None, "other_error"),
 )
 
-# Events in which the app reports a failure. What went wrong is only in their text.
+# App failure reports; what went wrong is only in their text.
 APP_REPORTS = ("pipeline.connect.failure", "pipeline.connection.dropped")
 
-# A rule matches an event when all of this is true:
-#   events     the event's name is one of these
-#   state      the event's state field is this one (None = any state)
-#   code       the event's code field is this one (None = any code)
-#   fragments  the event's message contains every one of these (written in lower case)
-# family None = take the family from the event itself (see find_family).
+# A rule matches when the event name is in events, and state, code and every
+# message fragment (lower case) match. None = any. family None = from the event name.
 Rule = namedtuple(
     "Rule",
     "category kind events reason family state code fragments",
@@ -113,8 +103,8 @@ RULES = [
         fragments=("max retries exceeded",),
         reason="The app's own report that it ran out of reconnect attempts",
     ),
-    # App reports, named by their message. These come before websocket_init_failed,
-    # because the app writes "WebSocket initialization failed: Host not ready".
+    # App reports, by message. Before websocket_init_failed, because the app writes
+    # "WebSocket initialization failed: Host not ready".
     Rule(
         category="host_not_ready",
         kind="error",
@@ -129,8 +119,8 @@ RULES = [
         fragments=("system info request timeout",),
         reason="The host did not answer the system info request",
     ),
-    # Agreed as not an error, because so far it was only logged after the session had
-    # ended. just check counts any that come earlier. Another code is an error.
+    # Agreed: not an error, it only came after the session ended (just check watches
+    # for earlier ones). Any other code is an error.
     Rule(
         category="session_ended",
         kind="activity",
@@ -168,8 +158,7 @@ RULES = [
         events=("media.decode.error",),
         reason="The client could not decode the video",
     ),
-    # Activity: reconnects and closes, whatever level they are logged with.
-    # A logged failure is counted separately.
+    # Activity: reconnects and closes, whatever their level.
     Rule(
         category="websocket_already_closed",
         kind="activity",
@@ -210,8 +199,7 @@ RULES = [
     ),
 ]
 
-# An event that no rule knows is still an error when its name ends like this,
-# so a new kind of failure stays visible.
+# Unknown events ending like this still count as errors, so new failures show up.
 FAILURE_EVENT_ENDINGS = (".failure", ".error", ".exhausted", ".failed")
 
 # The family by how the event name starts.
@@ -241,11 +229,8 @@ LONG_NUMBER = re.compile(r"\d{5,}")
 SPACES = re.compile(r"\s+")
 
 
+# Classify one event: the first matching rule wins; if none, use its state, name and level.
 def classify_event(event):
-    """Return the Meaning of an event.
-
-    It comes from the first rule that matches, else from its state, name and level.
-    """
     message = (event["message"] or "").lower()
     for rule in RULES:
         if (
@@ -268,8 +253,8 @@ def classify_event(event):
     return Meaning("info", None, None)
 
 
+# Return the event family, from its name or, for an app report, its message.
 def find_family(event):
-    """Return the event family, from its name or, for an app report, its message."""
     for start, family in FAMILY_BY_EVENT_START:
         if event["event"].startswith(start):
             return family
@@ -283,8 +268,8 @@ def find_family(event):
     return UNCATEGORIZED
 
 
+# Return the position of an error in ERROR_TYPES. 0 has the highest priority.
 def error_type_priority(event_name, category):
-    """Return the position of an error in ERROR_TYPES. 0 has the highest priority."""
     for position, error_type in enumerate(ERROR_TYPES):
         same_event = error_type.event == event_name
         if same_event and error_type.category in (None, category):
@@ -292,12 +277,9 @@ def error_type_priority(event_name, category):
     return len(ERROR_TYPES) - 1
 
 
+# The label that groups the same errors on the dashboard: an app report's code ("500"),
+# else "code · message", or "event · state" when there is no message.
 def build_error_signature(event):
-    """Return the label that groups the same errors on the dashboard.
-
-    An app report is only its code ("500"). Other errors are "code · message",
-    or "event · state" when there is no message.
-    """
     if event["event"] in APP_REPORTS and event["code"]:
         return str(event["code"])
 
@@ -307,13 +289,13 @@ def build_error_signature(event):
     return join_parts(event["event"], event["state"], event["code"])
 
 
+# Join the parts that are not empty with " · ".
 def join_parts(*parts):
-    """Join the parts that are not empty with " · "."""
     return " · ".join(str(part) for part in parts if part)
 
 
+# Replace addresses, IDs and long numbers, so the same message looks the same.
 def mask_text(text):
-    """Replace addresses, IDs and long numbers, so the same message looks the same."""
     text = IP_ADDRESS.sub("<ip>", text or "")
     text = UUID.sub("<id>", text)
     text = LONG_NUMBER.sub("<n>", text)

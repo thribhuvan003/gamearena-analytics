@@ -1,25 +1,17 @@
-"""Turn one session's events into client_events rows and client_outcomes rows.
-
-Called by __main__.classify_batch. No database. A session can have several client
-connections; each is judged only by its own events, using rules.py and useragent.py.
-"""
+# Turns one session's events into client_events and client_outcomes rows. No database.
+# Called by __main__.py. Each client connection is judged only on its own events.
 
 from datetime import timedelta
 
 from pipeline import rules, useragent
 
 
+# Classify each client connection of one session.
+# Returns (client_events rows, client_outcomes rows).
 def classify_session(events, user_agents):
-    """Classify each client connection of one session independently.
-
-    events: the session's events in time order.
-    user_agents: {connection_id: user agent}.
-    Returns the rows for client_events and the rows for client_outcomes.
-    """
     events_by_connection = {}
     for event in events:
-        # The role says whose connection it is. The source, which can be the client,
-        # the host or the server, only says who logged the event.
+        # role = whose connection it is; source = who logged the event.
         if event["role"] == "client" and event["connection_id"] is not None:
             events_by_connection.setdefault(event["connection_id"], []).append(event)
 
@@ -28,7 +20,7 @@ def classify_session(events, user_agents):
     for connection_id, connection_events in events_by_connection.items():
         connection = find_milestones(connection_id, connection_events)
 
-        # Agreed rule: neither a short connection nor its events are stored.
+        # Agreed rule: connections of 2 s or less are not stored, nor their events.
         if is_short_connection(connection):
             continue
 
@@ -54,14 +46,11 @@ def classify_session(events, user_agents):
     return client_events, connections
 
 
+# Return the connect, ICE, first video and disconnect times (None = not logged).
 def find_milestones(connection_id, events):
-    """Return the connect, ICE gathering, first video and disconnect times.
 
-    A missing milestone (None) means that the event was not logged.
-    """
-
+    # Times of the events with this name (and source, if given).
     def times_of(name, source=None):
-        """Return the times of the events with this name, and this source if given."""
         return [
             event["recorded_at"]
             for event in events
@@ -77,24 +66,21 @@ def find_milestones(connection_id, events):
     return {
         "connection_id": connection_id,
         "session_id": events[0]["session_id"],
-        # Used for the date filter, so it always has a value.
+        # Never empty, because the date filter uses it.
         "started_at": connected[0] if connected else events[0]["recorded_at"],
         "connected_at": connected[0] if connected else None,
         "ice_gathered_at": ice_gathered[0] if ice_gathered else None,
-        # Only the first video is logged, not when video stops or resumes.
+        # Only the first video is logged, not when it stops or resumes.
         "video_at": first_decode[0] if first_decode else None,
         "disconnected_at": find_final_disconnect(connected + reconnected, disconnected),
         "client_logged_events": any(event["source"] == "client" for event in events),
-        # The WebSocket came back. That does not confirm that video came back too.
+        # WebSocket reconnects; says nothing about video.
         "reconnects": len(reconnected),
     }
 
 
+# Return the last disconnect if no connect came after it, else None (end not logged).
 def find_final_disconnect(connect_times, disconnect_times):
-    """Return the last disconnect that was not followed by another connect.
-
-    None when there is none, because then the real end was not logged.
-    """
     if not disconnect_times:
         return None
 
@@ -105,8 +91,8 @@ def find_final_disconnect(connect_times, disconnect_times):
     return last_disconnect
 
 
+# True if it lasted 2 s or less.
 def is_short_connection(connection):
-    """Check whether it lasted SHORT_CONNECTION_SECONDS (2 s) or less."""
     connected_at = connection["connected_at"]
     disconnected_at = connection["disconnected_at"]
     if connected_at is None or disconnected_at is None:
@@ -116,8 +102,8 @@ def is_short_connection(connection):
     return duration <= timedelta(seconds=rules.SHORT_CONNECTION_SECONDS)
 
 
+# Return the event's client_events row, or None for plain info.
 def build_event_row(event):
-    """Return the client_events row of an event, or None for plain information."""
     classification = rules.classify_event(event)
     if classification.kind == "info":
         return None
@@ -138,11 +124,8 @@ def build_event_row(event):
     }
 
 
+# Return the error columns of one connection, from its errors in time order.
 def summarize_errors(error_rows):
-    """Return the error columns of one connection.
-
-    error_rows: its errors in time order, also those logged after the disconnect.
-    """
     if not error_rows:
         return {
             "has_errors": False,
@@ -153,15 +136,14 @@ def summarize_errors(error_rows):
             "error_sequence": "",
         }
 
-    # The priority decides the reported type, not the cause. The first error of that
-    # type can come later than the first error of the connection.
+    # The type is picked by priority, not by cause, so it may not be the first error.
     priorities = [
         rules.error_type_priority(row["event"], row["category"]) for row in error_rows
     ]
     priority = min(priorities)
     priority_error = error_rows[priorities.index(priority)]
 
-    # A dict keeps each category once, in the order they first came.
+    # Each category once, in the order first seen.
     categories = dict.fromkeys(error_name(row) for row in error_rows)
 
     return {
@@ -174,15 +156,15 @@ def summarize_errors(error_rows):
     }
 
 
+# The error's category, or "<family>_error" when no rule names it.
 def error_name(row):
-    """Return the error's category, or "<family>_error" when no rule names it."""
     if row["category"] == rules.UNCATEGORIZED:
         return f"{row['event_family']}_error"
     return row["category"]
 
 
+# True if connect, first video and disconnect were all logged, in that order.
 def is_lifecycle_complete(connection):
-    """Check whether connect, first video and disconnect were logged in that order."""
     connected_at = connection["connected_at"]
     video_at = connection["video_at"]
     disconnected_at = connection["disconnected_at"]
@@ -192,8 +174,8 @@ def is_lifecycle_complete(connection):
     return connected_at <= video_at <= disconnected_at
 
 
+# Pick one of the five outcomes from: video?, errors?, complete lifecycle?
 def decide_outcome(connection):
-    """Return one of the five outcomes, from video, errors and a complete lifecycle."""
     if connection["video_at"] is None:
         if connection["has_errors"]:
             return "no_video_with_errors"

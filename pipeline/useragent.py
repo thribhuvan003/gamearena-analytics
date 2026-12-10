@@ -1,9 +1,6 @@
-"""Read the device type, operating system and browser from a user agent.
-
-Called by classify.classify_session for each connection. Brave sends exactly what
-Chrome sends, so it is counted as Chrome; an iPad that asks for the desktop site is
-counted as a Mac. Anything not recognised is "Unknown".
-"""
+# Reads the device type, OS and browser from a user agent. Called by classify.py.
+# Brave looks exactly like Chrome, and an iPad in desktop mode like a Mac, so they count
+# as those. Anything not recognised is "Unknown".
 
 import re
 
@@ -11,16 +8,15 @@ import re
 FIELDS = ("device_type", "os_name", "browser_name", "browser_engine")
 UNKNOWN = "Unknown"
 
-# A TV platform or brand, or an Android model (the text before " Build/") with "TV"
-# in its name, like MiTV-AXSO0.
+# TV platforms and brands, or an Android model with "TV" in its name (like MiTV-AXSO0).
 TV = re.compile(
     r"SmartTV|NetCast|Web0S|webOS|Tizen|BRAVIA|AFT\w|CrKey|HbbTV"
     r"|;[^;)]*TV[^;)]* Build/",
     re.IGNORECASE,
 )
 
-# (name, pattern, engine). The first match wins, so the order matters: Edge, Opera,
-# Samsung and Yandex also say "Chrome/", and Chrome also says "Safari/".
+# (name, pattern, engine). First match wins, so order matters: Edge, Opera, Samsung
+# and Yandex also say "Chrome/", and Chrome also says "Safari/".
 BROWSERS = (
     ("Edge", r"Edg(?:e|A)?/(\d+)", "Chromium"),
     ("Opera", r"OPR/(\d+)", "Chromium"),
@@ -33,7 +29,7 @@ BROWSERS = (
     ("Safari", r"Version/(\d+).*Safari/", "WebKit"),
 )
 
-# On iOS these names are used, and the engine is WebKit.
+# iOS browsers; all use WebKit.
 IOS_BROWSERS = (
     ("Chrome", r"CriOS/(\d+)", "WebKit"),
     ("Firefox", r"FxiOS/(\d+)", "WebKit"),
@@ -46,8 +42,8 @@ IOS_BROWSERS = (
 )
 
 
+# Return {field: value} for each of FIELDS.
 def parse(user_agent):
-    """Return {field: value} for every one of FIELDS."""
     user_agent = (user_agent or "").strip()
     if not user_agent:
         return dict.fromkeys(FIELDS, UNKNOWN)
@@ -62,8 +58,8 @@ def parse(user_agent):
     }
 
 
+# Return the device type and the operating system.
 def find_device_and_os(user_agent):
-    """Return the device type and the operating system."""
     if TV.search(user_agent):
         if re.search(r"NetCast|Web0S|webOS", user_agent, re.IGNORECASE):
             return "Smart TV", "webOS"
@@ -91,8 +87,8 @@ def find_device_and_os(user_agent):
     return UNKNOWN, UNKNOWN
 
 
+# Return the browser name and its engine.
 def find_browser(user_agent, device_type, os_name):
-    """Return the browser name and its engine."""
     if device_type == "Smart TV":
         if re.search(r"Chrome/\d+", user_agent):
             return "TV browser", "Chromium"

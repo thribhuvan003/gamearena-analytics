@@ -1,56 +1,50 @@
-"""Pipeline settings from ANALYTICS_* environment variables, checked at import.
-
-Imported by every pipeline module; check_local_docker() is called by the justfile.
-Defaults are for the local container (docs/configuration.md, docs/deployment.md).
-"""
+# Settings from ANALYTICS_* environment variables, checked on import.
+# Defaults are for the local Docker database. Full list: docs/configuration.md.
 
 import os
 import re
 from pathlib import Path
 
-# The derived database, where the pipeline saves its results (database/setup.sql).
+# The derived database, where results are saved.
 DB_HOST = os.environ.get("ANALYTICS_DB_HOST", "127.0.0.1")
 DB_PORT = int(os.environ.get("ANALYTICS_DB_PORT", "26257"))
 DB_NAME = os.environ.get("ANALYTICS_DB_NAME", "gamearena_derived")
 DB_USER = os.environ.get("ANALYTICS_DB_USER", "root")
 
-# Security of the connection.
+# Connection security.
 DB_PASSWORD = os.environ.get("ANALYTICS_DB_PASSWORD")
 DB_SSLMODE = os.environ.get("ANALYTICS_DB_SSLMODE", "disable")
 DB_SSLROOTCERT = os.environ.get("ANALYTICS_DB_SSLROOTCERT", "")
 
-# A longer query is cancelled, so a stuck one fails the round instead of hanging it.
-# 0 = no limit.
+# Cancel a query after this many seconds (0 = never), so a stuck round fails.
 STATEMENT_TIMEOUT_SECONDS = int(
     os.environ.get("ANALYTICS_STATEMENT_TIMEOUT_SECONDS", "600")
 )
 
-# The raw telemetry, as database.schema.table. Only read.
+# Raw events table (read only).
 EVENTS_TABLE = os.environ.get(
     "ANALYTICS_EVENTS_TABLE",
     "gamearena_analytics.public.session_telemetry_events",
 )
 
-# The user agent of each client connection. Its id is the connection ID. Only read.
+# Raw connections table, with each connection's user agent (read only).
 CONNECTIONS_TABLE = os.environ.get(
     "ANALYTICS_CONNECTIONS_TABLE",
     "gamearena_source.public.session_client_connections",
 )
 
-# Sessions per transaction, and seconds between two rounds of just live. The wait
-# decides how soon a session is classified after it becomes ready.
+# Sessions per transaction, and seconds between rounds in just live.
 BATCH_SIZE = int(os.environ.get("ANALYTICS_BATCH_SIZE", "200"))
 WAIT_SECONDS = int(os.environ.get("ANALYTICS_WAIT_SECONDS", "300"))
 
-# A session is ready when it ended and was quiet for SETTLE_MINUTES, or when it was
-# quiet for INACTIVE_HOURS without a session_ended.
+# A session counts as finished SETTLE_MINUTES after session_ended,
+# or after INACTIVE_HOURS with no events.
 SETTLE_MINUTES = int(os.environ.get("ANALYTICS_SETTLE_MINUTES", "10"))
 INACTIVE_HOURS = int(os.environ.get("ANALYTICS_INACTIVE_HOURS", "2"))
 
-# A normal round looks at sessions with events up to LOOKBACK_HOURS before the newest
-# processed session. just live also does a full check of every session at startup and
-# every FULL_CHECK_HOURS, so an event that arrives later than that is found too.
-# ANALYTICS_RECONCILE_HOURS is the old name of the setting and still works.
+# A normal round looks back LOOKBACK_HOURS from the last saved session. just live also
+# checks every session every FULL_CHECK_HOURS, to catch very late events.
+# ANALYTICS_RECONCILE_HOURS is the old name and still works.
 LOOKBACK_HOURS = int(os.environ.get("ANALYTICS_LOOKBACK_HOURS", "24"))
 FULL_CHECK_HOURS = int(
     os.environ.get(
@@ -71,8 +65,8 @@ PROTECTED_DATABASES = {
 }
 
 
+# Stop with a clear message if a setting is invalid or unsafe.
 def validate_config():
-    """Stop with a clear message when a setting cannot work or is not safe."""
     if BATCH_SIZE < 1:
         raise SystemExit("ANALYTICS_BATCH_SIZE must be 1 or more")
     if WAIT_SECONDS < 1:
@@ -110,11 +104,9 @@ def validate_config():
         )
 
 
+# Stop unless the settings point at the local Docker database.
+# check_source=True: also check that check.sql uses the same raw tables.
 def check_local_docker(check_source=False):
-    """Stop a command for the local container when the settings point elsewhere.
-
-    check_source = also make sure that database/check.sql reads the same raw tables.
-    """
     is_local = (
         DB_HOST in ("127.0.0.1", "localhost")
         and DB_PORT == 26257
