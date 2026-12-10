@@ -15,7 +15,7 @@ The pipeline classifies each client connection on its own events and saves one r
 Requirements:
 
 - Python 3.13, Node.js 22.18+, Docker, [`just`](https://github.com/casey/just)
-- A CockroachDB **26.3+** container named `cockroachdb` on port 26257, with the telemetry restored as `gamearena_analytics` (events) and `gamearena_source` (connections). The telemetry is not in this repository.
+- A CockroachDB container named `cockroachdb` on port 26257, with the telemetry restored as `gamearena_analytics` (events) and `gamearena_source` (connections). The telemetry is not in this repository.
 
 ```bash
 python -m pip install -r pipeline/requirements.txt
@@ -54,7 +54,7 @@ Dashboard: http://127.0.0.1:3000. Sign-in is off locally; see [docs/authenticati
 | `just reset` | **Delete** the derived tables |
 | `just rebuild` | **Delete** the derived tables, create them again and process every session |
 
-`just reset` and `just rebuild` touch only the derived tables, never the raw telemetry. They stop if a pipeline is running.
+`just reset` and `just rebuild` touch only the derived tables, never the raw telemetry. Stop every pipeline first: they do not check.
 
 ## Database
 
@@ -69,22 +69,24 @@ Derived tables (`gamearena_derived`, defined in `database/setup.sql`):
 
 | Table | Purpose |
 | --- | --- |
-| `client_outcomes` | One row per client connection: times, errors, outcome, device |
+| `client_connection_summary` | One row per client connection: times, errors, outcome, device |
 | `client_events` | Its error, warning and activity events, as classified |
-| `processed_sessions` | Each session as it was when processed; a change makes it ready again |
+| `processed_sessions` | Each session as it was when saved, and which round has picked it up |
 | `pipeline_rounds` | One row per pipeline round: status, sessions saved, error |
 
 ## Pipeline
 
-1. Find sessions that are ready: 10 minutes after `session_ended`, or after 2 hours without events. New sessions, changed sessions and sessions processed with an older `RULES_VERSION` are ready.
-2. Read their events and user agents, 200 sessions per batch.
-3. Classify each client connection.
-4. Replace the batch's saved rows in one transaction. A conflict is retried up to 5 times.
-5. Record the round as `ok` or `failed` in `pipeline_rounds`.
+1. Find up to 200 sessions that are ready: 10 minutes after `session_ended`, or after 2 hours without events. New sessions, changed sessions and sessions processed with an older `RULES_VERSION` are ready.
+2. Pick them up: one statement sets `round_id` and `picked_up_at` in `processed_sessions`, so another pipeline skips them.
+3. Read their events and user agents, and classify each client connection.
+4. Save in one transaction: replace the sessions' rows and set `processed_at`, only for sessions this round still has.
+5. Repeat until no session is ready, then record the round as `ok` or `failed` in `pipeline_rounds`.
+
+A transaction the database asks to retry is tried up to 5 times. A failed batch gives its sessions back. Ctrl+C or `docker stop` marks the round `failed`. A round still `running` has no finish recorded: it is running, or its process was killed or lost the database.
 
 A normal round looks at sessions with events in the last 24 hours. A full check (`just full`) looks at every session; `just live` runs one at startup and every 24 hours. If you only use `just run`, run `just full` once a day.
 
-Only one pipeline runs at a time: a round holds a database lock, which needs CockroachDB 26.3+ (a [preview feature](https://docs.cockroachlabs.com/docs/releases/v26.3)).
+Several pipelines can run at once and never work on the same session. If a pipeline stops in the middle of a batch, another one takes its sessions over after `ANALYTICS_CLAIM_TIMEOUT_MINUTES` (30). A pipeline never picks up or replaces a session saved with a newer `RULES_VERSION` than its own.
 
 ## Project structure
 
@@ -107,7 +109,7 @@ just verify
 just typecheck
 ```
 
-Every missing, extra and wrong count in `just check` must be 0.
+`just check` fails unless every missing, extra and wrong count is 0.
 
 ## More documentation
 

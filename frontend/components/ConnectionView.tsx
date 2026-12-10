@@ -26,17 +26,17 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
       </div>
       <dl className="facts">
         <div><dt>Connected</dt><dd>{milestone(detail.connected_at)}</dd></div>
-        <div><dt>ICE gathering complete</dt><dd>{milestone(detail.ice_gathered_at)}</dd></div>
-        <div><dt>First video decoded</dt><dd>{milestone(detail.video_at)}</dd></div>
+        <div><dt>ICE gathering complete</dt><dd>{milestone(detail.ice_gathering_complete_at)}</dd></div>
+        <div><dt>First video decoded</dt><dd>{milestone(detail.first_decode_at)}</dd></div>
         <div><dt>Final disconnect</dt><dd>{milestone(detail.disconnected_at)}</dd></div>
         <div><dt>Connected for</dt><dd>{formatSeconds(detail.seconds)} <span className="muted">from connect to final disconnect</span></dd></div>
-        <div><dt>Reconnects</dt><dd>{formatNumber(detail.reconnects)}</dd></div>
+        <div><dt>Reconnects</dt><dd>{formatNumber(detail.reconnect_count)}</dd></div>
       </dl>
 
       <EventGroup title="Errors" rows={events} />
 
       <Timeline rows={timeline} total={total} page={eventPage} pageHref={pageHref}
-        marks={{ connectedAt: detail.connected_at, videoAt: detail.video_at, disconnectedAt: detail.disconnected_at }} />
+        marks={{ connectedAt: detail.connected_at, videoAt: detail.first_decode_at, disconnectedAt: detail.disconnected_at }} />
     </div>
   );
 }

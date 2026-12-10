@@ -2,7 +2,6 @@
 
 ## Database
 
-- Use CockroachDB 26.3+ (the pipeline lock needs it).
 - Connect with `ANALYTICS_DB_SSLMODE=verify-full` and the root certificate in `ANALYTICS_DB_SSLROOTCERT`.
 - `just setup` works only with the local container. On a server, create the derived database and run `database/setup.sql` in it with your own SQL client.
 - Give the pipeline a user that can only read the raw telemetry:
@@ -21,7 +20,7 @@ Run `python -m pipeline run` (what `just live` runs) as one long-running process
 
 If you schedule `python -m pipeline run --once` instead, also schedule `python -m pipeline run --full` once a day.
 
-Run only one pipeline at a time. A second one finds the lock taken and does nothing until the first is done.
+You can run more than one pipeline. Each picks up its own sessions. Stop all of them before `just reset` or `just rebuild`.
 
 ## Dashboard
 

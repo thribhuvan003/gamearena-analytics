@@ -1,10 +1,14 @@
-# just status: outcomes, sessions waiting and recent rounds. Read only.
+# just status: outcomes, sessions waiting and recent rounds. just check: database/check.sql.
+# Both only read.
+
+from datetime import timedelta
+from pathlib import Path
 
 from pipeline import config, read, rules
 
 OUTCOMES_SQL = """
 SELECT outcome, count(*)
-FROM client_outcomes
+FROM client_connection_summary
 GROUP BY outcome
 ORDER BY count(*) DESC
 """
@@ -19,6 +23,15 @@ WHERE kind = 'error' AND category = 'uncategorized'
 PROCESSED_SQL = """
 SELECT count(*), count(*) FILTER (WHERE rules_version <> %(rules_version)s)
 FROM processed_sessions
+WHERE processed_at IS NOT NULL
+"""
+
+# Picked up and not saved yet, and not past CLAIM_TIMEOUT_MINUTES.
+PICKED_UP_SQL = """
+SELECT count(*)
+FROM processed_sessions
+WHERE (processed_at IS NULL OR processed_at < picked_up_at)
+  AND picked_up_at >= now() - %(claim_timeout)s
 """
 
 # Sessions that are new or have new events since saved, finished or not.
@@ -34,7 +47,8 @@ WITH raw_sessions AS (
 )
 SELECT r.session_id
 FROM raw_sessions r
-LEFT JOIN processed_sessions p ON p.session_id = r.session_id
+LEFT JOIN processed_sessions p
+    ON p.session_id = r.session_id AND p.processed_at IS NOT NULL
 WHERE p.session_id IS NULL
    OR r.event_count <> p.event_count
    OR r.last_event_at <> p.last_event_at
@@ -66,6 +80,10 @@ def show_status(conn):
     processed, old_rules = conn.execute(PROCESSED_SQL, parameters).fetchone()
     print(f"Sessions processed: {processed:,} ({old_rules:,} with older rules)")
 
+    timeout = {"claim_timeout": timedelta(minutes=config.CLAIM_TIMEOUT_MINUTES)}
+    picked_up = conn.execute(PICKED_UP_SQL, timeout).fetchone()[0]
+    print(f"Sessions a pipeline is working on now: {picked_up:,}")
+
     ready_sessions = read.find_ready_sessions(conn, full=True)
     ready = {session.session_id for session in ready_sessions}
     new_or_changed = {row[0] for row in conn.execute(NEW_OR_CHANGED_SQL)}
@@ -75,13 +93,45 @@ def show_status(conn):
     print("Last rounds:")
     rounds = conn.execute(LAST_ROUNDS_SQL).fetchall()
     for started_at, status, sessions, took, error in rounds:
-        if took is None:
-            seconds = "? s (no finish time recorded)"
+        line = f"  {started_at:%Y-%m-%d %H:%M}  "
+        if status == "running":
+            # No finish recorded: still running, or killed / lost its connection.
+            line += (
+                f"not finished (still running, or stopped)  {sessions:,} sessions saved"
+            )
         else:
-            seconds = f"{took.total_seconds():.1f} s"
-
-        line = f"  {started_at:%Y-%m-%d %H:%M}  {status:<7} "
-        line += f"{sessions:,} sessions in {seconds}"
+            line += f"{status:<7} {sessions:,} sessions in {took.total_seconds():.1f} s"
         if error:
             line += f"  ({error})"
         print(line)
+
+
+# Run database/check.sql on the tables in the settings and print every number.
+# Stops with exit code 1 when a *_missing, *_extra or *_wrong number is not 0.
+def run_check(conn):
+    sql = Path("database/check.sql").read_text(encoding="utf-8")
+    sql = sql.replace(
+        "gamearena_analytics.public.session_telemetry_events", config.EVENTS_TABLE
+    ).replace(
+        "gamearena_source.public.session_client_connections", config.CONNECTIONS_TABLE
+    )
+
+    failed = []
+    cursor = conn.execute(sql)
+    while True:
+        names = [column.name for column in cursor.description or []]
+        for row in cursor.fetchall():
+            print("  ".join(f"{name}={value}" for name, value in zip(names, row)))
+            failed += [
+                name
+                for name, value in zip(names, row)
+                if name.endswith(("_missing", "_extra", "_wrong")) and value != 0
+            ]
+        if names:
+            print()
+        if not cursor.nextset():
+            break
+
+    if failed:
+        raise SystemExit(f"Check failed: {', '.join(failed)}")
+    print("Check passed: every missing, extra and wrong number is 0")

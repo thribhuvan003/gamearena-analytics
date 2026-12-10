@@ -5,8 +5,8 @@
 -- 1. When do WebRTC and ICE failures come? Many in the same second after connecting points to a timer.
 SELECT floor(extract(epoch FROM error_type_at - connected_at))::INT8 AS seconds_after_connecting,
        count(*) AS connections,
-       count(video_at) AS of_them_with_video
-FROM client_outcomes
+       count(first_decode_at) AS of_them_with_video
+FROM client_connection_summary
 WHERE error_type IN ('webrtc_state_failed', 'ice_state_failed')
 GROUP BY 1
 ORDER BY connections DESC
@@ -28,7 +28,7 @@ SELECT o.os_name, o.browser_engine, count(*) AS connections,
        round(100.0 * count(*) FILTER (WHERE l.ice) / count(*), 1) AS ice,
        round(100.0 * count(*) FILTER (WHERE l.webrtc OR l.ice) / count(*), 1) AS webrtc_or_ice,
        round(100.0 * count(*) FILTER (WHERE l.websocket) / count(*), 1) AS websocket
-FROM client_outcomes o
+FROM client_connection_summary o
 LEFT JOIN logged l ON l.connection_id = o.connection_id
 GROUP BY o.os_name, o.browser_engine
 HAVING count(*) >= 100
@@ -56,16 +56,16 @@ ORDER BY connections DESC;
 
 -- 4. After a connection with an error and no video: did the same sign-in ID open a new connection within 5 minutes, and did that one get video?
 WITH connections AS (
-    SELECT o.connection_id, o.started_at, o.video_at, o.has_errors, coalesce(o.disconnected_at, o.first_error_at) AS ended_at, c.auth_id
-    FROM client_outcomes o
+    SELECT o.connection_id, o.started_at, o.first_decode_at, o.has_errors, coalesce(o.disconnected_at, o.first_error_at) AS ended_at, c.auth_id
+    FROM client_connection_summary o
     JOIN gamearena_source.public.session_client_connections c ON c.id = o.connection_id
 ),
 failed AS (
-    SELECT f.connection_id, count(n.connection_id) AS new_connections, count(n.video_at) AS with_video
+    SELECT f.connection_id, count(n.connection_id) AS new_connections, count(n.first_decode_at) AS with_video
     FROM connections f
     LEFT JOIN connections n ON n.auth_id = f.auth_id AND n.connection_id <> f.connection_id
                            AND n.started_at > f.started_at AND n.started_at <= f.ended_at + INTERVAL '5 minutes'
-    WHERE f.has_errors AND f.video_at IS NULL
+    WHERE f.has_errors AND f.first_decode_at IS NULL
     GROUP BY f.connection_id
 )
 SELECT count(*) AS error_and_no_video,
@@ -80,7 +80,7 @@ SELECT (o.started_at AT TIME ZONE 'UTC')::DATE AS day,
        round(100.0 * count(*) FILTER (WHERE failed) / count(*), 1) AS percent,
        count(DISTINCT CASE WHEN failed THEN s.device_id END) AS hosts_with_failures,
        count(DISTINCT CASE WHEN failed THEN c.auth_id END) AS sign_in_ids_with_failures
-FROM (SELECT *, coalesce(error_type IN ('webrtc_state_failed', 'ice_state_failed'), false) AS failed FROM client_outcomes) o
+FROM (SELECT *, coalesce(error_type IN ('webrtc_state_failed', 'ice_state_failed'), false) AS failed FROM client_connection_summary) o
 JOIN gamearena_source.public.session_client_connections c ON c.id = o.connection_id
 LEFT JOIN gamearena_source.public.host_sessions s ON s.id = o.session_id
 GROUP BY 1
@@ -89,13 +89,13 @@ ORDER BY percent DESC
 LIMIT 10;
 
 -- 6. Connections by how often the WebSocket reconnected.
-SELECT CASE WHEN reconnects = 0 THEN '0' WHEN reconnects <= 2 THEN '1 to 2' WHEN reconnects <= 10 THEN '3 to 10' ELSE 'more than 10' END AS reconnected,
+SELECT CASE WHEN reconnect_count = 0 THEN '0' WHEN reconnect_count <= 2 THEN '1 to 2' WHEN reconnect_count <= 10 THEN '3 to 10' ELSE 'more than 10' END AS reconnected,
        count(*) AS connections,
-       round(100.0 * count(video_at) / count(*), 1) AS percent_with_video,
+       round(100.0 * count(first_decode_at) / count(*), 1) AS percent_with_video,
        round(100.0 * count(*) FILTER (WHERE has_errors) / count(*), 1) AS percent_with_errors
-FROM client_outcomes
+FROM client_connection_summary
 GROUP BY 1
-ORDER BY min(reconnects);
+ORDER BY min(reconnect_count);
 
 -- 7. What is missing in the data.
 SELECT count(*) AS connections,
@@ -105,4 +105,4 @@ SELECT count(*) AS connections,
        count(*) FILTER (WHERE NOT client_logged_events) AS client_logged_nothing,
        count(*) FILTER (WHERE device_type = 'Unknown' OR browser_name = 'Unknown') AS unknown_device_or_browser,
        (SELECT count(*) FROM gamearena_analytics.public.session_telemetry_events WHERE connection_id IS NULL AND level::TEXT = 'error') AS errors_without_connection_id
-FROM client_outcomes;
+FROM client_connection_summary;
