@@ -15,7 +15,7 @@ const ROWS = 8;                // shown before "Show all"
 const isSmall = (row: Row) => row.total < MIN_CONNECTIONS;
 const rate = (row: Row, column: number) => row.cells[column].errors / row.total;
 
-export default function ErrorMatrix({ title, columns, rows }: { title: string; columns: string[]; rows: Row[] }) {   // The table; title = what a row is, columns = the error names. Called by AffectedDevices.tsx
+export default function ErrorMatrix({ title, columns, rows }: { title: string; columns: string[]; rows: Row[] }) {   // The table; title = what a row is, columns = the error names
   const [sort, setSort] = useState("Connections");
   const [showAll, setShowAll] = useState(false);
   const column = columns.indexOf(sort);   // -1 = not sorted by an error's %

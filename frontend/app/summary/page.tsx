@@ -21,7 +21,7 @@ export const metadata = { title: "Summary" };   // The browser tab's title
 
 const sum = (rows: DayCount[], key: "connections" | "after" | "noVideo") => rows.reduce((all, row) => all + row[key], 0);
 
-export default async function SummaryPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {   // Reads the dates from the URL and renders the page. Called by Next.js on every visit to /summary
+export default async function SummaryPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {   // Reads the dates from the URL and renders the page
   await requireDashboardAccess();   // before any database read
   const range = readRange(await searchParams);
   const badRange = range.from !== null && range.to !== null && range.from > range.to;

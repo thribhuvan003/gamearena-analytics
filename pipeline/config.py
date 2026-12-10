@@ -1,7 +1,7 @@
-"""Load and check the pipeline settings.
+"""Pipeline settings from ANALYTICS_* environment variables, checked at import.
 
-They come from ANALYTICS_* environment variables. The defaults are for a local
-database. Elsewhere use TLS and a restricted user (see the README).
+Imported by every pipeline module; check_local_docker() is called by the justfile.
+Defaults are for the local container (docs/configuration.md, docs/deployment.md).
 """
 
 import os
@@ -37,8 +37,8 @@ CONNECTIONS_TABLE = os.environ.get(
     "gamearena_source.public.session_client_connections",
 )
 
-# Sessions per batch, and seconds between two rounds. A session is only ready
-# SETTLE_MINUTES after it ended, so checking more often than this gains nothing.
+# Sessions per transaction, and seconds between two rounds of just live. The wait
+# decides how soon a session is classified after it becomes ready.
 BATCH_SIZE = int(os.environ.get("ANALYTICS_BATCH_SIZE", "200"))
 WAIT_SECONDS = int(os.environ.get("ANALYTICS_WAIT_SECONDS", "300"))
 
@@ -47,11 +47,17 @@ WAIT_SECONDS = int(os.environ.get("ANALYTICS_WAIT_SECONDS", "300"))
 SETTLE_MINUTES = int(os.environ.get("ANALYTICS_SETTLE_MINUTES", "10"))
 INACTIVE_HOURS = int(os.environ.get("ANALYTICS_INACTIVE_HOURS", "2"))
 
-# A normal round looks at sessions with events in the last LOOKBACK_HOURS. The
-# continuous run also compares every session when it starts and every RECONCILE_HOURS,
-# so an event that arrives later than that is found too.
+# A normal round looks at sessions with events up to LOOKBACK_HOURS before the newest
+# processed session. just live also does a full check of every session at startup and
+# every FULL_CHECK_HOURS, so an event that arrives later than that is found too.
+# ANALYTICS_RECONCILE_HOURS is the old name of the setting and still works.
 LOOKBACK_HOURS = int(os.environ.get("ANALYTICS_LOOKBACK_HOURS", "24"))
-RECONCILE_HOURS = int(os.environ.get("ANALYTICS_RECONCILE_HOURS", "24"))
+FULL_CHECK_HOURS = int(
+    os.environ.get(
+        "ANALYTICS_FULL_CHECK_HOURS",
+        os.environ.get("ANALYTICS_RECONCILE_HOURS", "24"),
+    )
+)
 
 # Databases that must never hold the derived tables.
 PROTECTED_DATABASES = {
@@ -71,8 +77,8 @@ def validate_config():
         raise SystemExit("ANALYTICS_BATCH_SIZE must be 1 or more")
     if WAIT_SECONDS < 1:
         raise SystemExit("ANALYTICS_WAIT_SECONDS must be 1 or more")
-    if RECONCILE_HOURS < 1:
-        raise SystemExit("ANALYTICS_RECONCILE_HOURS must be 1 or more")
+    if FULL_CHECK_HOURS < 1:
+        raise SystemExit("ANALYTICS_FULL_CHECK_HOURS must be 1 or more")
     if STATEMENT_TIMEOUT_SECONDS < 0:
         raise SystemExit("ANALYTICS_STATEMENT_TIMEOUT_SECONDS must be 0 or more")
     if SETTLE_MINUTES < 0:

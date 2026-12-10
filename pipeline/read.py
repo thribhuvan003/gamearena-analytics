@@ -1,6 +1,6 @@
-"""Read raw telemetry and find the sessions that are ready to classify.
+"""Find the sessions that are ready, and read their events and user agents.
 
-Only reads, never changes the raw telemetry.
+Called by __main__.py (each round) and status.py. Only reads the raw telemetry.
 
 "Now" is the database's clock, so the last sessions are classified too when no new
 telemetry arrives. An event with a later date (a wrong clock) is left out until that
@@ -21,7 +21,7 @@ ReadySession = namedtuple(
     "session_id last_event_at event_count closed_by",
 )
 
-NEWEST_PROCESSED_SQL = "SELECT max(last_event_at) FROM processed_sessions"
+LAST_PROCESSED_SQL = "SELECT max(last_event_at) FROM processed_sessions"
 
 # Sessions that are ready, and new or changed. Oldest first.
 #   candidates  sessions with events after %(since)s, or classified with other rules
@@ -109,14 +109,15 @@ WHERE session_id = ANY(%(ids)s::UUID[])
 def find_ready_sessions(conn, limit=None, full=False):
     """Find new or changed sessions that are ready to classify, oldest first.
 
-    A normal round looks at recent sessions. full = look at every session, which
-    also finds events that arrived later than LOOKBACK_HOURS.
+    A normal round looks at sessions with events up to LOOKBACK_HOURS before the
+    newest processed event. full = a full check of every session, which also finds
+    events that arrived later than that.
     """
-    newest_processed = conn.execute(NEWEST_PROCESSED_SQL).fetchone()[0]
-    if full or newest_processed is None:
+    last_processed_at = conn.execute(LAST_PROCESSED_SQL).fetchone()[0]
+    if full or last_processed_at is None:
         since = BEGINNING
     else:
-        since = newest_processed - timedelta(hours=config.LOOKBACK_HOURS)
+        since = last_processed_at - timedelta(hours=config.LOOKBACK_HOURS)
 
     sql = READY_SESSIONS_SQL
     parameters = {

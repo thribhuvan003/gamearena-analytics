@@ -25,7 +25,7 @@ The pipeline and the dashboard read the same `ANALYTICS_*` environment variables
 | `ANALYTICS_SETTLE_MINUTES` | `10` | Wait after `session_ended` before a session is ready |
 | `ANALYTICS_INACTIVE_HOURS` | `2` | Without `session_ended`, a session is ready after this many quiet hours |
 | `ANALYTICS_LOOKBACK_HOURS` | `24` | How far a normal round looks back from the newest processed session. Must be more than `ANALYTICS_INACTIVE_HOURS` |
-| `ANALYTICS_RECONCILE_HOURS` | `24` | Hours between full checks in `just live` (the same check as `just full`) |
+| `ANALYTICS_FULL_CHECK_HOURS` | `24` | Hours between full checks in `just live` (the same check as `just full`). The old name `ANALYTICS_RECONCILE_HOURS` still works |
 
 ## Fixed in code
 
@@ -33,9 +33,8 @@ The pipeline and the dashboard read the same `ANALYTICS_*` environment variables
 | --- | --- | --- |
 | `RULES_VERSION` | `15` | `pipeline/rules.py`. Raise it after any change of results |
 | `SHORT_CONNECTION_SECONDS` | `2` | `pipeline/rules.py` |
-| `REJOIN_WITHIN_SECONDS` | `10` | `pipeline/rules.py` |
 | `BATCH_TRIES`, `BATCH_RETRY_SECONDS` | `5`, `1` | `pipeline/__main__.py` |
-| `FULL_COMPARE_RETRY_SECONDS` | `3600` | `pipeline/__main__.py`. Wait after a failed full check |
+| `FULL_CHECK_RETRY_SECONDS` | `3600` | `pipeline/__main__.py`. Wait after a failed full check |
 
 To change a rule, edit `pipeline/rules.py`, make the same change in `database/check.sql`, and raise `RULES_VERSION`.
 

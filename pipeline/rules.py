@@ -1,7 +1,7 @@
-"""Define how telemetry events are classified and grouped.
+"""The classification rules: is an event an error, a warning, activity or plain info.
 
-Each event is an error, a warning, normal activity or plain information.
-To teach the pipeline a new event, add a Rule to RULES and raise RULES_VERSION.
+Used by classify.py. To teach the pipeline a new event, add a Rule to RULES, make the
+same change in database/check.sql, and raise RULES_VERSION.
 """
 
 import re
@@ -13,10 +13,6 @@ RULES_VERSION = 15
 
 # A connection that ended this soon after it connected is not stored or counted.
 SHORT_CONNECTION_SECONDS = 2
-
-# A connection that started this soon after another one in its session ended
-# may be the same player coming back.
-REJOIN_WITHIN_SECONDS = 10
 
 # ICE is part of the WebRTC connection, so its errors are in the webrtc family.
 FAMILIES = ("webrtc", "websocket", "media", "uncategorized")

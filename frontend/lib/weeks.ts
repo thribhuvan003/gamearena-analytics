@@ -5,7 +5,7 @@ export type Week = (string | null)[];                 // seven days; null = outs
 
 const DAY = 86_400_000;
 
-export function weeksOf({ first, last }: Days): Week[] {   // Every week (UTC, from Sunday) from the first to the last day. Called by DailyErrors.tsx
+export function weeksOf({ first, last }: Days): Week[] {   // Every week (UTC, from Sunday) from the first to the last day
   const start = new Date(first + "T00:00:00Z");
   const firstWeek = start.getTime() - start.getUTCDay() * DAY;
   const weeks: Week[] = [];

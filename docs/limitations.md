@@ -4,7 +4,6 @@
 
 - Only the first video is logged. When video stops or comes back is unknown.
 - `client_reconnected` means the WebSocket came back, not the video.
-- A possible rejoin (`possible_rejoin_of`) is a guess from timing: a connection that started within 10 seconds after another one in the session ended. It can also be another player.
 - A connection without recorded errors may still have failed: the client may not have logged it.
 - `disconnected_at` is empty when the client connected again after its last disconnect, because the real end was not logged.
 
@@ -18,7 +17,7 @@ A session is processed again only when its event count, newest event or `RULES_V
 
 ## Devices
 
-Device, operating system and browser come from the user agent. Versions are saved but not shown, because browsers no longer report most of them correctly (for example, Windows 10 and 11 send the same value). Brave reports itself as Chrome.
+Device, operating system and browser come from the user agent. Versions are not saved, because browsers no longer report most of them correctly (for example, Windows 10 and 11 send the same value). Brave reports itself as Chrome.
 
 ## Classification choices
 

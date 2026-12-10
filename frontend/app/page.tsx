@@ -16,7 +16,7 @@ import { getDataDays } from "@backend/queries";
 
 export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
 
-export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {   // Reads dates and sheet state from the URL and renders the page. Called by Next.js on every visit to /
+export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {   // Reads dates and sheet state from the URL and renders the page
   await requireDashboardAccess();   // before any database read
   const params = await searchParams;
   const range = readRange(params);

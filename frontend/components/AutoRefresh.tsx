@@ -5,7 +5,7 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 
-export default function AutoRefresh() {   // Refreshes the server data every 5 min and on returning to the tab; does nothing while the tab is hidden. Called by Home in app/page.tsx
+export default function AutoRefresh() {   // Refreshes the server data every 5 min and on returning to the tab; does nothing while the tab is hidden
   const router = useRouter();
 
   useEffect(() => {

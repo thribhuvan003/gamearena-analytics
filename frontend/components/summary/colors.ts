@@ -13,6 +13,6 @@ export const BLUES = [
   { background: "#547fa5", color: "#000" },   // black reads better on it than white
 ];
 
-export function blueFor(value: number, highest: number, steps: number[]) {   // The blue of a value above 0; steps = up to which share of the highest value each of BLUES goes. Called by DailyErrors.tsx and ErrorMatrix.tsx
+export function blueFor(value: number, highest: number, steps: number[]) {   // The blue of a value above 0; steps = up to which share of the highest value each of BLUES goes
   return BLUES[steps.findIndex((step) => value / highest <= step)];
 }

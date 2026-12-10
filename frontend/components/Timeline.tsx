@@ -11,7 +11,7 @@ const TEXT_FIELDS = [["error_text", "errorText"], ["reason", "reason"], ["state"
 
 type Marks = { connectedAt?: Date | null; videoAt?: Date | null; disconnectedAt?: Date | null };
 
-export default function Timeline({ rows, total, page, pageHref, marks = {} }: { rows: EventRow[]; total: string; page: number; pageHref: (page: number) => ReturnType<typeof href>; marks?: Marks }) {   // The event list and its pager. Called by ConnectionView
+export default function Timeline({ rows, total, page, pageHref, marks = {} }: { rows: EventRow[]; total: string; page: number; pageHref: (page: number) => ReturnType<typeof href>; marks?: Marks }) {   // The event list and its pager
   const at = (date: Date | null | undefined) => date?.getTime() ?? null;   // a milestone time as a number, or null
   return (
     <>

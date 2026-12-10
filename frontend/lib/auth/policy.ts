@@ -3,15 +3,15 @@
 // Every setting sign-in needs; if one is missing, the dashboard refuses to serve.
 const REQUIRED = ["APP_BASE_URL", "BETTER_AUTH_SECRET", "AUTH_DATABASE_URL", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AUTH_ALLOWED_EMAILS"];
 
-export function localPreview(): boolean {   // True only for npm run dev without AUTH_MODE=better-auth: no login, this machine only. Called by proxy.ts, access.ts and page.tsx
+export function localPreview(): boolean {   // True only for npm run dev without AUTH_MODE=better-auth: no login, this machine only
   return process.env.NODE_ENV === "development" && process.env.AUTH_MODE !== "better-auth";
 }
 
-export function approvedUser(user: { email?: string | null; emailVerified?: boolean }): boolean {   // True for a verified email on AUTH_ALLOWED_EMAILS (case and spaces ignored). Called by proxy.ts and access.ts
+export function approvedUser(user: { email?: string | null; emailVerified?: boolean }): boolean {   // True for a verified email on AUTH_ALLOWED_EMAILS (case and spaces ignored)
   const allowed = process.env.AUTH_ALLOWED_EMAILS?.split(",").map((email) => email.trim().toLowerCase()).filter(Boolean) ?? [];
   return user.emailVerified === true && !!user.email && allowed.includes(user.email.toLowerCase());
 }
 
-export function authConfigured(): boolean {   // True when every required setting is set and the secret is long enough. Called by proxy.ts before it lets anything through
+export function authConfigured(): boolean {   // True when every required setting is set and the secret is long enough
   return REQUIRED.every((name) => !!process.env[name]) && (process.env.BETTER_AUTH_SECRET?.length ?? 0) >= 32;
 }

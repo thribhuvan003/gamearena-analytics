@@ -73,7 +73,7 @@ SELECT count(*) AS error_and_no_video,
        count(*) FILTER (WHERE with_video > 0) AS then_got_video
 FROM failed;
 
--- 5. The days with the highest share of WebRTC and ICE failures. Few hosts or few sign-in IDs = a local problem, many = a wider one.
+-- 5. The days with the highest share of WebRTC and ICE failures. Few hosts or sign-in IDs may point to a local problem, many to a wider one; check before concluding.
 SELECT (o.started_at AT TIME ZONE 'UTC')::DATE AS day,
        count(*) AS connections,
        count(*) FILTER (WHERE failed) AS failures,
