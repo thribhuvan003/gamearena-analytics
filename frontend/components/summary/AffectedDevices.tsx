@@ -11,7 +11,7 @@ const TABS: { dim: GroupDim; name: string }[] = [
   { dim: "os", name: "OS" }, { dim: "device", name: "Device" }, { dim: "browser", name: "Browser" }, { dim: "combo", name: "OS · Device · Browser" },
 ];
 
-export default async function AffectedDevices({ range, types }: { range: Range; types: ErrorType[] }) {   // The card. Called by app/summary/page.tsx
+export default async function AffectedDevices({ range, types }: { range: Range; types: ErrorType[] }) {   // The card
   const groups = await getGroups(range);
   const rows = (dim: GroupDim) => groups.filter((group) => group.dim === dim).map(({ name, total, errors }) => ({
     name, total, affected: types.reduce((sum, type) => sum + errors[type], 0),

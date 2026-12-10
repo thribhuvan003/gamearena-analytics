@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   description: "Recorded client connection milestones and error-level events from telemetry",
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {   // Wraps every page in <html> and <body>. Called by Next.js
+export default function RootLayout({ children }: { children: ReactNode }) {   // Wraps every page in <html> and <body>
   return (
     <html lang="en">
       <body>{children}</body>

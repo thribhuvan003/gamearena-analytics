@@ -10,7 +10,7 @@ import type { Cohort, Range } from "@backend/queries";
 
 type Props = { range: Range; label: ReactNode; tone: string; count: string; whole?: string; cohort: Cohort; depth: number };
 
-export default function TreeRow({ range, label, tone, count, whole, cohort, depth }: Props) {   // The row, indented by its depth in the tree. Called by Outcomes and ErrorFamilies
+export default function TreeRow({ range, label, tone, count, whole, cohort, depth }: Props) {   // The row, indented by its depth in the tree
   return (
     <span className={`tree-row ${depth === 0 ? "tree-top" : ""}`} style={{ paddingLeft: `${18 + depth * 22}px` }}>
       <span className="tree-label"><i className={`dot ${tone}`} aria-hidden="true" />{label}</span>
@@ -20,7 +20,7 @@ export default function TreeRow({ range, label, tone, count, whole, cohort, dept
   );
 }
 
-export function Dropdown({ row, children }: { row: ReactNode; children: ReactNode }) {   // A row that opens to the rows under it; closed until clicked. Called by Outcomes and ErrorFamilies
+export function Dropdown({ row, children }: { row: ReactNode; children: ReactNode }) {   // A row that opens to the rows under it; closed until clicked
   return (
     <details>
       <summary>{row}</summary>

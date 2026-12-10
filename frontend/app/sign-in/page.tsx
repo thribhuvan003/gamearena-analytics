@@ -2,7 +2,7 @@
 
 import SignInButton from "@/components/auth/SignInButton";
 
-export default function SignInPage() {   // Shows the sign-in prompt. Called by Next.js on every visit to /sign-in; proxy.ts sends signed-out visitors here
+export default function SignInPage() {   // Shows the sign-in prompt. proxy.ts sends signed-out visitors here
   return (
     <main className="sign-in">
       <h1>Client Connections</h1>

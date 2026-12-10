@@ -15,7 +15,7 @@ const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const monthOf = (day: string) => new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
 const describe = ({ errors, total }: Day) => `${formatNumber(errors)} of ${formatNumber(total)} connections (${percent(errors, total)})`;
 
-function monthNames(weeks: Week[]): string[] {   // The month above each week where a new one starts, else "". Called by DailyErrors
+function monthNames(weeks: Week[]): string[] {   // The month above each week where a new one starts, else ""
   const months = weeks.map((week) => monthOf(week.findLast((day) => day !== null)!));
   return months.map((name, i) => {
     const isNew = name !== months[i - 1];
@@ -24,12 +24,12 @@ function monthNames(weeks: Week[]): string[] {   // The month above each week wh
   });
 }
 
-function highestDay(days: Day[]): number {   // The position of the day with the most errors, the first one when several are equal. Called by DailyErrors
+function highestDay(days: Day[]): number {   // The position of the day with the most errors, the first one when several are equal
   const most = Math.max(...days.map(({ errors }) => errors));
   return days.findIndex(({ errors }) => errors === most);
 }
 
-function Square({ count, most, view }: { count: Day; most: number; view: View }) {   // One day; it opens its connections. Called by Calendar
+function Square({ count, most, view }: { count: Day; most: number; view: View }) {   // One day; it opens its connections
   if (count.total === 0) return <span className="day none" data-tip={`${formatDay(count.day)}: no connections`} />;
   const tip = `${formatDay(count.day)}: ${describe(count)}`;
   const hasErrors = count.errors > 0;
@@ -39,7 +39,7 @@ function Square({ count, most, view }: { count: Day; most: number; view: View })
   );
 }
 
-function Calendar({ weeks, months, days, most, view }: { weeks: Week[]; months: string[]; days: Day[]; most: number; view: View }) {   // One column per week; most = the highest day's errors, view = the list a day opens. Called by DailyErrors
+function Calendar({ weeks, months, days, most, view }: { weeks: Week[]; months: string[]; days: Day[]; most: number; view: View }) {   // One column per week; most = the highest day's errors, view = the list a day opens
   const byDay = new Map(days.map((count) => [count.day, count]));
   return (
     <div className="calendar">
@@ -54,7 +54,7 @@ function Calendar({ weeks, months, days, most, view }: { weeks: Week[]; months: 
   );
 }
 
-export default function DailyErrors({ counts, days, types }: { counts: DayCount[]; days: Days; types: ErrorType[] }) {   // The card, or nothing for a single day. Called by app/summary/page.tsx
+export default function DailyErrors({ counts, days, types }: { counts: DayCount[]; days: Days; types: ErrorType[] }) {   // The card, or nothing for a single day
   if (days.first === days.last) return null;
   const weeks = weeksOf(days);
   const months = monthNames(weeks);

@@ -1,4 +1,4 @@
-"""Open connections to the derived database."""
+"""Open a connection to the derived database. Used by __main__.py for each round."""
 
 import psycopg
 

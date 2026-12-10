@@ -13,7 +13,7 @@ const TONES: Record<Outcome, string> = {
   completed_without_errors: "ok", video_with_errors: "bad", video_incomplete_without_errors: "quiet", no_video_with_errors: "bad", no_video_without_errors: "quiet",
 };
 
-export default async function Outcomes({ range }: { range: Range }) {   // Reads the numbers once and lays out the tree. Called by app/page.tsx
+export default async function Outcomes({ range }: { range: Range }) {   // Reads the numbers once and lays out the tree
   const [overview, families, errors, stepSeconds] = await Promise.all([getOverview(range), getFamilies(range), getErrors(range), getStepSeconds(range)]);
   const line = (outcome: Outcome) => <TreeRow range={range} label={OUTCOME_LABELS[outcome]} tone={TONES[outcome]} count={overview[outcome]} whole={overview.total} cohort={{ kind: "outcome", outcome }} depth={1} />;
   const withErrors = (video: boolean, outcome: Outcome) => (   // an outcome with errors, opening to its families

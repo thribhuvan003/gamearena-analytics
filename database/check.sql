@@ -271,9 +271,7 @@ SELECT
     count(*) FILTER (
         WHERE o.device_type IS NULL
            OR o.os_name IS NULL
-           OR o.os_version IS NULL
            OR o.browser_name IS NULL
-           OR o.browser_version IS NULL
            OR o.browser_engine IS NULL
     ) AS device_fields_missing
 FROM client_outcomes o

@@ -11,7 +11,7 @@ import { cohortTitle, formatNumber, formatSeconds, OUTCOME_LABELS, shortId } fro
 import { href, hrefString, isUuid, toCohort, type View } from "@/lib/links";
 import { countCohort, listCohort, PAGE_SIZE, type Range } from "@backend/queries";
 
-export default async function Sheet({ range, view }: { range: Range; view: View }) {   // Picks what to show and frames it with title, back and close. Called by app/page.tsx when the URL opens the sheet
+export default async function Sheet({ range, view }: { range: Range; view: View }) {   // Picks what to show and frames it with title, back and close. Shown when the URL opens the sheet
   const part = view.conn ? connectionPart(range, view) : await listPart(range, view);
   return (
     <>
@@ -31,17 +31,17 @@ export default async function Sheet({ range, view }: { range: Range; view: View 
 
 type SheetPart = { title: string; back?: ReturnType<typeof href>; body: ReactNode };
 
-function connectionPart(range: Range, view: View): SheetPart {   // One connection, with Back to the list it came from. Called by Sheet when ?conn= is set
+function connectionPart(range: Range, view: View): SheetPart {   // One connection, with Back to the list it came from. Shown when ?conn= is set
   if (!isUuid(view.sess) || !isUuid(view.conn)) return { title: "Connection", body: <p className="empty">Not a valid connection ID.</p> };
   return {
     title: `Connection ${shortId(view.conn)}`,
     back: view.list ? href(range, { ...view, sess: undefined, conn: undefined, epage: undefined }) : undefined,
     body: <ConnectionView sessionId={view.sess} connectionId={view.conn} eventPage={view.epage ?? 0}
-      pageHref={(epage) => href(range, { ...view, epage })} connectionHref={(sess, conn) => href(range, { ...view, sess, conn, epage: 0 })} />,
+      pageHref={(epage) => href(range, { ...view, epage })} />,
   };
 }
 
-async function listPart(range: Range, view: View): Promise<SheetPart> {   // The count and one page of the connections behind a clicked number (same WHERE as the number). Called by Sheet
+async function listPart(range: Range, view: View): Promise<SheetPart> {   // The count and one page of the connections behind a clicked number (same WHERE as the number)
   const cohort = toCohort(view);
   if (!cohort) return { title: "List", body: <p className="empty">Unknown list.</p> };
   const page = view.page ?? 0;

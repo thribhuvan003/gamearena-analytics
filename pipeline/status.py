@@ -1,4 +1,4 @@
-"""Show what the pipeline has done and what is waiting (just status). Only reads."""
+"""just status: outcomes, sessions waiting and the last rounds. Only reads."""
 
 from pipeline import config, read, rules
 

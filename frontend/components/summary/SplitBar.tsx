@@ -8,7 +8,7 @@ import type { Cohort, Range } from "@backend/queries";
 
 export type Part = { name: string; value: number; color: string; cohort: Cohort };
 
-export default function SplitBar({ range, parts }: { range: Range; parts: Part[] }) {   // The bar and its counts. Called by Health.tsx
+export default function SplitBar({ range, parts }: { range: Range; parts: Part[] }) {   // The bar and its counts
   const whole = parts.reduce((sum, part) => sum + part.value, 0);
   return (
     <div className="split">

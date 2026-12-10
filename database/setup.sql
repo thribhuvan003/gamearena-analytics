@@ -1,5 +1,5 @@
 -- just setup: creates the pipeline's four tables in the derived database. Safe to run again.
--- The raw telemetry is in another database and is only read.
+-- Written by pipeline/store.py, read by the dashboard (backend/queries.ts) and database/check.sql.
 --
 --   client_outcomes     one row per client connection: its times, errors, outcome and device
 --   client_events       one row per error, warning or activity event of those connections
@@ -40,16 +40,12 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
     ),
     error_sequence STRING NOT NULL,      -- its error categories in the order they first came; empty without errors
     reconnects INT8 NOT NULL,            -- how often the WebSocket came back; says nothing about video
-    possible_rejoin_of UUID NULL,        -- a guess from timing: it started right after that connection ended
-    round_id UUID NULL,                  -- the round that saved this row
 
     -- Device: the user agent as logged, and what pipeline/useragent.py reads from it
     user_agent STRING NULL,
     device_type STRING NULL,
     os_name STRING NULL,
-    os_version STRING NULL,
     browser_name STRING NULL,
-    browser_version STRING NULL,
     browser_engine STRING NULL,
 
     -- The pipeline replaces the rows of a session.
@@ -63,29 +59,15 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
 );
 
 
--- For a table made by an older version: add the newer columns and the index.
--- Changes nothing on a new table.
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS user_agent STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS device_type STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS os_name STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS os_version STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS browser_name STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS browser_version STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS browser_engine STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS error_type STRING NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS error_type_at TIMESTAMPTZ NULL;
-ALTER TABLE client_outcomes ADD COLUMN IF NOT EXISTS first_error_at TIMESTAMPTZ NULL;
-CREATE INDEX IF NOT EXISTS client_outcomes_dashboard ON client_outcomes (started_at) STORING (
-    session_id, connected_at, video_at, disconnected_at, outcome, has_errors,
-    error_type, error_type_at, first_error_at, client_logged_events, ice_gathered_at,
-    device_type, os_name, browser_name
-);
-DROP INDEX IF EXISTS client_outcomes@client_outcomes_started;
-DROP INDEX IF EXISTS client_outcomes@client_outcomes_by_start;
-
 -- A table from before client_sent and pattern were renamed stops here. Run just rebuild:
 -- it deletes the derived tables and makes them again from the raw telemetry.
 SELECT client_logged_events, error_sequence FROM client_outcomes LIMIT 0;
+
+-- Columns removed after rules version 15. Changes nothing on a new table.
+ALTER TABLE client_outcomes DROP COLUMN IF EXISTS possible_rejoin_of;
+ALTER TABLE client_outcomes DROP COLUMN IF EXISTS round_id;
+ALTER TABLE client_outcomes DROP COLUMN IF EXISTS os_version;
+ALTER TABLE client_outcomes DROP COLUMN IF EXISTS browser_version;
 
 
 -- One row per event of a client connection that is not plain information.
@@ -106,7 +88,6 @@ CREATE TABLE IF NOT EXISTS client_events (
     event_family STRING NOT NULL,        -- webrtc (with ICE), websocket, media or uncategorized
     category STRING NOT NULL,            -- the rule that matched, or uncategorized
     signature STRING NOT NULL,           -- the label that groups the same errors on the dashboard
-    round_id UUID NULL,                  -- the round that saved this row
 
     -- The pipeline replaces the rows of a session. The dashboard reads the events of a connection.
     INDEX client_events_session (session_id),
@@ -114,6 +95,7 @@ CREATE TABLE IF NOT EXISTS client_events (
         kind, event_family, category, signature, stage
     )
 );
+ALTER TABLE client_events DROP COLUMN IF EXISTS round_id;
 
 
 -- One row per classified session, as it was then.
@@ -132,7 +114,6 @@ CREATE TABLE IF NOT EXISTS processed_sessions (
     INDEX processed_sessions_rules (rules_version),
     INDEX processed_sessions_round (round_id)
 );
-CREATE INDEX IF NOT EXISTS processed_sessions_round ON processed_sessions (round_id);
 
 
 -- One row per round of the pipeline.
@@ -147,5 +128,3 @@ CREATE TABLE IF NOT EXISTS pipeline_rounds (
     -- Each round looks for rounds that were killed while running.
     INDEX pipeline_rounds_running (status) WHERE status = 'running'
 );
-CREATE INDEX IF NOT EXISTS pipeline_rounds_running ON pipeline_rounds (status)
-    WHERE status = 'running';

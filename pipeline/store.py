@@ -1,6 +1,7 @@
-"""Save classified records, keep the history of rounds and hold the pipeline lock.
+"""Write to the derived tables (database/setup.sql) and hold the pipeline lock.
 
-The tables are in database/setup.sql.
+Called by __main__.py: hold_lock before and during a round, start_round and
+finish_round around it, save_sessions once per batch.
 """
 
 # The database keeps this lock until the transaction or its connection ends, so a
@@ -15,8 +16,8 @@ RETURNING round_id
 """
 
 # The pipeline that starts a round holds the lock, so a round that is still "running"
-# was killed.
-CLOSE_KILLED_ROUNDS_SQL = """
+# did not finish (killed, or its failure could not be recorded).
+FAIL_UNFINISHED_ROUNDS_SQL = """
 UPDATE pipeline_rounds
 SET status = 'failed',
     finished_at = now(),
@@ -40,7 +41,6 @@ DELETE_SQL = (
 )
 
 # The columns of each table and their SQL types, in the order of database/setup.sql.
-# round_id is added to every row when it is saved.
 OUTCOME_COLUMNS = {
     "connection_id": "UUID",
     "session_id": "UUID",
@@ -59,13 +59,10 @@ OUTCOME_COLUMNS = {
     "outcome": "TEXT",
     "error_sequence": "TEXT",
     "reconnects": "INT8",
-    "possible_rejoin_of": "UUID",
     "user_agent": "TEXT",
     "device_type": "TEXT",
     "os_name": "TEXT",
-    "os_version": "TEXT",
     "browser_name": "TEXT",
-    "browser_version": "TEXT",
     "browser_engine": "TEXT",
 }
 EVENT_COLUMNS = {
@@ -88,6 +85,7 @@ PROCESSED_COLUMNS = {
     "event_count": "INT8",
     "closed_by": "TEXT",
     "rules_version": "INT8",
+    "round_id": "UUID",
 }
 
 
@@ -107,7 +105,7 @@ def hold_lock(lock_conn):
 
 def start_round(conn):
     """Add a running round to the history and return its ID."""
-    conn.execute(CLOSE_KILLED_ROUNDS_SQL)
+    conn.execute(FAIL_UNFINISHED_ROUNDS_SQL)
     return conn.execute(START_ROUND_SQL).fetchone()[0]
 
 
@@ -129,15 +127,15 @@ def save_sessions(
         conn.execute(sql, {"ids": session_ids})
 
     processed = [
-        {**session._asdict(), "rules_version": rules_version}
+        {**session._asdict(), "rules_version": rules_version, "round_id": round_id}
         for session in ready_sessions
     ]
-    insert_rows(conn, "client_events", EVENT_COLUMNS, client_events, round_id)
-    insert_rows(conn, "client_outcomes", OUTCOME_COLUMNS, outcomes, round_id)
-    insert_rows(conn, "processed_sessions", PROCESSED_COLUMNS, processed, round_id)
+    insert_rows(conn, "client_events", EVENT_COLUMNS, client_events)
+    insert_rows(conn, "client_outcomes", OUTCOME_COLUMNS, outcomes)
+    insert_rows(conn, "processed_sessions", PROCESSED_COLUMNS, processed)
 
 
-def insert_rows(conn, table, columns, rows, round_id):
+def insert_rows(conn, table, columns, rows):
     """Insert all rows with one statement.
 
     Each column is sent as one array, and unnest turns the arrays back into rows.
@@ -150,11 +148,10 @@ def insert_rows(conn, table, columns, rows, round_id):
         f"%({name})s::{sql_type}[]" for name, sql_type in columns.items()
     )
     sql = f"""
-        INSERT INTO {table} ({names}, round_id)
-        SELECT {names}, %(round_id)s::UUID
+        INSERT INTO {table} ({names})
+        SELECT {names}
         FROM unnest({arrays}) AS new_rows({names})
     """
 
     parameters = {name: [row[name] for row in rows] for name in columns}
-    parameters["round_id"] = round_id
     conn.execute(sql, parameters)

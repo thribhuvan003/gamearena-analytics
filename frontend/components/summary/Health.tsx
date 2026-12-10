@@ -8,7 +8,7 @@ import SplitBar, { type Part } from "./SplitBar";
 
 type Props = { range: Range; total: number; errors: number; after: number; noVideo: number };   // errors = with an error; of those: after = the first one came after video started, noVideo = no video start was logged
 
-export default function Health({ range, total, errors, after, noVideo }: Props) {   // The three numbers and the split. Called by app/summary/page.tsx
+export default function Health({ range, total, errors, after, noVideo }: Props) {   // The three numbers and the split
   const before = errors - after - noVideo;
   const parts: Part[] = [
     { name: "No video", value: noVideo, color: ERROR, cohort: { kind: "outcome", outcome: "no_video_with_errors" } },

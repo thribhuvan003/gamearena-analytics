@@ -1,7 +1,7 @@
-"""Classify client connection events and determine connection outcomes.
+"""Turn one session's events into client_events rows and client_outcomes rows.
 
-Only plain functions, no database. A session can have several client connections:
-several players, or one player who came back. Each is judged only by its own events.
+Called by __main__.classify_batch. No database. A session can have several client
+connections; each is judged only by its own events, using rules.py and useragent.py.
 """
 
 from datetime import timedelta
@@ -51,7 +51,6 @@ def classify_session(events, user_agents):
         client_events += event_rows
         connections.append(connection)
 
-    mark_possible_rejoins(connections)
     return client_events, connections
 
 
@@ -88,7 +87,6 @@ def find_milestones(connection_id, events):
         "client_logged_events": any(event["source"] == "client" for event in events),
         # The WebSocket came back. That does not confirm that video came back too.
         "reconnects": len(reconnected),
-        "possible_rejoin_of": None,
     }
 
 
@@ -108,7 +106,7 @@ def find_final_disconnect(connect_times, disconnect_times):
 
 
 def is_short_connection(connection):
-    """Check whether the connection was so short that it is left out."""
+    """Check whether it lasted SHORT_CONNECTION_SECONDS (2 s) or less."""
     connected_at = connection["connected_at"]
     disconnected_at = connection["disconnected_at"]
     if connected_at is None or disconnected_at is None:
@@ -120,8 +118,8 @@ def is_short_connection(connection):
 
 def build_event_row(event):
     """Return the client_events row of an event, or None for plain information."""
-    meaning = rules.classify_event(event)
-    if meaning.kind == "info":
+    classification = rules.classify_event(event)
+    if classification.kind == "info":
         return None
 
     return {
@@ -133,9 +131,9 @@ def build_event_row(event):
         "level": event["level"],
         "event": event["event"],
         "stage": event["stage"],
-        "kind": meaning.kind,
-        "event_family": meaning.family,
-        "category": meaning.category,
+        "kind": classification.kind,
+        "event_family": classification.family,
+        "category": classification.category,
         "signature": rules.build_error_signature(event),
     }
 
@@ -163,8 +161,8 @@ def summarize_errors(error_rows):
     priority = min(priorities)
     priority_error = error_rows[priorities.index(priority)]
 
-    # A dict keeps each name once, in the order they first came.
-    names = dict.fromkeys(error_name(row) for row in error_rows)
+    # A dict keeps each category once, in the order they first came.
+    categories = dict.fromkeys(error_name(row) for row in error_rows)
 
     return {
         "has_errors": True,
@@ -172,7 +170,7 @@ def summarize_errors(error_rows):
         "error_type": rules.ERROR_TYPES[priority].name,
         "error_type_at": priority_error["recorded_at"],
         "first_error_at": error_rows[0]["recorded_at"],
-        "error_sequence": " > ".join(names),
+        "error_sequence": " > ".join(categories),
     }
 
 
@@ -206,24 +204,3 @@ def decide_outcome(connection):
     if connection["lifecycle_complete"]:
         return "completed_without_errors"
     return "video_incomplete_without_errors"
-
-
-def mark_possible_rejoins(connections):
-    """Note when a connection started shortly after another one in its session ended.
-
-    Only a guess from timing. It can also be another player joining.
-    """
-    longest_gap = timedelta(seconds=rules.REJOIN_WITHIN_SECONDS)
-
-    for connection in connections:
-        started_at = connection["started_at"]
-        just_ended = [
-            other
-            for other in connections
-            if other is not connection
-            and other["disconnected_at"] is not None
-            and started_at - longest_gap <= other["disconnected_at"] <= started_at
-        ]
-        if just_ended:
-            latest = max(just_ended, key=lambda other: other["disconnected_at"])
-            connection["possible_rejoin_of"] = latest["connection_id"]

@@ -4,7 +4,7 @@
 import { formatNumber, percent } from "@/lib/format";
 import { getTypeDetail, type ErrorType, type Range } from "@backend/queries";
 
-export default async function TypeDetail({ range, type, total }: { range: Range; type: ErrorType; total: number }) {   // The two parts. Called by Sheet.tsx
+export default async function TypeDetail({ range, type, total }: { range: Range; type: ErrorType; total: number }) {   // The two parts
   const { after, noVideo, messages } = await getTypeDetail(range, type);
   if (total === 0) return null;
   const before = total - after - noVideo;

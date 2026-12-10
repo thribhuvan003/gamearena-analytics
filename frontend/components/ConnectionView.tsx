@@ -2,15 +2,14 @@
 // exact text as logged, with the client stage and time, and its full raw timeline (which also shows every other event).
 // Used by Sheet.tsx.
 
-import Link from "next/link";
 import Timeline from "./Timeline";
-import { FAMILY_LABELS, formatClock, formatNumber, formatSeconds, OUTCOME_LABELS, shortId } from "@/lib/format";
+import { FAMILY_LABELS, formatClock, formatNumber, formatSeconds, OUTCOME_LABELS } from "@/lib/format";
 import type { href } from "@/lib/links";
 import { countTimeline, getConnection, getConnectionEvents, getTimeline, type ConnectionEventRow } from "@backend/queries";
 
 type Href = ReturnType<typeof href>;
 
-export default async function ConnectionView({ sessionId, connectionId, eventPage, pageHref, connectionHref }: { sessionId: string; connectionId: string; eventPage: number; pageHref: (page: number) => Href; connectionHref: (sessionId: string, connectionId: string) => Href }) {   // Reads the connection, its classified events and one timeline page. Called by Sheet for ?conn=
+export default async function ConnectionView({ sessionId, connectionId, eventPage, pageHref }: { sessionId: string; connectionId: string; eventPage: number; pageHref: (page: number) => Href }) {   // Reads the connection, its classified events and one timeline page. Shown for ?conn=
   const [detail, events, timeline, total] = await Promise.all([
     getConnection(connectionId),
     getConnectionEvents(connectionId),
@@ -32,7 +31,6 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
         <div><dt>Final disconnect</dt><dd>{milestone(detail.disconnected_at)}</dd></div>
         <div><dt>Connected for</dt><dd>{formatSeconds(detail.seconds)} <span className="muted">from connect to final disconnect</span></dd></div>
         <div><dt>Reconnects</dt><dd>{formatNumber(detail.reconnects)}</dd></div>
-        {detail.possible_rejoin_of && <div><dt>Possible rejoin of</dt><dd><Link href={connectionHref(detail.session_id, detail.possible_rejoin_of)} prefetch={false} scroll={false} className="text-link mono">{shortId(detail.possible_rejoin_of)} ›</Link> <span className="muted">a guess: it started within 10 s of that one disconnecting</span></dd></div>}
       </dl>
 
       <EventGroup title="Errors" rows={events} />
@@ -43,7 +41,7 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
   );
 }
 
-function EventGroup({ title, rows }: { title: string; rows: ConnectionEventRow[] }) {   // The connection's errors, each exactly as logged, with its stage, first time and how often. Called by ConnectionView
+function EventGroup({ title, rows }: { title: string; rows: ConnectionEventRow[] }) {   // The connection's errors, each exactly as logged, with its stage, first time and how often
   if (rows.length === 0) return null;
   const times = rows.reduce((sum, row) => sum + Number(row.times), 0);
   return (

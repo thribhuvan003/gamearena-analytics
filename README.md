@@ -8,7 +8,7 @@ A telemetry pipeline and dashboard for GameArena client connections: how many fa
 raw telemetry (read-only) -> pipeline/ (Python) -> derived tables -> backend/ (SQL) -> frontend/ (Next.js)
 ```
 
-The pipeline classifies each client connection on its own events and saves one row per connection. The raw telemetry is never changed. The dashboard only reads the derived tables: `/summary` is the overview, `/` has the details, and every number opens the connections behind it.
+The pipeline classifies each client connection on its own events and saves one row per connection. The raw telemetry is never changed. The dashboard reads the derived tables, and the raw telemetry only for a connection's timeline: `/summary` is the overview, `/` has the details, and every number opens the connections behind it.
 
 ## Setup
 
@@ -49,13 +49,12 @@ Dashboard: http://127.0.0.1:3000. Sign-in is off locally; see [docs/authenticati
 | `just test-db` | Run the pipeline on temporary test databases |
 | `just report` | Show outcomes, errors by family and error sequences |
 | `just investigate` | Show queries for looking into errors |
-| `just install` | Install the Node dependencies |
 | `just typecheck` | Check the TypeScript types |
 | `just dev` | Start the dashboard (starts Docker and the database if needed) |
 | `just reset` | **Delete** the derived tables |
 | `just rebuild` | **Delete** the derived tables, create them again and process every session |
 
-`just reset` and `just rebuild` touch only the derived tables, never the raw telemetry. Stop `just live` before using them.
+`just reset` and `just rebuild` touch only the derived tables, never the raw telemetry. They stop if a pipeline is running.
 
 ## Database
 

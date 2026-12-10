@@ -4,7 +4,7 @@ import Link from "next/link";
 import { formatNumber } from "@/lib/format";
 import type { href } from "@/lib/links";
 
-export default function Pager({ page, size, shown, total, pageHref }: { page: number; size: number; shown: number; total: number; pageHref: (page: number) => ReturnType<typeof href> }) {   // The range shown and links to the neighbouring pages. Called by Sheet and ConnectionView
+export default function Pager({ page, size, shown, total, pageHref }: { page: number; size: number; shown: number; total: number; pageHref: (page: number) => ReturnType<typeof href> }) {   // The range shown and links to the neighbouring pages
   const last = Math.max(0, Math.ceil(total / size) - 1);
   if (total <= size && page === 0) return null;
   const from = page * size;

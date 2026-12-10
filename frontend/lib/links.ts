@@ -26,25 +26,25 @@ export type View = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-export function isUuid(value: string | undefined): value is string {   // True for a full UUID; checked before an ID from the URL reaches SQL. Called by components/Sheet.tsx
+export function isUuid(value: string | undefined): value is string {   // True for a full UUID; checked before an ID from the URL reaches SQL
   return value !== undefined && UUID.test(value);
 }
 
-function realDay(value: unknown): string | null {   // A real "YYYY-MM-DD" day, else null (2026-02-31 does not read back the same). Called by readRange
+function realDay(value: unknown): string | null {   // A real "YYYY-MM-DD" day, else null (2026-02-31 does not read back the same)
   if (typeof value !== "string" || !DAY.test(value)) return null;
   const parsed = new Date(value + "T00:00:00Z");
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? value : null;
 }
 
-export function readRange(params: Record<string, string | string[] | undefined>): Range {   // The from/to days from the URL; anything that isn't a real day is ignored. Called by the two pages
+export function readRange(params: Record<string, string | string[] | undefined>): Range {   // The from/to days from the URL; anything that isn't a real day is ignored
   return { from: realDay(params.from), to: realDay(params.to) };
 }
 
-function oneOf<T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {   // The value if it is one of the allowed ones, else undefined. Called by readView and toCohort
+function oneOf<T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {   // The value if it is one of the allowed ones, else undefined
   return allowed.includes(value as T) ? (value as T) : undefined;
 }
 
-export function readView(params: Record<string, string | string[] | undefined>): View {   // The sheet state from the URL, keeping only single values, known lists and whole page numbers. Called by app/page.tsx
+export function readView(params: Record<string, string | string[] | undefined>): View {   // The sheet state from the URL, keeping only single values, known lists and whole page numbers
   const text = (key: string) => (typeof params[key] === "string" ? (params[key] as string) : undefined);   // A single text value from the URL, else undefined
   const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
   return {
@@ -53,7 +53,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
   };
 }
 
-export function toCohort(view: View): Cohort | null {   // The connection list a URL asks for, or null if the URL is incomplete or unknown. Called by components/Sheet.tsx and backend/verify.ts
+export function toCohort(view: View): Cohort | null {   // The connection list a URL asks for, or null if the URL is incomplete or unknown
   const video = view.video === undefined ? undefined : view.video === "1";
   switch (view.list) {
     case "all":
@@ -81,7 +81,7 @@ export function toCohort(view: View): Cohort | null {   // The connection list a
   }
 }
 
-function errorsCohort(video: boolean | undefined, fam: string | undefined, sig: string | undefined): Cohort | null {   // The errors list (video or not, optional family, optional exact error within it), or null if a part is invalid. Called by toCohort
+function errorsCohort(video: boolean | undefined, fam: string | undefined, sig: string | undefined): Cohort | null {   // The errors list (video or not, optional family, optional exact error within it), or null if a part is invalid
   if (video === undefined) return null;
   if (fam === undefined) return sig === undefined ? { kind: "errors", video } : null;
   const family = oneOf(fam, FAMILIES);
@@ -90,14 +90,14 @@ function errorsCohort(video: boolean | undefined, fam: string | undefined, sig: 
   return sig.length > 0 && sig.length <= 1000 ? { kind: "errors", video, family, signature: sig } : null;   // reaches SQL only as a parameter
 }
 
-function typeCohort(view: View): Cohort | null {   // One error type, optionally only one device group or one duration, or null if a part is invalid. Called by toCohort
+function typeCohort(view: View): Cohort | null {   // One error type, optionally only one device group or one duration, or null if a part is invalid
   const type = oneOf(view.type, ERROR_TYPES), dim = oneOf(view.dim, GROUP_DIMS), lasted = oneOf(view.lasted, DURATIONS);
   if (!type || (view.lasted !== undefined && !lasted)) return null;
   if (view.dim === undefined && view.grp === undefined) return { kind: "type", type, lasted };
   return dim && view.grp && view.grp.length <= 600 ? { kind: "type", type, group: { dim, name: view.grp }, lasted } : null;   // reaches SQL only as a parameter
 }
 
-function agentCohort(view: View): Cohort | null {   // A device type, OS or browser (optionally one exact error in it), or null if a part is invalid. Called by toCohort
+function agentCohort(view: View): Cohort | null {   // A device type, OS or browser (optionally one exact error in it), or null if a part is invalid
   const dim = oneOf(view.dim, AGENT_DIMS);
   const fits = (value: string | undefined, max: number) => value !== undefined && value.length > 0 && value.length <= max;   // reaches SQL only as a parameter
   if (!dim || !fits(view.grp, 200)) return null;
@@ -107,7 +107,7 @@ function agentCohort(view: View): Cohort | null {   // A device type, OS or brow
   return family && fits(view.sig, 1000) ? { ...cohort, family, signature: view.sig } : null;
 }
 
-export function cohortView(cohort: Cohort): View {   // The URL part that opens a cohort's list. Called by every component that shows a number, and backend/verify.ts
+export function cohortView(cohort: Cohort): View {   // The URL part that opens a cohort's list
   switch (cohort.kind) {
     case "all":
       return { list: "all" };
@@ -128,7 +128,7 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
   }
 }
 
-export function href(range: Range, view: View = {}): { pathname: "/"; query: Record<string, string> } {   // A dashboard link with these dates and sheet state (unset parts and page 0 left out). Called by every link on the page
+export function href(range: Range, view: View = {}): { pathname: "/"; query: Record<string, string> } {   // A dashboard link with these dates and sheet state (unset parts and page 0 left out)
   const parts: Record<string, string | number | null | undefined> = { from: range.from, to: range.to, ...view };
   const query: Record<string, string> = {};
   for (const [key, value] of Object.entries(parts)) {
@@ -139,7 +139,7 @@ export function href(range: Range, view: View = {}): { pathname: "/"; query: Rec
   return { pathname: "/", query };
 }
 
-export function hrefString(range: Range, view: View = {}): string {   // The same link as text. Called by components/Sheet.tsx and AffectedDevices.tsx
+export function hrefString(range: Range, view: View = {}): string {   // The same link as text
   const query = new URLSearchParams(href(range, view).query).toString();
   return query ? `/?${query}` : "/";
 }
