@@ -1,8 +1,7 @@
-"""Write to the derived tables (database/setup.sql) and hold the pipeline lock.
-
-Called by __main__.py: hold_lock before and during a round, start_round and
-finish_round around it, save_sessions once per batch.
-"""
+# Write to the derived tables (database/setup.sql) and hold the pipeline lock.
+#
+# Called by __main__.py: hold_lock before and during a round, start_round and
+# finish_round around it, save_sessions once per batch.
 
 # The database keeps this lock until the transaction or its connection ends, so a
 # killed pipeline does not hold it. Needs CockroachDB 26.3 or newer.
@@ -89,39 +88,38 @@ PROCESSED_COLUMNS = {
 }
 
 
+# Another pipeline holds the lock.
 class AnotherPipelineRunning(Exception):
-    """Another pipeline holds the lock."""
+    pass
 
 
+# Take the lock, or make sure that this connection still has it.
+#
+# Fails when another pipeline has the lock or the connection is lost.
 def hold_lock(lock_conn):
-    """Take the lock, or make sure that this connection still has it.
-
-    Fails when another pipeline has the lock or the connection is lost.
-    """
     has_lock = lock_conn.execute(LOCK_SQL).fetchone()[0]
     if not has_lock:
         raise AnotherPipelineRunning("Another pipeline is running.")
 
 
+# Add a running round to the history and return its ID.
 def start_round(conn):
-    """Add a running round to the history and return its ID."""
     conn.execute(FAIL_UNFINISHED_ROUNDS_SQL)
     return conn.execute(START_ROUND_SQL).fetchone()[0]
 
 
+# Record whether the round was ok or failed, and how many sessions it saved.
 def finish_round(conn, round_id, status, error=None):
-    """Record whether the round was ok or failed, and how many sessions it saved."""
     parameters = {"round_id": round_id, "status": status, "error": error}
     conn.execute(FINISH_ROUND_SQL, parameters)
 
 
+# Replace everything that was saved for these sessions.
+#
+# The caller commits, so readers see the old rows or the new ones, never a mix.
 def save_sessions(
     conn, ready_sessions, client_events, outcomes, rules_version, round_id
 ):
-    """Replace everything that was saved for these sessions.
-
-    The caller commits, so readers see the old rows or the new ones, never a mix.
-    """
     session_ids = [session.session_id for session in ready_sessions]
     for sql in DELETE_SQL:
         conn.execute(sql, {"ids": session_ids})
@@ -135,11 +133,10 @@ def save_sessions(
     insert_rows(conn, "processed_sessions", PROCESSED_COLUMNS, processed)
 
 
+# Insert all rows with one statement.
+#
+# Each column is sent as one array, and unnest turns the arrays back into rows.
 def insert_rows(conn, table, columns, rows):
-    """Insert all rows with one statement.
-
-    Each column is sent as one array, and unnest turns the arrays back into rows.
-    """
     if not rows:
         return
 

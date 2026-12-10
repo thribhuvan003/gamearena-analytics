@@ -1,12 +1,12 @@
-"""Open a connection to the derived database. Used by __main__.py for each round."""
+# Open a connection to the derived database. Used by __main__.py for each round.
 
 import psycopg
 
 from pipeline import config
 
 
+# Open a database connection with the configured settings.
 def connect():
-    """Open a database connection with the configured settings."""
     optional = {}
     if config.DB_SSLROOTCERT:
         optional["sslrootcert"] = config.DB_SSLROOTCERT

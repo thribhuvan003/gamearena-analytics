@@ -1,4 +1,4 @@
-"""Checks pipeline/useragent.py with real user agents from session_client_connections. Run with just test."""
+# Checks pipeline/useragent.py with real user agents from session_client_connections. Run with just test.
 
 import unittest
 from datetime import datetime, timezone
@@ -93,8 +93,8 @@ class UserAgents(unittest.TestCase):
                 parsed = useragent.parse(user_agent)
                 self.assertEqual(tuple(parsed[field] for field in FIELDS), expected)
 
+    # Shown separately on the dashboard, never guessed.
     def test_missing_or_unreadable_is_unknown(self):
-        """Shown separately on the dashboard, never guessed."""
         for user_agent in (None, "", "curl/8.4.0"):
             with self.subTest(user_agent=user_agent):
                 self.assertEqual(set(useragent.parse(user_agent).values()), {"Unknown"})

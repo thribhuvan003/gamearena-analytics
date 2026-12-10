@@ -1,8 +1,7 @@
-"""Pipeline settings from ANALYTICS_* environment variables, checked at import.
-
-Imported by every pipeline module; check_local_docker() is called by the justfile.
-Defaults are for the local container (docs/configuration.md, docs/deployment.md).
-"""
+# Pipeline settings from ANALYTICS_* environment variables, checked at import.
+#
+# Imported by every pipeline module; check_local_docker() is called by the justfile.
+# Defaults are for the local container (docs/configuration.md, docs/deployment.md).
 
 import os
 import re
@@ -71,8 +70,8 @@ PROTECTED_DATABASES = {
 }
 
 
+# Stop with a clear message when a setting cannot work or is not safe.
 def validate_config():
-    """Stop with a clear message when a setting cannot work or is not safe."""
     if BATCH_SIZE < 1:
         raise SystemExit("ANALYTICS_BATCH_SIZE must be 1 or more")
     if WAIT_SECONDS < 1:
@@ -110,11 +109,10 @@ def validate_config():
         )
 
 
+# Stop a command for the local container when the settings point elsewhere.
+#
+# check_source = also make sure that database/check.sql reads the same raw tables.
 def check_local_docker(check_source=False):
-    """Stop a command for the local container when the settings point elsewhere.
-
-    check_source = also make sure that database/check.sql reads the same raw tables.
-    """
     is_local = (
         DB_HOST in ("127.0.0.1", "localhost")
         and DB_PORT == 26257

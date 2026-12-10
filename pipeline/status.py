@@ -1,4 +1,4 @@
-"""just status: outcomes, sessions waiting and the last rounds. Only reads."""
+# just status: outcomes, sessions waiting and the last rounds. Only reads.
 
 from pipeline import config, read, rules
 
@@ -50,8 +50,8 @@ LIMIT 5
 """
 
 
+# Print the outcomes, the sessions that wait and the last rounds.
 def show_status(conn):
-    """Print the outcomes, the sessions that wait and the last rounds."""
     print("Client connections by outcome:")
     for outcome, connections in conn.execute(OUTCOMES_SQL).fetchall():
         print(f"  {outcome:<32} {connections:,}")

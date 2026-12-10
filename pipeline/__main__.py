@@ -1,8 +1,7 @@
-"""Entry point: python -m pipeline run | status (called by the just recipes).
-
-Flow of one round: hold_lock -> find_ready_sessions -> per batch of 200: read_events,
-classify_session, save_sessions -> finish_round.
-"""
+# Entry point: python -m pipeline run | status (called by the just recipes).
+#
+# Flow of one round: hold_lock -> find_ready_sessions -> per batch of 200: read_events,
+# classify_session, save_sessions -> finish_round.
 
 import argparse
 import signal
@@ -20,8 +19,8 @@ BATCH_RETRY_SECONDS = 1
 FULL_CHECK_RETRY_SECONDS = 3600
 
 
+# Parse the command line and run the requested command.
 def main():
-    """Parse the command line and run the requested command."""
     parser = argparse.ArgumentParser(
         prog="python -m pipeline",
         description="Classify GameArena client connections.",
@@ -63,13 +62,12 @@ def main():
     run(args)
 
 
+# Run one round, or a round every WAIT_SECONDS until stopped.
+#
+# The continuous run does a full check at startup and every FULL_CHECK_HOURS. It
+# retries after a database problem. Any other error, like a bug or a missing table,
+# stops it so that somebody sees it.
 def run(args):
-    """Run one round, or a round every WAIT_SECONDS until stopped.
-
-    The continuous run does a full check at startup and every FULL_CHECK_HOURS. It
-    retries after a database problem. Any other error, like a bug or a missing table,
-    stops it so that somebody sees it.
-    """
     print(
         f"Pipeline started: {config.EVENTS_TABLE} -> {config.DB_NAME} "
         f"on {config.DB_HOST}:{config.DB_PORT}, batch size {config.BATCH_SIZE}"
@@ -120,11 +118,10 @@ def run(args):
         print("Stopped. Saved batches are kept; an unfinished batch was not saved.")
 
 
+# Classify what is ready and record the round as ok or failed.
+#
+# Returns the number of sessions processed.
 def run_one_round(conn, lock_conn, limit, full):
-    """Classify what is ready and record the round as ok or failed.
-
-    Returns the number of sessions processed.
-    """
     round_id = store.start_round(conn)
     conn.commit()
 
@@ -142,12 +139,11 @@ def run_one_round(conn, lock_conn, limit, full):
     return sessions_processed
 
 
+# Mark the round as failed.
+#
+# If the database fails here too, this only prints, so the caller still raises the
+# first error. The next round then marks this one as failed.
 def record_failed_round(conn, round_id, error):
-    """Mark the round as failed.
-
-    If the database fails here too, this only prints, so the caller still raises the
-    first error. The next round then marks this one as failed.
-    """
     try:
         conn.rollback()
         message = f"{type(error).__name__}: {error}"
@@ -157,11 +153,10 @@ def record_failed_round(conn, round_id, error):
         print(f"Could not record the failed round: {second_error}")
 
 
+# Classify and save the ready sessions in batches of BATCH_SIZE.
+#
+# Returns the number of sessions processed.
 def classify_ready_sessions(conn, lock_conn, round_id, limit, full):
-    """Classify and save the ready sessions in batches of BATCH_SIZE.
-
-    Returns the number of sessions processed.
-    """
     ready_sessions = read.find_ready_sessions(conn, limit, full)
     # Ends this long read. If it stayed open, the first batch would conflict with
     # other users of the tables.
@@ -185,11 +180,10 @@ def classify_ready_sessions(conn, lock_conn, round_id, limit, full):
     return len(ready_sessions)
 
 
+# Read, classify and save these sessions in one transaction.
+#
+# Returns the number of connections and events saved.
 def classify_batch(conn, batch, round_id):
-    """Read, classify and save these sessions in one transaction.
-
-    Returns the number of connections and events saved.
-    """
     session_ids = [session.session_id for session in batch]
 
     for attempt in range(1, BATCH_TRIES + 1):

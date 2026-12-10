@@ -1,11 +1,10 @@
-"""Runs the whole pipeline on a small test database and checks the saved rows (just test-db).
-
-Needs the local cockroachdb container. Every run makes two new databases and a user with
-random names, and deletes only those. The real telemetry is never opened.
-
-Most tests end with database/check.sql, so the Python rules and the separate SQL rules
-must agree on their events.
-"""
+# Runs the whole pipeline on a small test database and checks the saved rows (just test-db).
+#
+# Needs the local cockroachdb container. Every run makes two new databases and a user with
+# random names, and deletes only those. The real telemetry is never opened.
+#
+# Most tests end with database/check.sql, so the Python rules and the separate SQL rules
+# must agree on their events.
 
 import argparse
 import itertools
@@ -112,6 +111,10 @@ def tearDownModule():
     test_db.close()
 
 
+# Return one raw event.
+#
+# The server logs SYSTEM_EVENTS. The client sends the others, with their name in the
+# payload.
 def make_event(
     session,
     connection,
@@ -122,11 +125,6 @@ def make_event(
     payload=None,
     **fields,
 ):
-    """Return one raw event.
-
-    The server logs SYSTEM_EVENTS. The client sends the others, with their name in the
-    payload.
-    """
     by_system = event in SYSTEM_EVENTS
     return {
         "session_id": session,
@@ -167,11 +165,10 @@ def add_events(events):
     )
 
 
+# Save a session of one client and return its (session, connection).
+#
+# It lasts 10 minutes, has video, and has these errors 5 minutes before its end.
 def add_session(ended_minutes_ago=60, errors=()):
-    """Save a session of one client and return its (session, connection).
-
-    It lasts 10 minutes, has video, and has these errors 5 minutes before its end.
-    """
     session, connection = uuid4(), uuid4()
     end = ended_minutes_ago
     add_events(
@@ -198,15 +195,15 @@ WEBRTC_FAILED = {
 WEBSOCKET_LOST = {"event": "ws_error", "level": "warn", "message": VANISHED}
 
 
+# One round of the pipeline in this process. Returns the number of sessions it classified.
 def run_round(full=False):
-    """One round of the pipeline in this process. Returns the number of sessions it classified."""
     with db.connect() as lock_conn, db.connect() as conn:
         store.hold_lock(lock_conn)
         return pipeline.run_one_round(conn, lock_conn, None, full)
 
 
+# Start the real command in its own process.
 def start_pipeline(*arguments, **settings):
-    """Start the real command in its own process."""
     return subprocess.Popen(
         [sys.executable, "-u", "-m", "pipeline", "run", *arguments],
         cwd=ROOT,
@@ -248,8 +245,8 @@ class PipelineOnADatabase(unittest.TestCase):
         ):
             test_db.execute(f"DELETE FROM {table} WHERE true")
 
+    # Run database/check.sql and return its numbers.
     def assert_check_sql_finds_nothing(self):
-        """Run database/check.sql and return its numbers."""
         numbers = {}
         sql = (ROOT / "database/check.sql").read_text(encoding="utf-8")
         sql = sql.replace(
@@ -569,8 +566,8 @@ class PipelineOnADatabase(unittest.TestCase):
             live.communicate()
         self.assert_check_sql_finds_nothing()
 
+    # The grants are the ones in docs/deployment.md.
     def test_read_access_to_the_raw_telemetry_is_enough(self):
-        """The grants are the ones in docs/deployment.md."""
         _, connection = add_session()
         test_db.execute(f"CREATE USER {RESTRICTED_USER}")
         test_db.execute(
@@ -679,11 +676,10 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assertEqual(outcome_of(connection)["error_count"], 9)
         self.assert_check_sql_finds_nothing()
 
+    # One connection for each mix of event, state, level, code and message.
+    #
+    # Also mixes that were never logged so far.
     def test_python_and_check_sql_agree_on_every_combination(self):
-        """One connection for each mix of event, state, level, code and message.
-
-        Also mixes that were never logged so far.
-        """
         names = (
             "webrtc.connection.state",
             "ice.connection.state",
@@ -748,8 +744,8 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assertEqual(count("client_outcomes"), len(events) // 3)
         self.assert_check_sql_finds_nothing()
 
+    # 20,000 events in one session. The largest real one so far has 9,271.
     def test_a_very_large_session(self):
-        """20,000 events in one session. The largest real one so far has 9,271."""
         session, connection = add_session()
         for _ in range(4):
             add_events(

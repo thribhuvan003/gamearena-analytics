@@ -1,8 +1,7 @@
-"""The classification rules: is an event an error, a warning, activity or plain info.
-
-Used by classify.py. To teach the pipeline a new event, add a Rule to RULES, make the
-same change in database/check.sql, and raise RULES_VERSION.
-"""
+# The classification rules: is an event an error, a warning, activity or plain info.
+#
+# Used by classify.py. To teach the pipeline a new event, add a Rule to RULES, make the
+# same change in database/check.sql, and raise RULES_VERSION.
 
 import re
 from collections import namedtuple
@@ -241,11 +240,10 @@ LONG_NUMBER = re.compile(r"\d{5,}")
 SPACES = re.compile(r"\s+")
 
 
+# Return the Meaning of an event.
+#
+# It comes from the first rule that matches, else from its state, name and level.
 def classify_event(event):
-    """Return the Meaning of an event.
-
-    It comes from the first rule that matches, else from its state, name and level.
-    """
     message = (event["message"] or "").lower()
     for rule in RULES:
         if (
@@ -268,8 +266,8 @@ def classify_event(event):
     return Meaning("info", None, None)
 
 
+# Return the event family, from its name or, for an app report, its message.
 def find_family(event):
-    """Return the event family, from its name or, for an app report, its message."""
     for start, family in FAMILY_BY_EVENT_START:
         if event["event"].startswith(start):
             return family
@@ -283,8 +281,8 @@ def find_family(event):
     return UNCATEGORIZED
 
 
+# Return the position of an error in ERROR_TYPES. 0 has the highest priority.
 def error_type_priority(event_name, category):
-    """Return the position of an error in ERROR_TYPES. 0 has the highest priority."""
     for position, error_type in enumerate(ERROR_TYPES):
         same_event = error_type.event == event_name
         if same_event and error_type.category in (None, category):
@@ -292,12 +290,11 @@ def error_type_priority(event_name, category):
     return len(ERROR_TYPES) - 1
 
 
+# Return the label that groups the same errors on the dashboard.
+#
+# An app report is only its code ("500"). Other errors are "code · message",
+# or "event · state" when there is no message.
 def build_error_signature(event):
-    """Return the label that groups the same errors on the dashboard.
-
-    An app report is only its code ("500"). Other errors are "code · message",
-    or "event · state" when there is no message.
-    """
     if event["event"] in APP_REPORTS and event["code"]:
         return str(event["code"])
 
@@ -307,13 +304,13 @@ def build_error_signature(event):
     return join_parts(event["event"], event["state"], event["code"])
 
 
+# Join the parts that are not empty with " · ".
 def join_parts(*parts):
-    """Join the parts that are not empty with " · "."""
     return " · ".join(str(part) for part in parts if part)
 
 
+# Replace addresses, IDs and long numbers, so the same message looks the same.
 def mask_text(text):
-    """Replace addresses, IDs and long numbers, so the same message looks the same."""
     text = IP_ADDRESS.sub("<ip>", text or "")
     text = UUID.sub("<id>", text)
     text = LONG_NUMBER.sub("<n>", text)

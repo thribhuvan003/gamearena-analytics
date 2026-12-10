@@ -1,7 +1,6 @@
-"""Test the rules and the classification, without a database (just test).
-
-The events look like the real telemetry, with shortened IDs.
-"""
+# Test the rules and the classification, without a database (just test).
+#
+# The events look like the real telemetry, with shortened IDs.
 
 import random
 import unittest
@@ -13,6 +12,7 @@ START = datetime(2026, 10, 17, 7, 36, 0, tzinfo=timezone.utc)
 SESSION = "session-1"
 
 
+# One telemetry event, shaped like read.py returns it.
 def ev(
     seconds,
     event,
@@ -24,7 +24,6 @@ def ev(
     code=None,
     message=None,
 ):
-    """One telemetry event, shaped like read.py returns it."""
     return {
         "id": f"{connection}-{event}-{seconds}",
         "session_id": SESSION,
@@ -41,8 +40,8 @@ def ev(
     }
 
 
+# An event the server recorded about a client connection.
 def system(seconds, event, connection="client-1", level="info", message=None):
-    """An event the server recorded about a client connection."""
     return ev(seconds, event, connection, "client", "system", level, message=message)
 
 
@@ -52,8 +51,8 @@ TIMEOUT = "client websocket read failed: read tcp4 10.1.3.68:8080->10.1.4.5:6056
 STUN = "STUN host lookup received error."
 
 
+# A client that connects, gathers ICE and decodes video, like most real ones.
 def played(connection="client-1", at=0):
-    """A client that connects, gathers ICE and decodes video, like most real ones."""
     return [
         system(at, "client_connected", connection),
         ev(at + 1, "ice.gathering.complete", connection),
@@ -62,16 +61,16 @@ def played(connection="client-1", at=0):
     ]
 
 
+# Classify events. Returns the event rows and {connection: outcome}.
 def run(events):
-    """Classify events. Returns the event rows and {connection: outcome}."""
     client_events, outcomes = classify.classify_session(
         sorted(events, key=lambda e: e["recorded_at"]), {}
     )
     return client_events, {o["connection_id"]: o for o in outcomes}
 
 
+# The one outcome of client-1.
 def outcome_of(events):
-    """The one outcome of client-1."""
     return run(events)[1]["client-1"]["outcome"]
 
 
@@ -92,8 +91,8 @@ class FiveOutcomes(unittest.TestCase):
     def test_video_without_disconnect_is_incomplete(self):
         self.assertEqual(outcome_of(played()), "video_incomplete_without_errors")
 
+    # started_at falls back to the first event, but the lifecycle is not complete.
     def test_estimated_start_does_not_prove_connected(self):
-        """started_at falls back to the first event, but the lifecycle is not complete."""
         events = played()[1:] + [system(600, "client_disconnected")]
         _, outcomes = run(events)
         outcome = outcomes["client-1"]
@@ -136,8 +135,8 @@ class WhatCountsAsAnError(unittest.TestCase):
         )
         self.assertTrue(outcomes["client-1"]["has_errors"])
 
+    # No rule names it: uncategorized, with the family from its name.
     def test_unknown_error_is_still_an_error(self):
-        """No rule names it: uncategorized, with the family from its name."""
         rows, outcomes = run(
             played()
             + [
@@ -166,8 +165,8 @@ class WhatCountsAsAnError(unittest.TestCase):
             (rows, outcomes["client-1"]["outcome"]), ([], "completed_without_errors")
         )
 
+    # It is logged at level error, but only one candidate failed.
     def test_ice_candidate_701_is_a_warning(self):
-        """It is logged at level error, but only one candidate failed."""
         rows, outcomes = run(
             played()
             + [
@@ -180,8 +179,8 @@ class WhatCountsAsAnError(unittest.TestCase):
         )
         self.assertEqual(outcomes["client-1"]["outcome"], "completed_without_errors")
 
+    # Always logged after the host ended the session and the client disconnected.
     def test_400_session_has_ended_is_not_an_error(self):
-        """Always logged after the host ended the session and the client disconnected."""
         events = played() + [
             system(60, "client_disconnected"),
             ev(
@@ -196,8 +195,8 @@ class WhatCountsAsAnError(unittest.TestCase):
         self.assertEqual(rows[0]["kind"], "activity")
         self.assertEqual(outcomes["client-1"]["outcome"], "completed_without_errors")
 
+    # Only code 400 was checked and agreed to be harmless.
     def test_session_has_ended_with_another_code_is_an_error(self):
-        """Only code 400 was checked and agreed to be harmless."""
         events = played() + [
             ev(
                 50,
@@ -250,8 +249,8 @@ class WhatCountsAsAnError(unittest.TestCase):
             ("completed_without_errors", 1),
         )
 
+    # The rule decides, not the level they are logged with.
     def test_normal_reconnects_are_activity_at_any_level(self):
-        """The rule decides, not the level they are logged with."""
         for level in ("info", "warn", "error"):
             for event in (
                 system(1, "ws_error", message=CLOSED),
@@ -291,8 +290,8 @@ class WhatCountsAsAnError(unittest.TestCase):
         _, outcomes = run(events)
         self.assertEqual(outcomes["client-1"]["outcome"], "video_with_errors")
 
+    # Host not ready arrives as a WebSocket start failure, but it is the host.
     def test_every_error_gets_its_name(self):
-        """Host not ready arrives as a WebSocket start failure, but it is the host."""
         events = played() + [
             ev(
                 30,
@@ -398,8 +397,8 @@ class WhatCountsAsAnError(unittest.TestCase):
         )
         self.assertEqual(outcomes["client-1"]["outcome"], "video_with_errors")
 
+    # Connection level only: it belongs to no connection.
     def test_error_with_no_connection_is_not_stored(self):
-        """Connection level only: it belongs to no connection."""
         failure = ev(
             5,
             "pipeline.connect.failure",
@@ -446,8 +445,8 @@ class MixedErrors(unittest.TestCase):
         "message": VANISHED,
     }
 
+    # (type, seconds to that type's first error, seconds to the very first error) of a connection with these (second, error) pairs.
     def error_facts(self, *errors):
-        """(type, seconds to that type's first error, seconds to the very first error) of a connection with these (second, error) pairs."""
         events = (
             [system(0, "client_connected")]
             + [ev(at, **error) for at, error in errors]
@@ -480,8 +479,8 @@ class MixedErrors(unittest.TestCase):
                         self.error_facts((10, strong), (20, weak)), (name, 10, 10)
                     )
 
+    # Another state logged as an error is an error, but not a failed connection.
     def test_only_a_failed_state_gets_the_failed_type(self):
-        """Another state logged as an error is an error, but not a failed connection."""
         for event, failed, failed_type in (
             ("webrtc.connection.state", self.WEBRTC, "webrtc_state_failed"),
             ("ice.connection.state", self.ICE, "ice_state_failed"),
@@ -512,8 +511,8 @@ class MixedErrors(unittest.TestCase):
             ("webrtc_state_failed", 30, 5),
         )
 
+    # One connection with four errors. Every error is kept.
     def test_recovery_video_then_three_types(self):
-        """One connection with four errors. Every error is kept."""
         events = [
             system(0, "client_connected"),
             ev(2, **self.WEBSOCKET),
@@ -592,8 +591,8 @@ class MixedErrors(unittest.TestCase):
             [outcomes[name]["error_count"] for name in errors], [1, 1, 1, 1, 0]
         )
 
+    # 2,000 mixed connections. The right answer comes from what is put in.
     def test_random_connections_match_how_they_were_built(self):
-        """2,000 mixed connections. The right answer comes from what is put in."""
         pick = random.Random(1)
         kinds = [self.WEBRTC, self.ICE, self.WEBSOCKET, self.OTHER]
         names = [
@@ -678,8 +677,8 @@ class MixedErrors(unittest.TestCase):
                 )
 
 
+# A disconnect is the end only when the client did not connect again after it.
 class TheEnd(unittest.TestCase):
-    """A disconnect is the end only when the client did not connect again after it."""
 
     def test_disconnect_logged_before_the_connect(self):
         events = [

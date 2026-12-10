@@ -1,9 +1,8 @@
-"""Read the device type, operating system and browser from a user agent.
-
-Called by classify.classify_session for each connection. Brave sends exactly what
-Chrome sends, so it is counted as Chrome; an iPad that asks for the desktop site is
-counted as a Mac. Anything not recognised is "Unknown".
-"""
+# Read the device type, operating system and browser from a user agent.
+#
+# Called by classify.classify_session for each connection. Brave sends exactly what
+# Chrome sends, so it is counted as Chrome; an iPad that asks for the desktop site is
+# counted as a Mac. Anything not recognised is "Unknown".
 
 import re
 
@@ -46,8 +45,8 @@ IOS_BROWSERS = (
 )
 
 
+# Return {field: value} for every one of FIELDS.
 def parse(user_agent):
-    """Return {field: value} for every one of FIELDS."""
     user_agent = (user_agent or "").strip()
     if not user_agent:
         return dict.fromkeys(FIELDS, UNKNOWN)
@@ -62,8 +61,8 @@ def parse(user_agent):
     }
 
 
+# Return the device type and the operating system.
 def find_device_and_os(user_agent):
-    """Return the device type and the operating system."""
     if TV.search(user_agent):
         if re.search(r"NetCast|Web0S|webOS", user_agent, re.IGNORECASE):
             return "Smart TV", "webOS"
@@ -91,8 +90,8 @@ def find_device_and_os(user_agent):
     return UNKNOWN, UNKNOWN
 
 
+# Return the browser name and its engine.
 def find_browser(user_agent, device_type, os_name):
-    """Return the browser name and its engine."""
     if device_type == "Smart TV":
         if re.search(r"Chrome/\d+", user_agent):
             return "TV browser", "Chromium"
