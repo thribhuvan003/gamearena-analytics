@@ -5,7 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-const CONTAINER = "cockroachdb";   // the local CockroachDB container with the telemetry restored (README "Quick start")
+const CONTAINER = "cockroachdb";   // the local CockroachDB container with the telemetry restored (README "Setup")
 const WAIT_SECONDS = 180;
 
 function succeeds(command: string, args: string[]): boolean {   // True when the command exits 0 within 20 s. Called by every step below
@@ -57,7 +57,7 @@ async function main(): Promise<void> {   // Docker, then the container, then the
     await waitUntil("Docker", () => succeeds("docker", ["info"]));
   }
   if (!succeeds("docker", ["container", "inspect", CONTAINER])) {
-    fail(`There is no Docker container named "${CONTAINER}". Create it with the GameArena telemetry restored (see README "Quick start").`);
+    fail(`There is no Docker container named "${CONTAINER}". Create it with the GameArena telemetry restored (see README "Setup").`);
   }
   succeeds("docker", ["start", CONTAINER]);   // does nothing when it is already running
   await waitUntil("The database", () => succeeds("docker", ["exec", CONTAINER, "./cockroach", "sql", "--insecure", "-e", "SELECT 1"]));
