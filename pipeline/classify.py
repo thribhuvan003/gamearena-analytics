@@ -51,18 +51,20 @@ def classify_session(events, user_agents):
 def connection_from_events(connection_id, events):
 
     # Times of the events with this name (and source, if given).
-    def get_event_times(name, source=None):
+    def timestamps_for_event(name, source=None):
         return [
             event["recorded_at"]
             for event in events
             if event["event"] == name and source in (None, event["source"])
         ]
 
-    connected = get_event_times("client_connected")
-    reconnected = get_event_times("client_reconnected")
-    disconnected = get_event_times("client_disconnected")
-    ice_gathering_complete = get_event_times("ice.gathering.complete", source="client")
-    first_decode = get_event_times("media.first_decode", source="client")
+    connected = timestamps_for_event("client_connected")
+    reconnected = timestamps_for_event("client_reconnected")
+    disconnected = timestamps_for_event("client_disconnected")
+    ice_gathering_complete = timestamps_for_event(
+        "ice.gathering.complete", source="client"
+    )
+    first_decode = timestamps_for_event("media.first_decode", source="client")
 
     return {
         "connection_id": connection_id,
@@ -123,7 +125,7 @@ def build_event_row(event):
         "kind": classification.kind,
         "event_family": classification.family,
         "category": classification.category,
-        "signature": rules.error_label(event),
+        "signature": rules.event_label(event),
     }
 
 
