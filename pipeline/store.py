@@ -100,7 +100,7 @@ DELETE_SQL = (
 )
 
 # Columns and SQL types of each table, as in database/setup.sql.
-OUTCOME_COLUMNS = {
+CONNECTION_COLUMNS = {
     "connection_id": "UUID",
     "session_id": "UUID",
     "started_at": "TIMESTAMPTZ",
@@ -157,7 +157,7 @@ def finish_round(conn, round_id, status, error=None):
 # Pick up the ready sessions no other pipeline has. Returns the ones this round got.
 # The caller commits at once, so the other pipelines see them as taken.
 def pick_sessions(conn, ready_sessions, round_id):
-    parameters = found_parameters(ready_sessions, round_id)
+    parameters = session_parameters(ready_sessions, round_id)
     parameters["claim_timeout"] = timedelta(minutes=config.CLAIM_TIMEOUT_MINUTES)
     picked = {row[0] for row in conn.execute(PICK_SQL, parameters)}
     return [session for session in ready_sessions if session.session_id in picked]
@@ -167,7 +167,7 @@ def pick_sessions(conn, ready_sessions, round_id):
 # A session another round took over (after CLAIM_TIMEOUT_MINUTES) is left alone.
 # The caller commits, so readers never see a mix. Returns (sessions, connections, events) saved.
 def save_sessions(conn, batch, client_events, outcomes, round_id):
-    parameters = found_parameters(batch, round_id)
+    parameters = session_parameters(batch, round_id)
     saved = {row[0] for row in conn.execute(MARK_SAVED_SQL, parameters)}
 
     for sql in DELETE_SQL:
@@ -175,7 +175,7 @@ def save_sessions(conn, batch, client_events, outcomes, round_id):
     client_events = [row for row in client_events if row["session_id"] in saved]
     outcomes = [row for row in outcomes if row["session_id"] in saved]
     insert_rows(conn, "client_events", EVENT_COLUMNS, client_events)
-    insert_rows(conn, "client_connection_summary", OUTCOME_COLUMNS, outcomes)
+    insert_rows(conn, "client_connection_summary", CONNECTION_COLUMNS, outcomes)
 
     conn.execute(COUNT_SAVED_SQL, {"saved": len(saved), "round_id": round_id})
     return len(saved), len(outcomes), len(client_events)
@@ -191,7 +191,7 @@ def release_sessions(conn, batch, round_id):
 
 
 # What the round found about each session, as SQL parameters: one list per column.
-def found_parameters(sessions, round_id):
+def session_parameters(sessions, round_id):
     parameters = {
         name: [getattr(session, name) for session in sessions] for name in FOUND_COLUMNS
     }
