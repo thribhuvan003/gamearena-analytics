@@ -3,7 +3,6 @@
 
 import os
 import re
-from pathlib import Path
 
 # The derived database, where results are saved.
 DB_HOST = os.environ.get("ANALYTICS_DB_HOST", "127.0.0.1")
@@ -53,6 +52,10 @@ FULL_CHECK_HOURS = int(
     )
 )
 
+# A claim older than this is from a pipeline that stopped, and another one takes the
+# sessions over. Must be longer than one batch takes.
+CLAIM_TIMEOUT_MINUTES = int(os.environ.get("ANALYTICS_CLAIM_TIMEOUT_MINUTES", "30"))
+
 # Databases that must never hold the derived tables.
 PROTECTED_DATABASES = {
     "gamearena_analytics",
@@ -77,6 +80,8 @@ def validate_config():
         raise SystemExit("ANALYTICS_STATEMENT_TIMEOUT_SECONDS must be 0 or more")
     if SETTLE_MINUTES < 0:
         raise SystemExit("ANALYTICS_SETTLE_MINUTES must be 0 or more")
+    if CLAIM_TIMEOUT_MINUTES < 1:
+        raise SystemExit("ANALYTICS_CLAIM_TIMEOUT_MINUTES must be 1 or more")
     if INACTIVE_HOURS < 1:
         raise SystemExit("ANALYTICS_INACTIVE_HOURS must be 1 or more")
     if LOOKBACK_HOURS <= INACTIVE_HOURS:
@@ -105,8 +110,7 @@ def validate_config():
 
 
 # Stop unless the settings point at the local Docker database.
-# check_source=True: also check that check.sql uses the same raw tables.
-def check_local_docker(check_source=False):
+def check_local_docker():
     is_local = (
         DB_HOST in ("127.0.0.1", "localhost")
         and DB_PORT == 26257
@@ -118,14 +122,6 @@ def check_local_docker(check_source=False):
             "This command only works with the local cockroachdb container. "
             "Run the SQL file with your own SQL client instead."
         )
-
-    if check_source:
-        check_sql = Path("database/check.sql").read_text(encoding="utf-8")
-        if EVENTS_TABLE not in check_sql or CONNECTIONS_TABLE not in check_sql:
-            raise SystemExit(
-                "database/check.sql reads other source tables than your settings. "
-                "Change the table names there first."
-            )
 
 
 validate_config()

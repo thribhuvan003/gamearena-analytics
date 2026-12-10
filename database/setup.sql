@@ -1,22 +1,25 @@
 -- just setup: creates the pipeline's four tables in the derived database. Safe to run again.
 -- Written by pipeline/store.py, read by the dashboard (backend/queries.ts) and database/check.sql.
 --
---   client_outcomes     one row per client connection: its times, errors, outcome and device
---   client_events       one row per error, warning or activity event of those connections
---   processed_sessions  one row per classified session, to see later whether it changed
---   pipeline_rounds     one row per round of the pipeline
+--   client_connection_summary  one row per client connection: its times, errors, outcome and device
+--   client_events              one row per error, warning or activity event of those connections
+--   processed_sessions         one row per session: what was saved, and which round works on it
+--   pipeline_rounds            one row per round of the pipeline
 
+
+-- Tables made before client_outcomes was renamed.
+ALTER TABLE IF EXISTS client_outcomes RENAME TO client_connection_summary;
 
 -- One row per client connection. A time is null when its event was not logged.
-CREATE TABLE IF NOT EXISTS client_outcomes (
+CREATE TABLE IF NOT EXISTS client_connection_summary (
     connection_id UUID PRIMARY KEY,
     session_id UUID NOT NULL,
 
     -- Times
     started_at TIMESTAMPTZ NOT NULL,     -- connected_at, or the first event without one; for the date filter
     connected_at TIMESTAMPTZ NULL,       -- first client_connected
-    ice_gathered_at TIMESTAMPTZ NULL,    -- first ice.gathering.complete; does not prove that it could connect
-    video_at TIMESTAMPTZ NULL,           -- first media.first_decode
+    ice_gathering_complete_at TIMESTAMPTZ NULL,  -- first ice.gathering.complete; does not prove that it could connect
+    first_decode_at TIMESTAMPTZ NULL,    -- first media.first_decode: the first video frame
     disconnected_at TIMESTAMPTZ NULL,    -- last client_disconnected; null when it connected again after it
     client_logged_events BOOL NOT NULL,  -- the client itself logged at least one event
 
@@ -39,7 +42,7 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
         )
     ),
     error_sequence STRING NOT NULL,      -- its error categories in the order they first came; empty without errors
-    reconnects INT8 NOT NULL,            -- how often the WebSocket came back; says nothing about video
+    reconnect_count INT8 NOT NULL,       -- how often the WebSocket came back; says nothing about video
 
     -- Device: the user agent as logged, and what pipeline/useragent.py reads from it
     user_agent STRING NULL,
@@ -49,25 +52,19 @@ CREATE TABLE IF NOT EXISTS client_outcomes (
     browser_engine STRING NULL,
 
     -- The pipeline replaces the rows of a session.
-    INDEX client_outcomes_session (session_id),
+    INDEX client_connection_summary_session (session_id),
     -- The dashboard filters by started_at and counts these columns without reading the table rows.
-    INDEX client_outcomes_dashboard (started_at) STORING (
-        session_id, connected_at, video_at, disconnected_at, outcome, has_errors,
-        error_type, error_type_at, first_error_at, client_logged_events, ice_gathered_at,
+    INDEX client_connection_summary_dashboard (started_at) STORING (
+        session_id, connected_at, first_decode_at, disconnected_at, outcome, has_errors,
+        error_type, error_type_at, first_error_at, client_logged_events, ice_gathering_complete_at,
         device_type, os_name, browser_name
     )
 );
 
 
--- A table from before client_sent and pattern were renamed stops here. Run just rebuild:
--- it deletes the derived tables and makes them again from the raw telemetry.
-SELECT client_logged_events, error_sequence FROM client_outcomes LIMIT 0;
-
--- Columns removed after rules version 15. Changes nothing on a new table.
-ALTER TABLE client_outcomes DROP COLUMN IF EXISTS possible_rejoin_of;
-ALTER TABLE client_outcomes DROP COLUMN IF EXISTS round_id;
-ALTER TABLE client_outcomes DROP COLUMN IF EXISTS os_version;
-ALTER TABLE client_outcomes DROP COLUMN IF EXISTS browser_version;
+-- Tables from before a column rename stop here. Run just rebuild: it deletes the
+-- derived tables and makes them again from the raw telemetry.
+SELECT ice_gathering_complete_at, first_decode_at, reconnect_count FROM client_connection_summary LIMIT 0;
 
 
 -- One row per event of a client connection that is not plain information.
@@ -95,24 +92,28 @@ CREATE TABLE IF NOT EXISTS client_events (
         kind, event_family, category, signature, stage
     )
 );
-ALTER TABLE client_events DROP COLUMN IF EXISTS round_id;
 
 
--- One row per classified session, as it was then.
+-- One row per session the pipeline picked up, with what it looked like when it was saved.
 -- When its events or the rules version differ from this, it is classified again.
+-- No row = not picked up yet.
 CREATE TABLE IF NOT EXISTS processed_sessions (
     session_id UUID PRIMARY KEY,
     last_event_at TIMESTAMPTZ NOT NULL,
     event_count INT8 NOT NULL,           -- all raw events of the session, also those of the host
-    closed_by STRING NOT NULL CHECK (closed_by IN ('session_ended', 'inactive')),
+    end_reason STRING NOT NULL CHECK (end_reason IN ('session_ended', 'inactive')),
     rules_version INT8 NOT NULL,         -- RULES_VERSION in pipeline/rules.py
-    round_id UUID NULL,                  -- the round that classified it last
+    round_id UUID NULL,                  -- the round that picked it up last; only that round may save it
 
-    -- Where a normal round starts to look, which sessions have older rules, and how
-    -- many sessions a round saved.
+    -- Which pipeline works on it. Picked up, not saved yet: processed_at is null or older
+    -- than picked_up_at. Given back after a failed batch: picked_up_at is null.
+    -- Until its first save, the columns above hold what the round found.
+    picked_up_at TIMESTAMPTZ NULL,
+    processed_at TIMESTAMPTZ NULL,       -- when its results were last saved
+
+    -- Where a normal round starts to look, and which sessions have older rules.
     INDEX processed_sessions_last (last_event_at),
-    INDEX processed_sessions_rules (rules_version),
-    INDEX processed_sessions_round (round_id)
+    INDEX processed_sessions_rules (rules_version)
 );
 
 
@@ -123,8 +124,5 @@ CREATE TABLE IF NOT EXISTS pipeline_rounds (
     finished_at TIMESTAMPTZ NULL,
     status STRING NOT NULL CHECK (status IN ('running', 'ok', 'failed')),
     sessions INT8 NOT NULL DEFAULT 0,    -- how many sessions it saved
-    error STRING NULL,                   -- why it failed
-
-    -- Each round looks for rounds that were killed while running.
-    INDEX pipeline_rounds_running (status) WHERE status = 'running'
+    error STRING NULL                    -- why it failed
 );

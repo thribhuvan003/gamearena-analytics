@@ -44,7 +44,7 @@ os.environ.update(
 import psycopg
 from psycopg.rows import dict_row
 
-from pipeline import __main__ as pipeline, config, db, read, rules, store
+from pipeline import __main__ as pipeline, config, db, read, rules, status, store
 
 ROOT = Path(__file__).parents[2]
 SYSTEM_EVENTS = (
@@ -197,9 +197,26 @@ WEBSOCKET_LOST = {"event": "ws_error", "level": "warn", "message": VANISHED}
 
 # One round of the pipeline in this process. Returns the number of sessions it classified.
 def run_round(full=False):
-    with db.connect() as lock_conn, db.connect() as conn:
-        store.hold_lock(lock_conn)
-        return pipeline.run_one_round(conn, lock_conn, None, full)
+    with db.connect() as conn:
+        return pipeline.run_one_round(conn, None, full)
+
+
+# Make every unsaved pickup older than the claim timeout, as if its pipeline stopped long ago.
+def let_pickups_run_out():
+    test_db.execute("""
+        UPDATE processed_sessions
+        SET picked_up_at = picked_up_at - INTERVAL '1 day'
+        WHERE processed_at IS NULL OR processed_at < picked_up_at
+        """)
+
+
+def round_statuses():
+    return [
+        row["status"]
+        for row in test_db.execute(
+            "SELECT status FROM pipeline_rounds ORDER BY started_at"
+        )
+    ]
 
 
 # Start the real command in its own process.
@@ -217,7 +234,7 @@ def start_pipeline(*arguments, **settings):
 
 def outcome_of(connection):
     return test_db.execute(
-        "SELECT * FROM client_outcomes WHERE connection_id = %s", [connection]
+        "SELECT * FROM client_connection_summary WHERE connection_id = %s", [connection]
     ).fetchone()
 
 
@@ -237,7 +254,7 @@ class PipelineOnADatabase(unittest.TestCase):
     def setUp(self):
         for table in (
             "client_events",
-            "client_outcomes",
+            "client_connection_summary",
             "processed_sessions",
             "pipeline_rounds",
             EVENTS,
@@ -283,9 +300,9 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assertEqual(run_round(), 1)
         self.assertEqual(
             test_db.execute(
-                "SELECT session_id, closed_by FROM processed_sessions"
+                "SELECT session_id, end_reason FROM processed_sessions"
             ).fetchall(),
-            [{"session_id": quiet, "closed_by": "inactive"}],
+            [{"session_id": quiet, "end_reason": "inactive"}],
         )
         add_events(
             [
@@ -316,7 +333,7 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assertEqual(run_round(), 1)
         outcome = outcome_of(connection)
         self.assertEqual(
-            (outcome["outcome"], outcome["reconnects"], outcome["error_count"]),
+            (outcome["outcome"], outcome["reconnect_count"], outcome["error_count"]),
             ("completed_without_errors", 0, 0),
         )
         self.assertAlmostEqual(
@@ -346,7 +363,7 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assertEqual(after["first_error_at"], before["first_error_at"])
         self.assertEqual(
             (
-                count("client_outcomes"),
+                count("client_connection_summary"),
                 count("client_events"),
                 count("processed_sessions"),
             ),
@@ -395,7 +412,7 @@ class PipelineOnADatabase(unittest.TestCase):
             self.assertEqual((run_round(), run_round()), (2, 0))
         self.assertEqual(
             (
-                count("client_outcomes"),
+                count("client_connection_summary"),
                 count("client_events"),
                 count("processed_sessions"),
             ),
@@ -412,7 +429,7 @@ class PipelineOnADatabase(unittest.TestCase):
         insert_rows = store.insert_rows
 
         def fail_at_the_last_table(conn, table, *rest):
-            if table == "processed_sessions":
+            if table == "client_connection_summary":
                 raise RuntimeError("test failure")
             insert_rows(conn, table, *rest)
 
@@ -434,75 +451,167 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assertEqual(outcome_of(connection)["error_count"], 1)
         self.assert_check_sql_finds_nothing()
 
-    def test_a_second_pipeline_is_refused_and_a_killed_one_is_repaired(self):
+    def test_two_pipelines_share_the_work_without_doubles(self):
+        connections = [add_session(ended_minutes_ago=60 + n)[1] for n in range(12)]
+        workers = [start_pipeline("--once", ANALYTICS_BATCH_SIZE="1") for _ in range(2)]
+        outputs = [worker.communicate(timeout=120)[0] for worker in workers]
+        for worker, output in zip(workers, outputs):
+            self.assertEqual(worker.returncode, 0, output)
+
+        rounds = test_db.execute(
+            "SELECT status, sessions FROM pipeline_rounds"
+        ).fetchall()
+        self.assertEqual([row["status"] for row in rounds], ["ok", "ok"])
+        self.assertEqual(sum(row["sessions"] for row in rounds), 12)  # none twice
+        self.assertTrue(all(outcome_of(connection) for connection in connections))
+        self.assert_check_sql_finds_nothing()
+
+    def test_a_picked_up_session_is_left_to_its_pipeline(self):
+        add_session(ended_minutes_ago=70)
+        add_session(ended_minutes_ago=60)
+        with db.connect() as first:
+            round_id = store.start_round(first)
+            ready = read.find_ready_sessions(first, limit=1)
+            batch = store.pick_sessions(first, ready, round_id)
+            first.commit()
+            self.assertEqual(len(batch), 1)
+
+            self.assertEqual(run_round(), 1)  # the other session only
+            self.assertEqual(run_round(), 0)
+            self.assertEqual(count("client_connection_summary"), 1)
+
+            self.assertEqual(pipeline.classify_batch(first, batch, round_id)[0], 1)
+            first.commit()
+        self.assertEqual(count("client_connection_summary"), 2)
+        self.assert_check_sql_finds_nothing()
+
+    def test_a_killed_pipeline_s_sessions_are_taken_over_after_the_timeout(self):
         session, connection = add_session()
         run_round()
+        saved = test_db.execute(
+            "SELECT event_count, processed_at FROM processed_sessions"
+        ).fetchone()
         add_events([make_event(session, connection, 65, **WEBRTC_FAILED)])
-        statuses = lambda: [
-            row["status"]
-            for row in test_db.execute(
-                "SELECT status FROM pipeline_rounds ORDER BY started_at"
-            )
-        ]
         with psycopg.connect(
             host=config.DB_HOST,
             port=config.DB_PORT,
             user=config.DB_USER,
             dbname=DERIVED,
         ) as blocker:
-            blocker.execute(
-                "UPDATE processed_sessions SET closed_by = closed_by"
-            )  # the first pipeline now has to wait when it saves
-            first = start_pipeline("--once")
+            # The pipeline picks the session up, then has to wait when it reads the user agents.
+            blocker.execute(f"UPDATE {CONNECTIONS} SET user_agent = user_agent")
+            killed = start_pipeline("--once")
             try:
-                wait_until(lambda: statuses() == ["ok", "running"])
-                second = start_pipeline("--once")
-                self.addCleanup(second.kill)
-                output = second.communicate(timeout=60)[0]
-                self.assertIn("Another pipeline is running", output)
-                self.assertEqual(
-                    (second.returncode, statuses()), (1, ["ok", "running"])
-                )  # the first round is not marked as failed
+                wait_until(
+                    lambda: test_db.execute(
+                        "SELECT processed_at < picked_up_at AS picked FROM processed_sessions"
+                    ).fetchone()["picked"]
+                )
             finally:
-                first.kill()
-                first.communicate()
+                killed.kill()
+                killed.communicate()
             blocker.rollback()
-        self.assertEqual(outcome_of(connection)["error_count"], 0)
-        third = start_pipeline("--once")
-        output = third.communicate(timeout=60)[0]
+
+        # Picked up, not saved: the earlier save is still there.
         self.assertEqual(
-            (third.returncode, statuses()), (0, ["ok", "failed", "ok"]), output
+            test_db.execute(
+                "SELECT event_count, processed_at FROM processed_sessions"
+            ).fetchone(),
+            saved,
         )
+        self.assertEqual(run_round(), 0)  # still picked up by the killed one
+        self.assertEqual(outcome_of(connection)["error_count"], 0)
+        let_pickups_run_out()
+        self.assertEqual(run_round(), 1)
+        self.assertEqual(round_statuses(), ["ok", "running", "ok", "ok"])
         self.assertEqual(outcome_of(connection)["error_count"], 1)
         self.assert_check_sql_finds_nothing()
 
-    def test_a_lost_lock_stops_the_round_before_the_next_batch(self):
-        add_session()
-        add_session()
-        classify_batch = pipeline.classify_batch
-        lock_conn = db.connect()
-        store.hold_lock(lock_conn)
+    # Also what happens when a batch takes longer than ANALYTICS_CLAIM_TIMEOUT_MINUTES.
+    def test_a_pipeline_that_lost_its_sessions_saves_nothing(self):
+        _, connection = add_session()
+        with db.connect() as slow:
+            round_id = store.start_round(slow)
+            batch = store.pick_sessions(slow, read.find_ready_sessions(slow), round_id)
+            slow.commit()
 
-        def lose_the_lock_after_the_batch(*arguments):
-            result = classify_batch(*arguments)
-            lock_conn.close()
-            return result
+            let_pickups_run_out()
+            self.assertEqual(run_round(), 1)  # another pipeline took it over
+            test_db.execute("DELETE FROM client_connection_summary WHERE true")
+
+            self.assertEqual(pipeline.classify_batch(slow, batch, round_id), (0, 0, 0))
+            slow.commit()
+            store.release_sessions(slow, batch, round_id)  # nor can it give them back
+            slow.commit()
+        self.assertIsNone(outcome_of(connection))  # the slow one wrote nothing
+        row = test_db.execute(
+            "SELECT round_id, picked_up_at, processed_at FROM processed_sessions"
+        ).fetchone()
+        self.assertNotEqual(row["round_id"], round_id)
+        self.assertGreater(row["processed_at"], row["picked_up_at"])
+
+    def test_older_rules_never_replace_results_of_newer_rules(self):
+        session, connection = add_session()
+        with mock.patch.object(rules, "RULES_VERSION", rules.RULES_VERSION + 1):
+            self.assertEqual(run_round(), 1)
+        add_events([make_event(session, connection, 65, **WEBRTC_FAILED)])
+
+        self.assertEqual(run_round(full=True), 0)
+        with db.connect() as conn:
+            round_id = store.start_round(conn)
+            found = read.ReadySession(
+                session, datetime.now(timezone.utc), 99, "inactive"
+            )
+            self.assertEqual(store.pick_sessions(conn, [found], round_id), [])
+        self.assertEqual(outcome_of(connection)["error_count"], 0)
+
+    def test_a_failed_batch_gives_its_new_sessions_back(self):
+        add_session()
+
+        def fail(*arguments):
+            raise RuntimeError("test failure")
 
         with (
-            db.connect() as conn,
-            mock.patch.object(config, "BATCH_SIZE", 1),
-            mock.patch.object(
-                pipeline, "classify_batch", lose_the_lock_after_the_batch
-            ),
-            self.assertRaises(psycopg.OperationalError),
+            mock.patch.object(pipeline, "classify_batch", fail),
+            self.assertRaises(RuntimeError),
         ):
-            pipeline.run_one_round(conn, lock_conn, None, False)
+            run_round()
+        row = test_db.execute(
+            "SELECT picked_up_at, processed_at FROM processed_sessions"
+        ).fetchone()
         self.assertEqual(
-            test_db.execute("SELECT status, sessions FROM pipeline_rounds").fetchall(),
-            [{"status": "failed", "sessions": 1}],
-        )
-        self.assertEqual((run_round(), count("client_outcomes")), (1, 2))
+            row, {"picked_up_at": None, "processed_at": None}
+        )  # given back
+        self.assertEqual(run_round(), 1)
         self.assert_check_sql_finds_nothing()
+
+    def test_a_given_back_session_is_found_even_behind_the_lookback(self):
+        _, old_connection = add_session(ended_minutes_ago=60 * 72)
+        with db.connect() as failed:
+            round_id = store.start_round(failed)
+            batch = store.pick_sessions(
+                failed, read.find_ready_sessions(failed, limit=1), round_id
+            )
+            failed.commit()
+            add_session()
+            self.assertEqual(run_round(), 1)  # the newer session moves the lookback
+            store.release_sessions(failed, batch, round_id)
+            failed.commit()
+
+        self.assertEqual(run_round(), 1)  # a normal round, not a full check
+        self.assertIsNotNone(outcome_of(old_connection))
+        self.assert_check_sql_finds_nothing()
+
+    def test_just_check_fails_when_a_result_is_wrong(self):
+        add_session()
+        run_round()
+        with db.connect() as conn:
+            status.run_check(conn)
+        test_db.execute("UPDATE client_connection_summary SET reconnect_count = 7")
+        with db.connect() as conn, self.assertRaisesRegex(
+            SystemExit, "reconnect_count_wrong"
+        ):
+            status.run_check(conn)
 
     def test_the_first_error_is_kept_when_the_connection_is_lost_too(self):
         add_session()
@@ -516,16 +625,11 @@ class PipelineOnADatabase(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "the real problem"),
         ):
             run_round()
+        self.assertEqual(run_round(), 0)  # could not give the session back
+        let_pickups_run_out()
         self.assertEqual(run_round(), 1)
-        self.assertEqual(
-            [
-                row["status"]
-                for row in test_db.execute(
-                    "SELECT status FROM pipeline_rounds ORDER BY started_at"
-                )
-            ],
-            ["failed", "ok"],
-        )
+        # The lost connection could not mark its round failed, so it stays "running".
+        self.assertEqual(round_statuses(), ["running", "ok", "ok"])
 
     def test_ctrl_c_stops_the_continuous_run_when_the_connection_is_lost_too(self):
         add_session()
@@ -641,7 +745,9 @@ class PipelineOnADatabase(unittest.TestCase):
                 ]
             )
         run_round()
-        self.assertEqual((count("client_outcomes"), count("client_events")), (1, 1))
+        self.assertEqual(
+            (count("client_connection_summary"), count("client_events")), (1, 1)
+        )
         numbers = self.assert_check_sql_finds_nothing()
         self.assertEqual(
             (numbers["too_short_left_out"], numbers["too_short_with_errors"]), (3, 2)
@@ -741,7 +847,7 @@ class PipelineOnADatabase(unittest.TestCase):
             add_events(events[start : start + 3000])
         add_events([make_event(session, None, 60, "session_ended")])
         run_round()
-        self.assertEqual(count("client_outcomes"), len(events) // 3)
+        self.assertEqual(count("client_connection_summary"), len(events) // 3)
         self.assert_check_sql_finds_nothing()
 
     # 20,000 events in one session. The largest real one so far has 9,271.
