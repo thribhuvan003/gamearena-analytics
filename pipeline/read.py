@@ -1,11 +1,10 @@
-"""Find the sessions that are ready, and read their events and user agents.
-
-Called by __main__.py (each round) and status.py. Only reads the raw telemetry.
-
-"Now" is the database's clock, so the last sessions are classified too when no new
-telemetry arrives. An event with a later date (a wrong clock) is left out until that
-time. It cannot keep a session open or become its end.
-"""
+# Find the sessions that are ready, and read their events and user agents.
+#
+# Called by __main__.py (each round) and status.py. Only reads the raw telemetry.
+#
+# "Now" is the database's clock, so the last sessions are classified too when no new
+# telemetry arrives. An event with a later date (a wrong clock) is left out until that
+# time. It cannot keep a session open or become its end.
 
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
@@ -106,13 +105,12 @@ WHERE session_id = ANY(%(ids)s::UUID[])
 """
 
 
+# Find new or changed sessions that are ready to classify, oldest first.
+#
+# A normal round looks at sessions with events up to LOOKBACK_HOURS before the
+# newest processed event. full = a full check of every session, which also finds
+# events that arrived later than that.
 def find_ready_sessions(conn, limit=None, full=False):
-    """Find new or changed sessions that are ready to classify, oldest first.
-
-    A normal round looks at sessions with events up to LOOKBACK_HOURS before the
-    newest processed event. full = a full check of every session, which also finds
-    events that arrived later than that.
-    """
     last_processed_at = conn.execute(LAST_PROCESSED_SQL).fetchone()[0]
     if full or last_processed_at is None:
         since = BEGINNING
@@ -133,8 +131,8 @@ def find_ready_sessions(conn, limit=None, full=False):
     return [ReadySession(*row) for row in conn.execute(sql, parameters)]
 
 
+# Return {session_id: its events in time order}. An event is a dict.
 def read_events(conn, session_ids):
-    """Return {session_id: its events in time order}. An event is a dict."""
     events_by_session = {session_id: [] for session_id in session_ids}
 
     with conn.cursor(row_factory=dict_row) as cursor:
@@ -144,7 +142,7 @@ def read_events(conn, session_ids):
     return events_by_session
 
 
+# Return {connection_id: user agent} for the connections of these sessions.
 def read_user_agents(conn, session_ids):
-    """Return {connection_id: user agent} for the connections of these sessions."""
     rows = conn.execute(USER_AGENTS_SQL, {"ids": session_ids}).fetchall()
     return dict(rows)

@@ -1,21 +1,19 @@
-"""Turn one session's events into client_events rows and client_outcomes rows.
-
-Called by __main__.classify_batch. No database. A session can have several client
-connections; each is judged only by its own events, using rules.py and useragent.py.
-"""
+# Turn one session's events into client_events rows and client_outcomes rows.
+#
+# Called by __main__.classify_batch. No database. A session can have several client
+# connections; each is judged only by its own events, using rules.py and useragent.py.
 
 from datetime import timedelta
 
 from pipeline import rules, useragent
 
 
+# Classify each client connection of one session independently.
+#
+# events: the session's events in time order.
+# user_agents: {connection_id: user agent}.
+# Returns the rows for client_events and the rows for client_outcomes.
 def classify_session(events, user_agents):
-    """Classify each client connection of one session independently.
-
-    events: the session's events in time order.
-    user_agents: {connection_id: user agent}.
-    Returns the rows for client_events and the rows for client_outcomes.
-    """
     events_by_connection = {}
     for event in events:
         # The role says whose connection it is. The source, which can be the client,
@@ -54,14 +52,13 @@ def classify_session(events, user_agents):
     return client_events, connections
 
 
+# Return the connect, ICE gathering, first video and disconnect times.
+#
+# A missing milestone (None) means that the event was not logged.
 def find_milestones(connection_id, events):
-    """Return the connect, ICE gathering, first video and disconnect times.
 
-    A missing milestone (None) means that the event was not logged.
-    """
-
+    # Return the times of the events with this name, and this source if given.
     def times_of(name, source=None):
-        """Return the times of the events with this name, and this source if given."""
         return [
             event["recorded_at"]
             for event in events
@@ -90,11 +87,10 @@ def find_milestones(connection_id, events):
     }
 
 
+# Return the last disconnect that was not followed by another connect.
+#
+# None when there is none, because then the real end was not logged.
 def find_final_disconnect(connect_times, disconnect_times):
-    """Return the last disconnect that was not followed by another connect.
-
-    None when there is none, because then the real end was not logged.
-    """
     if not disconnect_times:
         return None
 
@@ -105,8 +101,8 @@ def find_final_disconnect(connect_times, disconnect_times):
     return last_disconnect
 
 
+# Check whether it lasted SHORT_CONNECTION_SECONDS (2 s) or less.
 def is_short_connection(connection):
-    """Check whether it lasted SHORT_CONNECTION_SECONDS (2 s) or less."""
     connected_at = connection["connected_at"]
     disconnected_at = connection["disconnected_at"]
     if connected_at is None or disconnected_at is None:
@@ -116,8 +112,8 @@ def is_short_connection(connection):
     return duration <= timedelta(seconds=rules.SHORT_CONNECTION_SECONDS)
 
 
+# Return the client_events row of an event, or None for plain information.
 def build_event_row(event):
-    """Return the client_events row of an event, or None for plain information."""
     classification = rules.classify_event(event)
     if classification.kind == "info":
         return None
@@ -138,11 +134,10 @@ def build_event_row(event):
     }
 
 
+# Return the error columns of one connection.
+#
+# error_rows: its errors in time order, also those logged after the disconnect.
 def summarize_errors(error_rows):
-    """Return the error columns of one connection.
-
-    error_rows: its errors in time order, also those logged after the disconnect.
-    """
     if not error_rows:
         return {
             "has_errors": False,
@@ -174,15 +169,15 @@ def summarize_errors(error_rows):
     }
 
 
+# Return the error's category, or "<family>_error" when no rule names it.
 def error_name(row):
-    """Return the error's category, or "<family>_error" when no rule names it."""
     if row["category"] == rules.UNCATEGORIZED:
         return f"{row['event_family']}_error"
     return row["category"]
 
 
+# Check whether connect, first video and disconnect were logged in that order.
 def is_lifecycle_complete(connection):
-    """Check whether connect, first video and disconnect were logged in that order."""
     connected_at = connection["connected_at"]
     video_at = connection["video_at"]
     disconnected_at = connection["disconnected_at"]
@@ -192,8 +187,8 @@ def is_lifecycle_complete(connection):
     return connected_at <= video_at <= disconnected_at
 
 
+# Return one of the five outcomes, from video, errors and a complete lifecycle.
 def decide_outcome(connection):
-    """Return one of the five outcomes, from video, errors and a complete lifecycle."""
     if connection["video_at"] is None:
         if connection["has_errors"]:
             return "no_video_with_errors"
