@@ -570,7 +570,7 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assert_check_sql_finds_nothing()
 
     def test_read_access_to_the_raw_telemetry_is_enough(self):
-        """The grants are the ones in the README."""
+        """The grants are the ones in docs/deployment.md."""
         _, connection = add_session()
         test_db.execute(f"CREATE USER {RESTRICTED_USER}")
         test_db.execute(
