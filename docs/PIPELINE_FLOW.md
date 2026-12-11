@@ -2,18 +2,18 @@
 
 **READ → SEPARATE → TAG → SUMMARISE → SAVE**
 
-## 1. One view of the pipeline
+## 1. The whole flow
 
 ~~~mermaid
 flowchart TD
-    A["RAW EVENTS<br/>session_telemetry_events"] --> C["Find sessions to process"]
-    B["USER AGENTS<br/>session_client_connections"] --> D["Read connection details"]
+    A["Raw events<br/>session_telemetry_events"] --> C["Find ready sessions"]
+    B["User agents<br/>session_client_connections"] --> D["Read connection details"]
     C --> E["Read events by session_id"]
     E --> F["Keep role = client<br/>Group by connection_id"]
     D --> G["Classify each connection"]
     F --> G
     G --> H["Classified event rows"]
-    G --> I["Connection summary"]
+    G --> I["One connection summary"]
     H --> J[("client_events")]
     I --> K[("client_connection_summary")]
     C --> L[("processed_sessions")]
@@ -22,104 +22,118 @@ flowchart TD
     K --> O
 ~~~
 
-## 2. How sessions, connections and events fit together
+## 2. Session → connection → events
 
 ~~~mermaid
 flowchart TD
     S["SESSION S1"] --> C1["CONNECTION C1"]
     S --> C2["CONNECTION C2"]
-    C1 --> E1["Event E1"]
-    C1 --> E2["Event E2"]
-    C2 --> E3["Event E3"]
-    C2 --> E4["Event E4"]
+    C1 --> E1["E1"]
+    C1 --> E2["E2"]
+    C2 --> E3["E3"]
+    C2 --> E4["E4"]
 ~~~
 
 | Field | Means |
 |---|---|
-| `session_id` | The whole session |
-| `connection_id` | One client connection inside the session |
-| `id` | One individual event |
-| `role` | Whose connection the event belongs to |
-| `source` | Which component logged it: client, host or system |
+| `session_id` | Whole session |
+| `connection_id` | One client connection |
+| `id` | One event |
+| `role` / `source` | Whose connection / who logged it |
 
-**Read rule:** group raw events by session; inside each session, keep `role = client` with a `connection_id`; then process each connection separately.
+**Split rule:** group by session → keep `role = client` with a `connection_id` → group by connection. Each connection is classified separately.
 
-## 3. Four processing cards
+## 3. Four cards: what the pipeline does
 
-| **1 — FIND & READ** | **2 — SPLIT** |
+| **READ** | **SPLIT** |
 |---|---|
-| Read raw events and user agents. A session is ready 10 minutes after `session_ended`, or after 2 hours without new events. Changed sessions and older rule versions are checked again. | One session can have many client connections. Group its client events by `connection_id`; never mix two clients' events. |
-| **3 — TAG EVENTS** | **4 — BUILD SUMMARY** |
-| Check `RULES` in order; first match wins. Assign kind, family and category. Generate a signature for reporting. Skip plain `info` events. | Calculate connection times, reconnect count, error summary, device / OS / browser and one outcome. |
+| Reads raw events and user agents. Session is ready 10 min after `session_ended`, or after 2 hours without events. | Separates each session's client events by `connection_id`. Events from different clients are never mixed. |
+| **TAG** | **SUMMARISE** |
+| First matching rule in `RULES` wins. Adds kind, family, category and signature. Plain `info` events are skipped. | Calculates connection times, reconnects, errors, device details and one outcome. |
 
-## 4. How tagging works
+## 4. Event tags
 
 ~~~mermaid
-flowchart TD
-    A["Raw event"] --> B["Try RULES in order"]
-    B --> C{"Rule matched?"}
-    C -->|Yes| D["Use rule tags"]
-    C -->|No| E["Fallback: state, event name, log level"]
-    D --> F["Build signature"]
-    E --> F
-    F --> G["Save error / warning / activity"]
+flowchart LR
+    A["Raw event"] --> B["Match RULES<br/>in order"]
+    B --> C["kind"]
+    B --> D["event_family"]
+    B --> E["category"]
+    B --> F["signature"]
+    C --> G["Save unless info"]
+    D --> G
+    E --> G
+    F --> G
 ~~~
 
-| Tag | Answers |
+| Tag | Meaning |
 |---|---|
-| `kind` | How to treat it: error, warning or activity |
-| `event_family` | Which area: WebRTC, WebSocket, media or uncategorized |
-| `category` | Which specific condition matched |
-| `signature` | Which event messages should be grouped in reports |
+| `kind` | error / warning / activity |
+| `event_family` | WebRTC / WebSocket / media / uncategorized |
+| `category` | Specific matched condition |
+| `signature` | Reporting label used to group similar messages |
 
 **Example:** `ice.candidate.error` → `warning` · `webrtc` · `ice_candidate_error`.
 
-**Signature is not an ID or a connection link.** It is a repeatable text label: app reports use their error code; other events use the code and masked message, or event name / state / code if there is no message. The original event row and connection ID remain separate.
+**Signature is not an ID.** App failure reports use their error code; other events use code + masked message, or event / state / code if there is no message. Original event rows and connection IDs stay separate.
 
-## 5. What gets stored?
-
-| Table | One row represents… |
-|---|---|
-| `client_events` | One retained classified event (error, warning or activity) |
-| `client_connection_summary` | One included client connection |
-| `processed_sessions` | One session's saved state and processing owner |
-| `pipeline_rounds` | One pipeline execution round |
-
-**Connection summary contains:** connect / ICE / first-decode / disconnect times · reconnect count · error count and selected error type · error sequence · device / OS / browser · outcome.
-
-The five outcomes:
-
-- `no_video_with_errors`
-- `no_video_without_errors`
-- `video_with_errors`
-- `completed_without_errors`
-- `video_incomplete_without_errors`
-
-`error_type` is a reporting priority, not a proven root cause. Reconnect does not prove video recovered. Only the first video decode is recorded. Connections of 2 seconds or less are excluded when both connect and disconnect times are known.
-
-## 6. How saving stays safe
+## 5. One connection → one summary
 
 ~~~mermaid
 flowchart TD
-    A["Claim session<br/>record round_id"] --> B["Read + classify"]
-    B --> C{"This round still owns it?"}
+    A["Events for C1"] --> B["Connect / ICE / first decode / disconnect"]
+    B --> C["Reconnect count + error summary"]
+    C --> D["Device / OS / browser"]
+    D --> E["Choose outcome"]
+    E --> F["One summary row for C1"]
+~~~
+
+**Five outcomes:** `no_video_with_errors` · `no_video_without_errors` · `video_with_errors` · `completed_without_errors` · `video_incomplete_without_errors`.
+
+The summary also stores the first error, selected error type and error sequence. **Error type is a reporting priority, not a proven cause.** Reconnect does not prove video recovered; only the first decode is recorded.
+
+## 6. Where results are saved
+
+| Table | One row means… |
+|---|---|
+| `client_events` | One retained classified event |
+| `client_connection_summary` | One included client connection |
+| `processed_sessions` | One session's saved state / processing owner |
+| `pipeline_rounds` | One pipeline round |
+
+~~~mermaid
+flowchart TD
+    R["pipeline_rounds<br/>round_id"] -->|round_id| P["processed_sessions<br/>session_id"]
+    P -->|session_id| S["client_connection_summary"]
+    P -->|session_id| E["client_events"]
+    S -->|connection_id| E
+~~~
+
+These are logical ID links, not declared foreign-key constraints.
+
+## 7. How saving stays safe
+
+~~~mermaid
+flowchart TD
+    A["Claim session<br/>round_id"] --> B["Read + classify"]
+    B --> C{"Still this round's session?"}
     C -->|Yes| D["Replace old event + summary rows"]
-    D --> E["Save new rows + processed state"]
+    D --> E["Save new rows"]
     E --> F["Commit together"]
     C -->|No| G["Do not overwrite"]
     B -->|Failure| H["Rollback + release claim"]
-    H --> I["If worker disappeared,<br/>claim can expire and be retried"]
+    H --> I["Claim expires if worker is gone<br/>another round can retry"]
 ~~~
 
-- Only the round that still owns the session can save it.
-- Old and new derived rows change in one transaction; readers do not see a half-replaced result.
-- Failed work is rolled back and released, or becomes available after the claim timeout.
+- Only the current owner can save a session.
+- Old rows are replaced with new rows in one transaction.
+- Failed work is rolled back and released, or retried after the claim timeout.
 - Older `RULES_VERSION` results cannot overwrite newer ones.
 
-## 7. What the data cannot tell us
+## 8. What the data cannot tell us
 
-- **Video recovery:** only the first decode is recorded, not later stops or recoveries.
-- **Unlogged failures:** no recorded error does not prove the user had no problem.
-- **Invisible raw edits:** changing an old event without changing event count or newest timestamp is not caught by the normal incremental check; a full check/rebuild is needed.
+- **Video recovery:** only the first decode is recorded.
+- **Unlogged failures:** no recorded error does not prove there was no problem.
+- **Raw event edits:** an edit that leaves event count and newest timestamp unchanged needs a full rebuild to be picked up.
 
-**Code map:** `read.py` reads · `classify.py` separates and summarises · `rules.py` tags · `store.py` saves · `setup.sql` defines tables · `check.sql` validates.
+**Code map:** `read.py` reads · `classify.py` separates / summarises · `rules.py` tags · `store.py` saves · `setup.sql` defines tables · `check.sql` validates.
