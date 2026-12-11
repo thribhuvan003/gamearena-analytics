@@ -90,7 +90,7 @@ flowchart TD
 
 **Five outcomes:** `no_video_with_errors` · `no_video_without_errors` · `video_with_errors` · `completed_without_errors` · `video_incomplete_without_errors`.
 
-The summary also stores the first error, selected error type and error sequence. **Error type is a reporting priority, not a proven cause.** Reconnect does not prove video recovered; only the first decode is recorded.
+The summary stores error count, first error, selected error type and error sequence. Connections of 2 seconds or less are skipped when both connect and disconnect times are known; their event rows are skipped too. **Error type is a reporting priority, not a proven cause.** Reconnect does not prove video recovered; only the first decode is recorded.
 
 ## 6. Where results are saved
 
