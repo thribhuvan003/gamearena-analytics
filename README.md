@@ -118,3 +118,4 @@ just typecheck
 - [Deployment](docs/deployment.md): running on a server
 - [Troubleshooting](docs/troubleshooting.md): common errors
 - [Limitations](docs/limitations.md): what the telemetry cannot show
+- [Pipeline flow](docs/PIPELINE_FLOW.md): how telemetry is read, classified, summarised and stored
