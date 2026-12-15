@@ -3,10 +3,12 @@
 // connected -> decoded -> disconnected lifecycle; compared with the outcomes and their lists. (2) Every number on the page equals the list
 // it opens (paged to the end, no duplicates), its link reopens the same list, the outcomes add up, on each side the union of the
 // family lists is exactly the connections with errors, in each family the union of its common errors is exactly the family, and each
-// device / OS / browser distribution adds up to the total, with its error counts and errors matching their lists. The error rules themselves are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
+// device / OS / browser distribution adds up to the total, with its error counts and errors matching their lists. The error rules themselves are re-derived in SQL by database/check.sql.
+// (3) /stats (local preview): every number equals its list, each split adds up, and "with client stats" matches the raw stats table; the snapshot's own
+// numbers are re-derived in SQL by proposals/stats_rules/sql/run_verify.sh. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getTypeDetail, GROUP_DIMS, listCohort, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type ErrorType, type Range } from "./queries.ts";
+import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDurations, getErrors, getFamilies, getGroups, getLatencyBins, getOverview, getStatsGroups, getStatsPreview, getStatsWeeks, getTypeDetail, statsPreviewExists, GROUP_DIMS, listCohort, OUTCOMES, PAGE_SIZE, STATS_FACTS, STEPS, type Cohort, type ErrorType, type Range } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 
 // The raw telemetry (its own connection, nothing through the pipeline) and the derived database (only for which sessions were classified).
@@ -130,6 +132,7 @@ async function verifyRange(range: Range) {   // Every number on the page for one
   }
 
   await verifySummary(range, overview.total, anyErrors, ind);
+  await verifyStats(range, lists);
 
   console.log(`Total ${overview.total} · clean ${overview.completed_without_errors} · video with errors ${overview.video_with_errors} · no video with errors ${overview.no_video_with_errors} · ${families.length} family rows, ${errors.length} error rows`);
 }
@@ -179,6 +182,62 @@ async function verifySummary(range: Range, total: string, anyErrors: Set<string>
       for (const { name, errors } of rows) await sameCount(range, { kind: "type", type, group: { dim, name } }, errors[type], `${type} ${dim} ${name}`);
     }
   }
+}
+
+async function verifyStats(range: Range, outcomes: Record<string, Set<string>>) {   // The numbers of /stats: each equals its list, the splits add up, and "with client stats" matches the raw stats table
+  if (!(await statsPreviewExists())) {
+    console.log("  (no stats preview database: /stats not checked)");
+    return;
+  }
+  const stats = await getStatsPreview(range);
+  if (stats.inSnapshot === 0) {
+    console.log("  (no stats snapshot in this range: /stats not checked)");
+    return;
+  }
+  const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
+  const ids: Record<string, Set<string>> = {};
+  for (const fact of STATS_FACTS) ids[fact] = await drillDown(range, { kind: "stats", fact }, stats.facts[fact], `stats ${fact}`);
+  const f = stats.facts;
+  check("stats: with + without client stats = connections in the snapshot", f.with_stats + f.no_stats, stats.inSnapshot);
+  check("stats: FPS statuses add up to with client stats", f.fps_missing + f.fps_no_video + f.fps_insufficient + f.fps_judged, f.with_stats);
+  check("stats: affected + not affected = judged", f.fps_affected + f.fps_not_affected, f.fps_judged);
+  check("stats: never above 32 inside judged", [...ids.fps_max32].filter((id) => !ids.fps_judged.has(id)).length, 0);
+  check("stats: never above 32 and affected inside both", [...ids.fps_max32_affected].filter((id) => !ids.fps_max32.has(id) || !ids.fps_affected.has(id)).length, 0);
+  check("stats: no video only on connections without first decode", [...ids.fps_no_video].filter((id) => !outcomes.no_video_with_errors.has(id) && !outcomes.no_video_without_errors.has(id)).length, 0);
+  for (const [band, counts] of Object.entries(stats.bands) as [keyof typeof stats.bands, { judged: number; affected: number }][]) {
+    await sameCount(range, { kind: "stats", fact: "fps_judged", band }, counts.judged, `stats judged ${band}`);
+    await sameCount(range, { kind: "stats", fact: "fps_affected", band }, counts.affected, `stats affected ${band}`);
+  }
+  check("stats: bands add up to judged", stats.bands.short.judged + stats.bands.long.judged, f.fps_judged);
+  check("stats: bands add up to affected", stats.bands.short.affected + stats.bands.long.affected, f.fps_affected);
+
+  const groups = await getStatsGroups(range);
+  for (const dim of AGENT_DIMS) {
+    const rows = groups.filter((group) => group.dim === dim);
+    check(`stats ${dim} connections add up`, sum(rows.map((row) => row.connections)), stats.total);
+    check(`stats ${dim} judged add up`, sum(rows.map((row) => row.judged)), f.fps_judged);
+    check(`stats ${dim} affected add up`, sum(rows.map((row) => row.affected)), f.fps_affected);
+    for (const row of rows) {
+      await sameCount(range, { kind: "stats", fact: "fps_judged", dim, group: row.grp }, row.judged, `stats ${dim} ${row.grp} judged`);
+      await sameCount(range, { kind: "stats", fact: "fps_affected", dim, group: row.grp }, row.affected, `stats ${dim} ${row.grp} affected`);
+    }
+  }
+  const weeks = await getStatsWeeks(range);
+  check("stats weeks: connections add up", sum(weeks.map((week) => week.connections)), stats.total);
+  check("stats weeks: judged add up", sum(weeks.map((week) => week.judged)), f.fps_judged);
+  for (const week of weeks) {
+    await sameCount(range, { kind: "stats", fact: "fps_judged", week: week.week }, week.judged, `stats week ${week.week} judged`);
+    await sameCount(range, { kind: "stats", fact: "fps_affected", week: week.week }, week.affected, `stats week ${week.week} affected`);
+  }
+  const latency = await getLatencyBins(range);
+  check("stats latency bins add up to connections with latency", sum(latency.map((row) => row.connections)), f.with_stats - f.latency_missing);
+
+  // Independent: the connections with client stats rows, straight from the raw stats table (in the same database as the raw events).
+  const { rows } = await raw.query<{ id: string }>(`SELECT DISTINCT connection_id::STRING AS id FROM public.session_telemetry_stats WHERE source::STRING = 'client' AND connection_id IS NOT NULL`);
+  const rawIds = new Set(rows.map((row) => row.id));
+  const inSnapshot = new Set([...ids.with_stats, ...ids.no_stats]);
+  same("stats: with client stats vs raw", ids.with_stats, new Set([...inSnapshot].filter((id) => rawIds.has(id))));
+  console.log(`Stats: ${f.with_stats} with client stats, ${f.fps_judged} judged on FPS, ${f.fps_affected} low FPS`);
 }
 
 async function main() {   // Runs the checks for all data, its last ten days and an empty range, then exits with the result
