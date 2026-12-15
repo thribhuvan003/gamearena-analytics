@@ -54,6 +54,11 @@ class SummaryTest(unittest.TestCase):
         gap = summarize_stats([bucket(0, fps=[10, 10]), bucket(10_000, fps=[10, 10, 10])], connection())
         self.assertEqual((gap["longest_low_fps_run"], gap["low_fps_count"]), (3, 5))
 
+    def test_latency_median_skips_nulls_and_readings_outside_the_window(self):
+        rows = [bucket(0, latency=[900, 10, None, 30, 20, 40, 900])]
+        self.assertEqual(summarize_stats(rows, connection(1000, 5000))["latency_median"], 25)
+        self.assertIsNone(summarize_stats(rows, connection(None))["latency_median"])
+
     def test_gap_count_uses_every_client_reading_time(self):
         rows = [bucket(0, latency=[5, 5]), bucket(4000, fps=[60]), bucket(6000, fps=[60])]
         self.assertEqual(summarize_stats(rows, connection(None))["gap_count"], 1)

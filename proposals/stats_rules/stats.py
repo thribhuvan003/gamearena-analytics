@@ -1,5 +1,6 @@
-# Each connection's stats numbers (counts and sums) from its client readings, written by snapshot.py.
+# Each connection's stats numbers (counts, sums, and latency and jitter medians) from its client readings, written by snapshot.py.
 
+import statistics
 from datetime import datetime, timedelta, timezone
 
 from psycopg.rows import dict_row
@@ -10,6 +11,8 @@ LOW_FPS = 30
 # A longer gap between readings means no stats for a while, so a run of low FPS stops there.
 MAX_GAP_MS = 2000
 METRICS = ("fps", "latency", "jitter", "bitrate")
+# A median, because a few readings in the hundred thousands would swamp a connection's mean.
+MEDIANS = ("latency", "jitter")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 POPULATION_SQL = """
@@ -84,6 +87,7 @@ def summarize_stats(stats_rows, connection):
     for metric, by_ts in readings.items():
         # Readings are counted, not timed: 99.6% of gaps are 0.9-1.1 s, so one reading is about a second.
         count = total = low = run = longest = 0
+        values = []
         previous_ts = None
         for ts in window:
             if ts not in by_ts:
@@ -91,6 +95,7 @@ def summarize_stats(stats_rows, connection):
             value = by_ts[ts]
             if value is not None:
                 count, total = count + 1, total + value
+                values.append(value)
             if metric == "fps":
                 if value is not None and value < LOW_FPS:
                     low += 1
@@ -102,4 +107,6 @@ def summarize_stats(stats_rows, connection):
         summary[f"{metric}_count"], summary[f"{metric}_sum"] = count, float(total)
         if metric == "fps":
             summary["low_fps_count"], summary["longest_low_fps_run"] = low, longest
+        if metric in MEDIANS:
+            summary[f"{metric}_median"] = statistics.median(values) if values else None
     return summary

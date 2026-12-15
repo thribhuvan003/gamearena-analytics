@@ -18,7 +18,10 @@ export type View = {
   grp?: string;
   lasted?: string;
   fact?: string;
-  week?: string;
+  day?: string;
+  device?: string;
+  os?: string;
+  browser?: string;
   page?: number;
   sess?: string;
   conn?: string;
@@ -51,7 +54,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
   const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
   return {
     list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
-    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), fact: text("fact"), week: text("week"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), fact: text("fact"), day: text("day"), device: text("device"), os: text("os"), browser: text("browser"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
 
@@ -111,14 +114,11 @@ function agentCohort(view: View): Cohort | null {   // A device type, OS or brow
   return family && fits(view.sig, 1000) ? { ...cohort, family, signature: view.sig } : null;
 }
 
-function statsCohort(view: View): Cohort | null {   // One number of /stats, optionally in one device type, OS or browser, or one week, or null if a part is invalid
-  const fact = oneOf(view.fact, STATS_FACTS), dim = oneOf(view.dim, AGENT_DIMS);
-  if (!fact || (view.week !== undefined && !realDay(view.week))) return null;
-  if ((view.dim === undefined) !== (view.grp === undefined) || (view.dim !== undefined && (!dim || !view.grp || view.grp.length > 200))) return null;   // reaches SQL only as a parameter
-  const cohort: Cohort = { kind: "stats", fact };
-  if (dim) Object.assign(cohort, { dim, group: view.grp });
-  if (view.week) cohort.week = view.week;
-  return cohort;
+function statsCohort(view: View): Cohort | null {   // One number of /stats, optionally on one day and in one device type, OS and browser, or null if a part is invalid
+  const fact = oneOf(view.fact, STATS_FACTS);
+  const names = [view.device, view.os, view.browser];
+  if (!fact || (view.day !== undefined && !realDay(view.day)) || names.some((name) => name !== undefined && (name.length === 0 || name.length > 200))) return null;   // reaches SQL only as a parameter
+  return { kind: "stats", fact, day: view.day, device: view.device, os: view.os, browser: view.browser };
 }
 
 export function cohortView(cohort: Cohort): View {   // The URL part that opens a cohort's list
@@ -140,7 +140,7 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
     case "agent":
       return { list: "agent", dim: cohort.dim, grp: cohort.group, fam: cohort.family, sig: cohort.signature };
     case "stats":
-      return { list: "stats", fact: cohort.fact, dim: cohort.dim, grp: cohort.group, week: cohort.week };
+      return { list: "stats", fact: cohort.fact, day: cohort.day, device: cohort.device, os: cohort.os, browser: cohort.browser };
   }
 }
 

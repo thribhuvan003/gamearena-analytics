@@ -1,10 +1,14 @@
 // format.ts: turns database values into screen text. Used by every component.
 
 import type { AgentDim, Cohort, ErrorType, Outcome, StatsFact, Step } from "@backend/queries";
-import { ENDS_EARLY_SECONDS, FPS_RANGES, MAX_GAP_SECONDS, MIN_READINGS } from "@backend/stats_limits";
+import { FPS_RANGES, MIN_READINGS } from "@backend/stats_limits";
 
 export function formatNumber(value: string | number): string {   // "6501" -> "6,501"
   return Number(value).toLocaleString("en-US");
+}
+
+export function formatReading(value: number | null): string {   // A stats value with one decimal, "47.3" or "1,204.0"; "—" when there is none
+  return value === null ? "—" : value.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 }
 
 export function percent(part: string | number, whole: string | number): string {   // "88.2%" (one decimal), "<0.1%" or ">99.9%" when rounding would say none or all, "—" when whole is 0
@@ -84,20 +88,14 @@ export const AGENT_TITLES: Record<AgentDim, string> = { device: "Device type", o
 
 // The numbers of /stats (FACT_SQL in backend/queries.ts).
 export const STATS_FACT_LABELS: Record<StatsFact, string> = {
-  with_stats: "With stats",
-  no_stats: "No stats",
-  no_video: "No video recorded",
-  no_fps: "No FPS readings",
-  too_few_fps: `Fewer than ${MIN_READINGS} FPS readings`,
-  measured: "Enough FPS data",
+  with_stats: "Send performance stats",
+  no_stats: "No performance stats",
+  not_judged: `Stats, but under ${MIN_READINGS} s of measured video`,
+  no_video: "Stats, but video never started",
+  measured: `${MIN_READINGS}+ s of measured video`,
   low_fps: "Low FPS (provisional)",
-  latency_measured: "Enough latency data",
-  jitter_measured: "Enough jitter data",
-  bitrate_measured: "Enough bitrate data",
-  gaps: `Gap over ${MAX_GAP_SECONDS} s in stats`,
-  ends_early: `Stats end ${ENDS_EARLY_SECONDS} s+ before disconnect`,
   ...Object.fromEntries(FPS_RANGES.map(({ fact, low, high }) =>
-    [fact, low === undefined ? `Under ${high} FPS` : high === undefined ? `${low}+ FPS, about 60` : `${low} to under ${high} FPS`])),
+    [fact, low === undefined ? `Under ${high} FPS` : high === undefined ? `${low}+ FPS` : `${low} to under ${high} FPS`])),
 };
 
 export function cohortTitle(cohort: Cohort): string {   // The sheet title for a list, e.g. "No video, with errors · WebSocket · ws_error · client websocket read failed: …"
@@ -126,6 +124,6 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       return parts.join(" · ");
     }
     case "stats":
-      return [STATS_FACT_LABELS[cohort.fact], cohort.group, cohort.week && `week of ${formatDay(cohort.week)}`].filter(Boolean).join(" · ");
+      return [STATS_FACT_LABELS[cohort.fact], cohort.device, cohort.os && cohort.browser ? `${cohort.os} · ${cohort.browser}` : cohort.os ?? cohort.browser, cohort.day && formatDay(cohort.day)].filter(Boolean).join(" · ");
   }
 }

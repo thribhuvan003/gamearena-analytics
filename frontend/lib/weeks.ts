@@ -1,4 +1,4 @@
-// weeks.ts: the days and weeks behind Daily errors and the /stats weekly card; every day is in a week, also those without connections, so a gap stays visible.
+// weeks.ts: the days and weeks behind Daily errors and the /stats daily card; every day is in a week, also those without connections, so a gap stays visible.
 
 import type { Range } from "@backend/queries";
 

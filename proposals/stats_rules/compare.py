@@ -13,9 +13,11 @@ CSV = Path(__file__).parent / "results" / "verify.csv"
 COMPARED = [column for column in COLUMNS if column not in ("connection_id", "session_id", "computed_at")]
 
 
-# Counts and times (whole ms) exactly; sums to 1e-6, as SQL adds in another order.
+# Counts and times (whole ms) exactly; sums and medians to 1e-6, as SQL adds in another order. None = no reading.
 def same(column, ours, theirs):
-    return math.isclose(ours, theirs, rel_tol=1e-6) if column.endswith("_sum") else ours == theirs
+    if ours is None or theirs is None or not column.endswith(("_sum", "_median")):
+        return ours == theirs
+    return math.isclose(ours, theirs, rel_tol=1e-6)
 
 
 def main():
@@ -23,7 +25,7 @@ def main():
     with db.connect() as conn:
         python = {row[0]: row[1:] for row in conn.execute(f"SELECT connection_id::STRING, {select} FROM {TABLE}")}
     with open(CSV, encoding="utf-8") as file:
-        sql = {row[0]: [float(value) for value in row[1:]] for row in csv.reader(file) if row}
+        sql = {row[0]: [None if value == "NULL" else float(value) for value in row[1:]] for row in csv.reader(file) if row}
 
     mismatches = [(connection_id, "missing from verify.csv") for connection_id in python.keys() - sql.keys()]
     mismatches += [(connection_id, "missing from the table") for connection_id in sql.keys() - python.keys()]

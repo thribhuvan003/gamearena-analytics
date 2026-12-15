@@ -50,11 +50,27 @@ per AS (
            count(jitter) FILTER (WHERE in_window) AS jitter_count, sum(jitter) FILTER (WHERE in_window) AS jitter_sum,
            count(bitrate) FILTER (WHERE in_window) AS bitrate_count, sum(bitrate) FILTER (WHERE in_window) AS bitrate_sum
     FROM played GROUP BY 1
+),
+-- Medians by rank: the middle value, or the mean of the middle two. Not percentile_cont, which cannot spill to disk.
+median_input AS (
+    SELECT connection_id, 'latency' AS metric, latency AS v FROM played WHERE in_window AND latency IS NOT NULL
+    UNION ALL
+    SELECT connection_id, 'jitter', jitter FROM played WHERE in_window AND jitter IS NOT NULL
+),
+ranked AS (
+    SELECT connection_id, metric, v, row_number() OVER (PARTITION BY connection_id, metric ORDER BY v) AS rn FROM median_input
+),
+sizes AS (SELECT connection_id, metric, count(*) AS n FROM median_input GROUP BY 1, 2),
+medians AS (
+    SELECT connection_id, avg(v) FILTER (WHERE metric = 'latency') AS latency_median, avg(v) FILTER (WHERE metric = 'jitter') AS jitter_median
+    FROM ranked JOIN sizes USING (connection_id, metric)
+    WHERE rn IN ((n + 1) // 2, (n + 2) // 2)
+    GROUP BY 1
 )
 SELECT p.connection_id, p.last_ts, p.gap_count, p.fps_count, coalesce(p.fps_sum, 0)::FLOAT8 AS fps_sum,
        coalesce(f.low_fps_count, 0) AS low_fps_count, coalesce(f.longest_low_fps_run, 0) AS longest_low_fps_run,
-       p.latency_count, coalesce(p.latency_sum, 0)::FLOAT8 AS latency_sum,
-       p.jitter_count, coalesce(p.jitter_sum, 0)::FLOAT8 AS jitter_sum,
+       p.latency_count, coalesce(p.latency_sum, 0)::FLOAT8 AS latency_sum, m.latency_median,
+       p.jitter_count, coalesce(p.jitter_sum, 0)::FLOAT8 AS jitter_sum, m.jitter_median,
        p.bitrate_count, coalesce(p.bitrate_sum, 0)::FLOAT8 AS bitrate_sum
-FROM per p LEFT JOIN fps_runs f USING (connection_id)
+FROM per p LEFT JOIN fps_runs f USING (connection_id) LEFT JOIN medians m USING (connection_id)
 ORDER BY 1;
