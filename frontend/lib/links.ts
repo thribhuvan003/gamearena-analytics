@@ -1,6 +1,6 @@
 // links.ts: the URL holds everything (dates, which list is open, which connection). Used by app/page.tsx, every component that links, and backend/verify.ts.
 
-import { AGENT_DIMS, DURATIONS, ERROR_TYPES, FAMILIES, FPS_BANDS, GROUP_DIMS, OUTCOMES, STATS_FACTS, STEPS, type Cohort, type FpsBand, type Range } from "../../backend/queries.ts";
+import { AGENT_DIMS, DURATIONS, ERROR_TYPES, FAMILIES, GROUP_DIMS, OUTCOMES, STATS_FACTS, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
 
 const LISTS = ["all", "video", "outcome", "step", "errors", "type", "when", "agent", "stats"] as const;
 
@@ -18,7 +18,6 @@ export type View = {
   grp?: string;
   lasted?: string;
   fact?: string;
-  band?: string;
   week?: string;
   page?: number;
   sess?: string;
@@ -52,7 +51,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
   const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
   return {
     list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
-    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), fact: text("fact"), band: text("band"), week: text("week"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), fact: text("fact"), week: text("week"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
 
@@ -112,12 +111,11 @@ function agentCohort(view: View): Cohort | null {   // A device type, OS or brow
   return family && fits(view.sig, 1000) ? { ...cohort, family, signature: view.sig } : null;
 }
 
-function statsCohort(view: View): Cohort | null {   // One number of /stats, optionally one FPS band, device group or week, or null if a part is invalid
-  const fact = oneOf(view.fact, STATS_FACTS), band = oneOf(view.band, Object.keys(FPS_BANDS) as FpsBand[]), dim = oneOf(view.dim, AGENT_DIMS);
-  if (!fact || (view.band !== undefined && !band) || (view.week !== undefined && !realDay(view.week))) return null;
-  if ((view.dim === undefined) !== (view.grp === undefined) || (view.dim !== undefined && (!dim || view.grp!.length === 0 || view.grp!.length > 200))) return null;   // reaches SQL only as a parameter
+function statsCohort(view: View): Cohort | null {   // One number of /stats, optionally in one device type, OS or browser, or one week, or null if a part is invalid
+  const fact = oneOf(view.fact, STATS_FACTS), dim = oneOf(view.dim, AGENT_DIMS);
+  if (!fact || (view.week !== undefined && !realDay(view.week))) return null;
+  if ((view.dim === undefined) !== (view.grp === undefined) || (view.dim !== undefined && (!dim || !view.grp || view.grp.length > 200))) return null;   // reaches SQL only as a parameter
   const cohort: Cohort = { kind: "stats", fact };
-  if (band) cohort.band = band;
   if (dim) Object.assign(cohort, { dim, group: view.grp });
   if (view.week) cohort.week = view.week;
   return cohort;
@@ -142,7 +140,7 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
     case "agent":
       return { list: "agent", dim: cohort.dim, grp: cohort.group, fam: cohort.family, sig: cohort.signature };
     case "stats":
-      return { list: "stats", fact: cohort.fact, band: cohort.band, dim: cohort.dim, grp: cohort.group, week: cohort.week };
+      return { list: "stats", fact: cohort.fact, dim: cohort.dim, grp: cohort.group, week: cohort.week };
   }
 }
 

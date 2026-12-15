@@ -1,6 +1,7 @@
 // format.ts: turns database values into screen text. Used by every component.
 
-import type { AgentDim, Cohort, ErrorType, FpsBand, Outcome, StatsFact, Step } from "@backend/queries";
+import type { AgentDim, Cohort, ErrorType, Outcome, StatsFact, Step } from "@backend/queries";
+import { ENDS_EARLY_SECONDS, FPS_RANGES, MAX_GAP_SECONDS, MIN_READINGS } from "@backend/stats_limits";
 
 export function formatNumber(value: string | number): string {   // "6501" -> "6,501"
   return Number(value).toLocaleString("en-US");
@@ -81,24 +82,23 @@ export const ERROR_LOGGED: Record<ErrorType, string> = {
 // The three user-agent distributions.
 export const AGENT_TITLES: Record<AgentDim, string> = { device: "Device type", os: "Operating system", browser: "Browser" };
 
-// The numbers of /stats (STATS_FACT_SQL in backend/queries.ts).
+// The numbers of /stats (FACT_SQL in backend/queries.ts).
 export const STATS_FACT_LABELS: Record<StatsFact, string> = {
-  with_stats: "With client stats",
-  no_stats: "No client stats",
-  fps_missing: "Client stats, no FPS reading after first decode",
-  latency_missing: "Client stats, no latency reading",
-  fps_no_video: "FPS readings, but no first decode recorded",
-  fps_insufficient: "Fewer than 30 FPS readings after first decode",
-  fps_judged: "Judged on FPS",
-  fps_affected: "Low FPS (provisional rule)",
-  fps_not_affected: "Low-FPS rule not triggered",
-  fps_max32: "Judged on FPS, never above 32 FPS",
-  fps_max32_affected: "Low FPS (provisional rule), never above 32 FPS",
-  end_15: "Stats end over 15 s before disconnect",
-  end_60: "Stats end over 60 s before disconnect",
-  gaps: "A gap over 2 s between stats readings",
+  with_stats: "With stats",
+  no_stats: "No stats",
+  no_video: "No video recorded",
+  no_fps: "No FPS readings",
+  too_few_fps: `Fewer than ${MIN_READINGS} FPS readings`,
+  measured: "Enough FPS data",
+  low_fps: "Low FPS (provisional)",
+  latency_measured: "Enough latency data",
+  jitter_measured: "Enough jitter data",
+  bitrate_measured: "Enough bitrate data",
+  gaps: `Gap over ${MAX_GAP_SECONDS} s in stats`,
+  ends_early: `Stats end ${ENDS_EARLY_SECONDS} s+ before disconnect`,
+  ...Object.fromEntries(FPS_RANGES.map(({ fact, low, high }) =>
+    [fact, low === undefined ? `Under ${high} FPS` : high === undefined ? `${low}+ FPS, about 60` : `${low} to under ${high} FPS`])),
 };
-export const FPS_BAND_LABELS: Record<FpsBand, string> = { short: "30–119 FPS readings", long: "120+ FPS readings" };
 
 export function cohortTitle(cohort: Cohort): string {   // The sheet title for a list, e.g. "No video, with errors · WebSocket · ws_error · client websocket read failed: …"
   switch (cohort.kind) {
@@ -126,6 +126,6 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       return parts.join(" · ");
     }
     case "stats":
-      return [STATS_FACT_LABELS[cohort.fact], cohort.band && FPS_BAND_LABELS[cohort.band], cohort.group, cohort.week && `week of ${formatDay(cohort.week)}`].filter(Boolean).join(" · ");
+      return [STATS_FACT_LABELS[cohort.fact], cohort.group, cohort.week && `week of ${formatDay(cohort.week)}`].filter(Boolean).join(" · ");
   }
 }

@@ -16,15 +16,16 @@ export const GREY_INK = "#6e6e73";
 export const BARE_AXIS = { axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false } };   // an axis with labels only
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 
-export function useChart(option: ChartOption): RefObject<HTMLDivElement | null> {   // The ref for the chart's box; redraws when the option changes (memoize it)
+export function useChart(option: ChartOption, onPoint?: (index: number) => void): RefObject<HTMLDivElement | null> {   // The ref for the chart's box; redraws when the option changes (memoize it)
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!box.current) return;
     const chart = init(box.current, undefined, { renderer: "svg" });
     chart.setOption({ textStyle: { fontFamily: FONT }, animation: false, ...option });
+    if (onPoint) chart.on("click", "series.line", (event) => onPoint(event.dataIndex));
     const resize = new ResizeObserver(() => chart.resize());
     resize.observe(box.current);
     return () => { resize.disconnect(); chart.dispose(); };
-  }, [option]);
+  }, [option, onPoint]);
   return box;
 }

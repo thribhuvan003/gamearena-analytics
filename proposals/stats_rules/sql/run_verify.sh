@@ -1,11 +1,13 @@
 #!/bin/sh
-# Runs the independent SQL checks over the whole population, one bounded batch at a time.
-# Usage: sh run_verify.sh <output folder>
-out="$1"; here="$(dirname "$0")"
-sql() { docker exec -i cockroachdb ./cockroach sql --insecure --format=csv; }
-for p in 0 1 2 3 4 5 6 7 8 9 a b c d e f; do   # 16 bounded batches, one query at a time
-  sed -e "s/__P__/$p/g" -e "s/__METRIC__/fps/g" -e "s/__TEST__/< 30/g" -e "s/__VIDEO__/true/g" "$here/verify_metric.sql" | sql | grep -v '^SET$' | grep -v '^connection_id' >> "$out/verify_low_fps.csv" || exit 1
-  sed -e "s/__P__/$p/g" -e "s/__METRIC__/latency/g" -e "s/__TEST__/> 100/g" -e "s/__VIDEO__/false/g" "$here/verify_metric.sql" | sql | grep -v '^SET$' | grep -v '^connection_id' >> "$out/verify_high_latency.csv" || exit 1
-  sed -e "s/__P__/$p/g" "$here/verify_gaps.sql" | sql | grep -v '^SET$' | grep -v '^connection_id' >> "$out/verify_gaps.csv" || exit 1
+# Recomputes the preview table in plain SQL (verify.sql, 16 batches by first hex digit, one at a time) into results/verify.csv, for compare.py.
+cd "$(dirname "$0")/../../.." || exit 1
+out=proposals/stats_rules/results/verify.csv
+limits=$(python -c "from proposals.stats_rules.stats import LOW_FPS, MAX_GAP_MS; print(LOW_FPS, MAX_GAP_MS, end='')") || exit 1
+low_fps=${limits% *} max_gap_ms=${limits#* }
+mkdir -p "$(dirname "$out")" && : > "$out"   # appending to an old run would mix two snapshots
+sql() { docker exec -i cockroachdb ./cockroach sql --insecure --format=csv | grep -v -e '^SET$' -e '^connection_id'; }
+for p in 0 1 2 3 4 5 6 7 8 9 a b c d e f; do
+  sed -e "s/__LO__/${p}0000000-0000-0000-0000-000000000000/g" -e "s/__HI__/${p}fffffff-ffff-ffff-ffff-ffffffffffff/g" \
+      -e "s/__LOW_FPS__/$low_fps/g" -e "s/__MAX_GAP_MS__/$max_gap_ms/g" proposals/stats_rules/sql/verify.sql | sql >> "$out" || exit 1
   echo "batch $p done $(date +%T)"
 done

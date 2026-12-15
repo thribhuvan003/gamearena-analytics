@@ -4,6 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import pg from "pg";
+import { ENDS_EARLY_SECONDS, FPS_RANGES, LOW_RUN, LOW_SHARE, MIN_READINGS, type FpsRange } from "./stats_limits.ts";
 
 // How to reach the database: the same ANALYTICS_DB_* settings as the pipeline (pipeline/config.py). Also used by backend/verify.ts.
 const useTls = (process.env.ANALYTICS_DB_SSLMODE ?? "disable") !== "disable";
@@ -17,10 +18,11 @@ export const CONNECTION = {
 };
 export const DERIVED_DATABASE = process.env.ANALYTICS_DB_NAME ?? "gamearena_derived";
 
+export const POOL_SIZE = 5;   // backend/verify.ts runs at most this many queries at once: a query waiting for a free connection gives up after connectionTimeoutMillis
 const pool = new pg.Pool({
   ...CONNECTION,
   database: DERIVED_DATABASE,
-  max: 5,
+  max: POOL_SIZE,
   connectionTimeoutMillis: 5000,
   statement_timeout: 60000,
 });
@@ -69,7 +71,7 @@ export type Cohort =
   | { kind: "type"; type: ErrorType; group?: { dim: GroupDim; name: string }; lasted?: Duration }   // one error type of /summary, optionally only one device group or one duration
   | { kind: "when"; after: boolean }                                        // with errors and video: the first error came after video started, or before
   | { kind: "agent"; dim: AgentDim; group: string; family?: string; signature?: string }   // one device type, OS or browser, or those of its connections with one error
-  | { kind: "stats"; fact: StatsFact; band?: FpsBand; dim?: AgentDim; group?: string; week?: string };   // /stats: one number of the stats snapshot, optionally one FPS band, device group or week
+  | { kind: "stats"; fact: StatsFact; dim?: AgentDim; group?: string; week?: string };   // /stats: one number of the stats preview, optionally in one device type, OS or browser, or one week (its Sunday)
 
 export type Overview = Record<"total" | "video" | "no_video" | Outcome | Step, string>;
 export type FamilyRow = { video: boolean; family: string; connections: string; occurrences: string };
@@ -373,111 +375,103 @@ export async function countTimeline(sessionId: string, connectionId: string): Pr
   return rows[0].n;
 }
 
-// ---------- Stats preview (/stats; local only, stats-preview branch, not reviewed) ----------
-// Read from one experimental table in its own database, filled by hand by proposals/stats_rules/snapshot.py (one row per client
-// connection: counts of its client stats readings and the parameters used). Units and metric definitions are not confirmed.
+// ---------- Stats preview (/stats; local only, not reviewed) ----------
+// One experimental table, filled by hand by proposals/stats_rules: one row per client connection with client stats (no row = no stats),
+// its readings counted and summed from the first decoded frame to the final disconnect. Units are not confirmed.
 
 export const STATS_PREVIEW_TABLE = process.env.STATS_PREVIEW_TABLE ?? "gamearena_stats_preview.public.connection_stats";
 if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}$/.test(STATS_PREVIEW_TABLE)) throw new Error("STATS_PREVIEW_TABLE must be database.schema.table");
 
-// What a stats number counts, as SQL on the snapshot row s. Every client connection is in exactly one FPS status (or not in the snapshot).
-const FPS_JUDGED = "s.fps_status IN ('affected', 'not_affected')";
-export const STATS_FACT_SQL = {
-  with_stats: "s.has_client_stats",
-  no_stats: "NOT s.has_client_stats",
-  fps_missing: "s.fps_status = 'metric_missing'",          // client stats, but no FPS reading from first decode on
-  latency_missing: "s.has_client_stats AND s.latency_readings = 0",
-  fps_no_video: "s.fps_status = 'no_video'",               // FPS readings, but no first decode recorded
-  fps_insufficient: "s.fps_status = 'insufficient_data'",  // fewer than min_readings FPS readings after first decode
-  fps_judged: FPS_JUDGED,
-  fps_affected: "s.fps_status = 'affected'",
-  fps_not_affected: "s.fps_status = 'not_affected'",
-  fps_max32: `${FPS_JUDGED} AND s.fps_max <= 32`,        // judged, and never above 32 FPS after first decode
-  fps_max32_affected: "s.fps_status = 'affected' AND s.fps_max <= 32",
-  end_15: "s.end_gap_seconds > 15",                        // client stats stop more than 15 s before the final disconnect
-  end_60: "s.end_gap_seconds > 60",
-  gaps: "s.internal_gaps > 0",                             // at least one gap over max_gap_ms between readings
-} as const;
-export type StatsFact = keyof typeof STATS_FACT_SQL;
-export const STATS_FACTS = Object.keys(STATS_FACT_SQL) as StatsFact[];
-// Judged connections by how many FPS readings they have after first decode.
-export const FPS_BANDS = { short: "s.fps_readings < 120", long: "s.fps_readings >= 120" } as const;
-export type FpsBand = keyof typeof FPS_BANDS;
+// The connection (alias c) has a stats row (alias s) where the condition holds: one primary-key lookup per connection.
+const HAS_STATS = (condition = "true") => `EXISTS (SELECT 1 FROM ${STATS_PREVIEW_TABLE} s WHERE s.connection_id = c.connection_id AND ${condition})`;
+const mean = (metric: string) => `(s.${metric}_sum::FLOAT8 / nullif(s.${metric}_count, 0)::FLOAT8)`;   // nullif because SQL may divide before it filters
+const enough = (metric: string) => `s.${metric}_count >= ${MIN_READINGS}`;
+const VIDEO = "c.first_decode_at IS NOT NULL";
+const MEASURED = `${VIDEO} AND ${enough("fps")}`;
 
-const WEEK_SQL = "date_trunc('week', c.started_at AT TIME ZONE 'UTC')::DATE";   // the Monday (UTC) of the week the connection started
+// What a stats number counts, as SQL on alias c. STATS_TAGS split all connections; the FPS ranges (by mean FPS) split measured.
+const FACT_SQL = {
+  with_stats: HAS_STATS(),
+  no_stats: `NOT ${HAS_STATS()}`,
+  no_video: HAS_STATS("c.first_decode_at IS NULL"),
+  no_fps: HAS_STATS(`${VIDEO} AND s.fps_count = 0`),
+  too_few_fps: HAS_STATS(`${VIDEO} AND s.fps_count BETWEEN 1 AND ${MIN_READINGS - 1}`),
+  measured: HAS_STATS(MEASURED),
+  low_fps: HAS_STATS(`${MEASURED} AND (s.low_fps_count >= ${LOW_SHARE} * s.fps_count OR s.longest_low_fps_run >= ${LOW_RUN})`),
+  latency_measured: HAS_STATS(enough("latency")),
+  jitter_measured: HAS_STATS(enough("jitter")),
+  bitrate_measured: HAS_STATS(enough("bitrate")),
+  gaps: HAS_STATS("s.gap_count > 0"),
+  ends_early: HAS_STATS(`c.disconnected_at - s.last_reading_at > INTERVAL '${ENDS_EARLY_SECONDS} seconds'`),
+};
+export type StatsFact = keyof typeof FACT_SQL | FpsRange;
+const STATS_FACT_SQL: Record<StatsFact, string> = {
+  ...FACT_SQL,
+  ...Object.fromEntries(FPS_RANGES.map(({ fact, low, high }) =>
+    [fact, HAS_STATS([MEASURED, low !== undefined && `${mean("fps")} >= ${low}`, high !== undefined && `${mean("fps")} < ${high}`].filter(Boolean).join(" AND "))])),
+};
+export const STATS_FACTS = Object.keys(STATS_FACT_SQL) as StatsFact[];
+export const STATS_TAGS = ["no_stats", "no_video", "no_fps", "too_few_fps", "measured"] as const satisfies readonly StatsFact[];
+
+// Each weekly curve: its mean over the connections of this fact.
+export const WEEKLY_FACTS = { fps: "measured", latency: "latency_measured", jitter: "jitter_measured", bitrate: "bitrate_measured" } as const;
+export type WeeklyMetric = keyof typeof WEEKLY_FACTS;
+export const WEEKLY_METRICS = Object.keys(WEEKLY_FACTS) as WeeklyMetric[];
+// The Sunday (UTC) that starts the week a connection started in: weeks run Sunday to Saturday, as in frontend/lib/weeks.ts.
+const WEEK_SQL = "((c.started_at AT TIME ZONE 'UTC')::DATE - extract(dow FROM c.started_at AT TIME ZONE 'UTC')::INT)";
+
+type StatsPreview = { total: number; facts: Record<StatsFact, number>; computedAt: Date | null };
+export type StatsGroup = { dim: AgentDim; grp: string; connections: number; measured: number; low_fps: number };
+export type StatsWeek = { week: string; connections: number; low_fps: number } & Record<WeeklyMetric, { mean: number | null; count: number }>;
 
 function statsWhere(cohort: Extract<Cohort, { kind: "stats" }>, next: (value: unknown) => string): string {   // A stats cohort as SQL on alias c
-  const inSnapshot = [STATS_FACT_SQL[cohort.fact], cohort.band && FPS_BANDS[cohort.band]].filter(Boolean).join(" AND ");
-  const parts = [`EXISTS (SELECT 1 FROM ${STATS_PREVIEW_TABLE} s WHERE s.connection_id = c.connection_id AND ${inSnapshot})`];
+  const parts: string[] = [STATS_FACT_SQL[cohort.fact]];
   if (cohort.dim) parts.push(`${GROUP_COLUMNS[cohort.dim]} = ${next(cohort.group)}`);
   if (cohort.week) parts.push(`${WEEK_SQL} = ${next(cohort.week)}::DATE`);
   return parts.join(" AND ");
 }
 
-export type StatsPreview = {
-  total: number; inSnapshot: number; facts: Record<StatsFact, number>; bands: Record<FpsBand, { judged: number; affected: number }>;
-  computedAt: Date | null; dataFrom: Date | null; dataTo: Date | null; parameterSets: number;
-  fpsLimit: number | null; share: number | null; run: number | null; minReadings: number | null; maxGapMs: number | null;
-};
-export type StatsGroup = { dim: AgentDim; grp: string; connections: number; withStats: number; judged: number; affected: number };
-export type StatsWeek = { week: string; connections: number; withStats: number; judged: number; affected: number };
-export const LATENCY_BINS = [0, 25, 50, 100, 200, 500] as const;   // lower edges of the per-connection mean latency (raw values); the last is 500 and up
-export type LatencyRow = { bin: number; fps: "affected" | "not_affected" | "not_judged"; connections: number };
-
-const SNAPSHOT = `${CONNS} LEFT JOIN ${STATS_PREVIEW_TABLE} s ON s.connection_id = c.connection_id`;
-
-export async function statsPreviewExists(): Promise<boolean> {   // The preview database is local and optional: without it /stats says so and verify skips its checks
-  const { rows } = await pool.query(`SELECT 1 FROM [SHOW DATABASES] WHERE database_name = $1`, [STATS_PREVIEW_TABLE.split(".")[0]]);
-  return rows.length > 0;
-}
-
-export async function getStatsPreview(range: Range): Promise<StatsPreview> {   // Every stats number of the range, the snapshot's time and the parameters it used
+async function getStatsPreview(range: Range): Promise<StatsPreview> {   // All connections, every stats number, and when the table was filled
   const facts = STATS_FACTS.map((fact) => `count(*) FILTER (WHERE ${STATS_FACT_SQL[fact]}) AS ${fact}`).join(", ");
-  const bands = Object.entries(FPS_BANDS).map(([band, sql]) =>
-    `count(*) FILTER (WHERE ${FPS_JUDGED} AND ${sql}) AS ${band}_judged, count(*) FILTER (WHERE s.fps_status = 'affected' AND ${sql}) AS ${band}_affected`).join(", ");
-  const rows = await query<Record<string, string | Date | null>>(`
-    SELECT count(*) AS total, count(s.connection_id) AS in_snapshot, ${facts}, ${bands},
-           max(s.computed_at) AS computed_at, min(s.data_from) AS data_from, max(s.data_to) AS data_to,
-           count(DISTINCT (s.computed_at, s.fps_limit, s.share, s.run_readings, s.min_readings, s.max_gap_ms)) AS parameter_sets,
-           max(s.fps_limit) AS fps_limit, max(s.share) AS share, max(s.run_readings) AS run, max(s.min_readings) AS min_readings, max(s.max_gap_ms) AS max_gap_ms
-    FROM ${SNAPSHOT}`, [range.from, range.to]);
-  const row = rows[0];
-  const number = (key: string) => Number(row[key] ?? 0);
-  const optional = (key: string) => (row[key] === null ? null : Number(row[key]));
-  return {
-    total: number("total"), inSnapshot: number("in_snapshot"),
-    facts: Object.fromEntries(STATS_FACTS.map((fact) => [fact, number(fact)])) as Record<StatsFact, number>,
-    bands: { short: { judged: number("short_judged"), affected: number("short_affected") }, long: { judged: number("long_judged"), affected: number("long_affected") } },
-    computedAt: row.computed_at as Date | null, dataFrom: row.data_from as Date | null, dataTo: row.data_to as Date | null, parameterSets: number("parameter_sets"),
-    fpsLimit: optional("fps_limit"), share: optional("share"), run: optional("run"), minReadings: optional("min_readings"), maxGapMs: optional("max_gap_ms"),
-  };
+  const [row] = await query<Record<string, string | Date | null>>(`
+    SELECT count(*) AS total, ${facts}, (SELECT computed_at FROM ${STATS_PREVIEW_TABLE} LIMIT 1) AS computed_at
+    FROM ${CONNS}`, [range.from, range.to]);
+  return { total: Number(row.total), facts: Object.fromEntries(STATS_FACTS.map((fact) => [fact, Number(row[fact])])) as Record<StatsFact, number>, computedAt: row.computed_at as Date | null };
 }
 
-export async function getStatsGroups(range: Range): Promise<StatsGroup[]> {   // Per device type, OS and browser: connections, with client stats, judged and affected on FPS
+async function getStatsGroups(range: Range): Promise<StatsGroup[]> {   // Per device type, OS and browser: connections, those with enough FPS data and those with low FPS
   const parts = AGENT_DIMS.map((dim) => `
-    SELECT '${dim}' AS dim, ${GROUP_COLUMNS[dim]} AS grp, count(*) AS connections, count(*) FILTER (WHERE ${STATS_FACT_SQL.with_stats}) AS with_stats,
-           count(*) FILTER (WHERE ${FPS_JUDGED}) AS judged, count(*) FILTER (WHERE ${STATS_FACT_SQL.fps_affected}) AS affected
-    FROM ${SNAPSHOT}
-    GROUP BY 2`);
-  const rows = await query<Record<"dim" | "grp" | "connections" | "with_stats" | "judged" | "affected", string>>(`${parts.join(" UNION ALL ")} ORDER BY judged DESC, grp`, [range.from, range.to]);
-  return rows.map((row) => ({ dim: row.dim as AgentDim, grp: row.grp, connections: Number(row.connections), withStats: Number(row.with_stats), judged: Number(row.judged), affected: Number(row.affected) }));
+    SELECT '${dim}' AS dim, ${GROUP_COLUMNS[dim]} AS grp, count(*) AS connections,
+           count(*) FILTER (WHERE ${STATS_FACT_SQL.measured}) AS measured, count(*) FILTER (WHERE ${STATS_FACT_SQL.low_fps}) AS low_fps
+    FROM ${CONNS} GROUP BY 2`);
+  const rows = await query<{ dim: AgentDim; grp: string; connections: string; measured: string; low_fps: string }>(`${parts.join(" UNION ALL ")} ORDER BY measured DESC, grp`, [range.from, range.to]);
+  return rows.map((row) => ({ ...row, connections: Number(row.connections), measured: Number(row.measured), low_fps: Number(row.low_fps) }));
 }
 
-export async function getStatsWeeks(range: Range): Promise<StatsWeek[]> {   // Per week (Monday, UTC) the connections started: connections, with client stats, judged and affected on FPS
-  const rows = await query<Record<"week" | "connections" | "with_stats" | "judged" | "affected", string>>(`
-    SELECT ${WEEK_SQL}::STRING AS week, count(*) AS connections, count(*) FILTER (WHERE ${STATS_FACT_SQL.with_stats}) AS with_stats,
-           count(*) FILTER (WHERE ${FPS_JUDGED}) AS judged, count(*) FILTER (WHERE ${STATS_FACT_SQL.fps_affected}) AS affected
-    FROM ${SNAPSHOT}
+async function getStatsWeeks(range: Range): Promise<StatsWeek[]> {   // Per week: connections, low FPS, and each weekly metric's mean of connection means (each connection weighs the same) with how many it is from
+  const metrics = WEEKLY_METRICS.map((metric) => {
+    const fact = STATS_FACT_SQL[WEEKLY_FACTS[metric]];
+    return `avg(${mean(metric)}) FILTER (WHERE ${fact}) AS ${metric}, count(*) FILTER (WHERE ${fact}) AS ${metric}_count`;
+  });
+  const rows = await query<Record<string, string | number | null>>(`
+    SELECT ${WEEK_SQL}::STRING AS week, count(*) AS connections, count(*) FILTER (WHERE ${STATS_FACT_SQL.low_fps}) AS low_fps, ${metrics.join(", ")}
+    FROM ${CONNS} LEFT JOIN ${STATS_PREVIEW_TABLE} s ON s.connection_id = c.connection_id
     GROUP BY 1 ORDER BY 1`, [range.from, range.to]);
-  return rows.map((row) => ({ week: row.week, connections: Number(row.connections), withStats: Number(row.with_stats), judged: Number(row.judged), affected: Number(row.affected) }));
+  return rows.map((row) => ({
+    week: String(row.week), connections: Number(row.connections), low_fps: Number(row.low_fps),
+    ...Object.fromEntries(WEEKLY_METRICS.map((metric) => [metric, { mean: row[metric] as number | null, count: Number(row[`${metric}_count`]) }])),
+  }) as StatsWeek);
 }
 
-export async function getLatencyBins(range: Range): Promise<LatencyRow[]> {   // Connections with latency readings per bin of their mean (raw value), split by their FPS status
-  const bin = `CASE ${LATENCY_BINS.slice(1).map((edge, i) => `WHEN s.latency_mean < ${edge} THEN ${LATENCY_BINS[i]}`).join(" ")} ELSE ${LATENCY_BINS.at(-1)} END`;
-  const rows = await query<{ bin: string; fps: LatencyRow["fps"]; connections: string }>(`
-    SELECT ${bin} AS bin, CASE WHEN s.fps_status IN ('affected', 'not_affected') THEN s.fps_status ELSE 'not_judged' END AS fps, count(*) AS connections
-    FROM ${SNAPSHOT}
-    WHERE s.latency_readings > 0
-    GROUP BY 1, 2`, [range.from, range.to]);
-  return rows.map((row) => ({ bin: Number(row.bin), fps: row.fps, connections: Number(row.connections) }));
+// Database, table or column does not exist: the local preview table was not filled, or was filled by an older version.
+const NOT_READY = ["3D000", "42P01", "42703"];
+
+export async function getStats(range: Range): Promise<(StatsPreview & { groups: StatsGroup[]; weeks: StatsWeek[] }) | null> {   // Every /stats number, or null when the preview is not ready: /stats says so and verify skips it
+  try {
+    const [preview, groups, weeks] = await Promise.all([getStatsPreview(range), getStatsGroups(range), getStatsWeeks(range)]);
+    return { ...preview, groups, weeks };
+  } catch (error) {
+    if (NOT_READY.includes((error as { code?: string }).code ?? "")) return null;
+    throw error;
+  }
 }

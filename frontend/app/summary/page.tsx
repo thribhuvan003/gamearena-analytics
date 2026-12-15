@@ -14,6 +14,7 @@ import { requireDashboardAccess } from "@/lib/auth/access";
 import { localPreview } from "@/lib/auth/policy";
 import { formatDay } from "@/lib/format";
 import { readRange } from "@/lib/links";
+import { shownDays } from "@/lib/weeks";
 import { ERROR_TYPES, getDataDays, getDayCounts, getDurations, type DayCount } from "@backend/queries";
 
 export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
@@ -26,8 +27,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
   const range = readRange(await searchParams);
   const badRange = range.from !== null && range.to !== null && range.from > range.to;
   const [days, counts, durations] = await Promise.all([getDataDays(), badRange ? [] : getDayCounts(range), badRange ? null : getDurations(range)]);
-  const first = range.from ?? days.first, last = range.to ?? days.last;
-  const shown = { first: first! < days.first! ? days.first! : first!, last: last! > days.last! ? days.last! : last! };   // cut to the data, so the calendar has no empty years; only used when there are connections
+  const shown = shownDays(range, days);
 
   const total = sum(counts, "connections");
   const withErrors = counts.filter((row) => row.type !== null);
@@ -51,7 +51,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
         </div>
       </header>
       {badRange ? <p className="empty">From date is later than To date. Choose a valid range.</p>
-        : total === 0 || !first || !last ? <p className="empty">No connections in this period.</p> : (
+        : total === 0 ? <p className="empty">No connections in this period.</p> : (
         <div className="summary-page">
           <Health range={range} total={total} errors={errors} after={sum(withErrors, "after")} noVideo={sum(withErrors, "noVideo")} />
           {errors > 0 && <ErrorTypes range={range} types={types} errors={errors} total={total} />}
