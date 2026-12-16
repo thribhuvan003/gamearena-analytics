@@ -1,134 +1,174 @@
 # Stats: data model and processing (design, for review)
 
+**KC, for you:** client stats would be processed in the existing pipeline round (read.py / store.py) and stored as one summary per
+connection and metric in a single `connection_stats` table. The dashboard reads that table for the Stats page and opens the existing
+connection lists and timelines. A prototype builds the same table from the raw stats with one SQL file (`database/connection_stats.sql`)
+and shows the page on real local data, so the design can be checked before the pipeline changes. The decisions I need from you are
+in [Questions for KC](#questions-for-kc). Removed from the earlier preview: the low-fps rule, the first-decode cut, means, SD, mode and P10/P90.
 
 ## Why
-The Stats page answers four questions:
-1. **Are we receiving stats?** How many connections send them, how many don't.
-2. **How is streaming performing over time?** fps, latency, jitter and bitrate per day.
-3. **Where is it better or worse?** By device type, OS and browser.
-4. **Which connections should we look at?** Every number and chart point opens its connections, which open the existing connection timeline.
 
-**Users:**
-- Sravya: daily trend, is it improving or getting worse.
-- KC: finds the affected connections and inspects them.
+The Stats page answers four questions:
+1. **Are we receiving stats?** How many connections have stats linked to them, how many don't, and what can't be attributed.
+2. **How is streaming performing over time?** fps, latency, jitter and bitrate per day.
+3. **Where is it better or worse?** By OS · browser, with a device filter.
+4. **Which connections should we look at?** Every count opens its connections, which open the existing connection timeline.
+
+For Sravya: the daily trend. For KC: the connections behind a number.
 
 ## Rules
-- **Each metric stands alone.** No metric depends on another; latency doesn't need fps readings.
-- **Days are when readings were measured** (UTC, from `ts`), not when the connection started. A connection over midnight appears on both days but counts once in a period.
-- **Missing is not zero.** No readings means a gap in charts, and "no stats" for a connection.
-- **No invented units, thresholds or classifications.** Latency, jitter and bitrate show raw values marked "unit not confirmed" until confirmed. No low-fps rule.
-- **Attribution:** stats are attributed by the verified `connection_id`, client source only. Host stats come later, once their roles are checked.
 
-## What the data showed (read-only checks on the local copy)
-- **Raw stats row** (`session_telemetry_stats`): one bucket per row (connection_id, source, bucket_start/end, sample_count, samples JSONB of parallel arrays ts, fps, latency, …, created_at). Arrays are paired with ts by position.
-- **The first-decode cut drops real data.** In a sample of 297k client readings:
-  - 329 connections with no first decode had 23,193 readings;
-  - there were 5,936 readings before first decode and 3,479 after disconnect;
-  - not one fps reading was zero.
-- **fps readings are whole numbers**, most commonly 62, 61, 60, 30 and 63, so a mode is meaningful.
-- **The other metrics are mostly fractional.** About half of latency and jitter readings are fractional, and almost all bitrate readings are. A mode would need bins, and bins imply a unit we don't know, so mode is for fps only.
-- **Late stats:** 231 of 3,875 sessions (6%) get stats after their last event. The 99th-percentile lag is 5 min, inside the pipeline's 10-minute settle time.
+- **Each metric stands alone.** No metric depends on another; latency does not need fps readings.
+- **Grouped by when the connection started** (UTC), like the rest of the dashboard: each connection counts once, with the median
+  of its own readings over its whole measured time. Only 17 of 4,687 connections with stats (0.4%) cross UTC midnight, so a
+  per-day split is not worth a day column. Daily graphs say "by the day the connection started", not "measured that day".
+- **Missing is not zero.** A day with no connection measuring a metric is a gap in the chart.
+- **No invented units, thresholds or classifications.** Latency, jitter and bitrate are shown as reported, labelled "unit not
+  confirmed", never as ms, and never called good, bad or poor. The OS · browser comparison is descriptive: a typical value and a count
+  per group. No low-fps rule; tags return later (see [Known gaps](#known-gaps)).
+- **Client stats only**, attributed by the stats row's own `connection_id`. Host stats come later, separately.
+
+## What a reading is, and which ones count
+
+The raw table `session_telemetry_stats` holds one bucket per row: `session_id`, `connection_id`, `source`, `bucket_start`,
+`bucket_end`, `sample_count`, `samples` (JSONB of parallel arrays: `ts`, `fps`, `latency`, `jitter`, `bitrate`, …) and
+`created_at`. Every row has a `session_id`; the path to a connection is the row's own `connection_id`.
+
+- **Pairing:** each array value belongs to the `ts` at the same position (WITH ORDINALITY), never a cross join.
+- **Every non-null reading counts**, from the first reading on. Readings before the first decoded frame are included: about 2% of
+  readings (5,936 of 297k in a sample), likely start-up, so they may pull fps medians down slightly. No fps reading in the sample was 0.
+- **After the final disconnect: excluded, pending KC.** `disconnected_at` is the last `client_disconnected` (NULL if the
+  connection reconnected after it; then nothing is excluded). 5,275 buckets in 497 connections end after it (123 of them had
+  reconnects), a median 12 minutes later (90th percentile 66 min). A stream should not play after it disconnects, so these are
+  left out; the count is printed by `connection_stats.sql` on every run (50,037 readings today), not stored.
+- **Duplicate timestamps:** one reading per connection and `ts`, from the earliest bucket by (`created_at`, `id`), then the lowest
+  array position within a bucket. A 299k-reading sample had no duplicates at all, so this ordering could not be tested against
+  real ones; it only makes the result deterministic.
+- **Stats without a connection_id:** 2,380 of 365,881 client rows. They are never given to a connection; the page counts them
+  separately (rows and sessions).
 
 ## Approaches considered
+
 | | How | Trade-off |
 |---|---|---|
-| **A. Inside the pipeline round (chosen)** | The round that saves a session's events also saves its stats rows, in the same transaction | One lifecycle, one claim and retry path, no parallel system. Touches KC's pipeline and adds a table. |
-| B. A separate stats job | Its own schedule and processed-state table | Duplicates claim, retry and state logic: a parallel pipeline, which the handoff rules out. |
-| C. Keep the hand-run preview table | snapshot.py rebuilds it | No pipeline change, but data goes stale and there's a second lifecycle. Preview only. |
+| **A. Inside the pipeline round (chosen)** | The round that saves a session's events also saves its stats rows, in the same transaction | One lifecycle, claim and retry; touches KC's pipeline and adds a table |
+| B. A separate stats job | Its own schedule and processed state | Duplicates claim, retry and state: a parallel pipeline |
+| C. A hand-run table | A script rebuilds it | Goes stale; a second lifecycle. Used only for the prototype |
 
-## Table: `connection_stats_daily`
-One row per **connection, UTC day and metric**. Name to be agreed.
+## Table: `connection_stats`
+
+One row per **connection and metric** with at least one counted reading (about 15k rows today).
 
 | Column | Type | Meaning |
 |---|---|---|
-| connection_id | UUID | The client connection |
+| connection_id | UUID | The client connection (PK with metric) |
 | session_id | UUID | Its session, for the timeline link |
-| day | DATE | UTC day of the readings |
-| metric | STRING | `fps`, `latency`, `jitter` or `bitrate`, CHECK constrained |
-| readings | INT8 | Non-null readings that day |
-| mean, median, sd | FLOAT8 | Of those readings; sd is NULL for one reading |
-| minimum, maximum | FLOAT8 | Range |
-| mode | FLOAT8 NULL | fps only: the most common reading, the lower one on a tie |
+| metric | STRING | `fps`, `latency`, `jitter` or `bitrate`; CHECK constrained, so a new metric means changing the CHECK |
+| readings | INT8 | Counted readings with a value |
+| median | FLOAT8 | Of those readings: the middle one, or the mean of the middle two |
+| first_ts, last_ts | TIMESTAMPTZ | First and last counted reading: how long the connection was measured |
 
-- PK (connection_id, day, metric). INDEX (day, metric) for the date filter, to be checked with EXPLAIN.
-- **Why rows per metric, not wide columns:** the same columns and SQL for each metric, no NULL meaning "not this metric", and a new metric later (such as skippedFrames, once defined) is new rows, not a migration.
-- **Size now:** about 4,700 connections × about 1.1 days × 4 metrics, roughly 20k rows.
-- **No row** for a connection, day and metric means no readings. `no_stats` (no rows at all) is worked out in the query, not stored.
+No row = no counted reading of that metric. "No connection-linked stats" (no rows at all) is worked out in the query, not stored.
+No mean, SD, mode, min or max: no page figure needs them.
 
 ## Processing (pipeline changes)
-1. **Finding work** (`pipeline/read.py` `READY_SESSIONS_SQL`): candidates also include sessions with stats `created_at > since`. `processed_sessions` gains `stats_count` and `last_stats_at`, compared like `event_count` and `last_event_at`, so new stats reprocess a session even with no new events.
-2. **Per batch:**
-   - read the batch's client stats rows by session id (one query, as the events read does);
-   - pair arrays by position;
-   - a duplicate ts keeps one reading;
-   - group by connection, UTC day and metric;
-   - compute the columns in Python, unit-tested.
-3. **Saving** (`pipeline/store.py` `save_sessions`): delete the saved sessions' rows from `connection_stats_daily` and insert the new ones in the same transaction as events and summaries (`DELETE_SQL` and `insert_rows`). Readers never see a mix.
-4. **History:** bump `RULES_VERSION` once and the existing mechanism reprocesses every session.
 
-## Dashboard queries
-**Every figure describes connection-days: each connection's own value for a day counts once.** That keeps the cards, histogram and tables consistent.
+1. **Finding work** (`pipeline/read.py` `READY_SESSIONS_SQL`): candidates also include sessions with stats `created_at > since`;
+   `processed_sessions` gains `stats_count` and `last_stats_at`, compared like `event_count` and `last_event_at`, so new stats
+   reprocess a session even with no new events. This is enough only if stats rows are append-only (question 2).
+2. **Per batch:** read the batch's client stats rows by `session_id`, apply the rules above, one row per connection and metric.
+3. **Saving** (`pipeline/store.py` `save_sessions`): delete and insert the saved sessions' `connection_stats` rows in the same
+   transaction as events and summaries. Readers never see a mix.
+4. **History:** one `RULES_VERSION` bump reprocesses every session.
+5. **Check:** `database/connection_stats.sql` (the prototype) stays as the independent recount, like `check.sql`.
 
-- **Period card for a metric** (rows with that metric in the date range):
+**Cost of the new lookup** (EXPLAIN of `SELECT DISTINCT session_id FROM session_telemetry_stats WHERE created_at > since`): a range
+scan on the existing `session_telemetry_stats_created_at_idx`, then a primary-key lookup per row for `session_id`. Not a full
+scan; it grows with the 5-minute window (about 5,000 rows a day, about 17 per round), not with the table, so three months of
+retention does not change it. CockroachDB suggests an index on `created_at` STORING `session_id` to skip the lookup: optional,
+and KC's table (question 6).
 
-| Figure | How |
-|---|---|
-| Connections | count(DISTINCT connection_id) |
-| Mean | avg(mean) |
-| Median | percentile_cont(0.5) over mean |
-| SD | stddev(mean) |
-| Mode, fps only | the most common daily mode |
+## Dashboard: figures and queries
 
-- **Daily trend:** the same figures GROUP BY day. Days without rows are gaps.
-- **Distribution:** a histogram of each connection-day's mean (`width_bucket`): 5-fps bins for fps, 20 equal bins over the observed range for the others, labelled with raw values. A bar opens its connections.
-- **By environment:** join `client_connection_summary` on connection_id (one summary row per connection, so no fan-out). Tabs for device type, OS and browser, sortable, with connections and the same figures. Counts open their connections.
-- **Totals:** connections, with stats, no stats, from `client_connection_summary` LEFT JOIN the new table.
-- **Drill-down:** reuse the existing connection lists (Cohort + `frontend/lib/links.ts`) and the connection timeline. Each count and its list share one WHERE.
+Two readers: Sravya wants to see whether streaming is getting better or worse; KC wants to see where it differs and open the
+connections behind it. The page has three sections and nothing else.
 
-## Page
+**Typical** everywhere = the median of the connections' own medians: each connection counts once, whatever its number of readings,
+and one extreme connection cannot drag the figure (an average of 20, 25, 30, 40 and 500 fps is 123; the typical value is 30).
+No P10/P90, mean, mode or SD on the page.
+
+**Default range: the steady run.** Without dates in the URL the page shows the latest unbroken run of UTC start days on which
+**every metric has 30+ connections** (tentative minimum, for KC). Today that is Sep 29 – Oct 17: from Aug 3 to Sep 25 no day has
+more than 28 connections per metric and most have under 10, Sep 26–28 have none, and from Sep 29 every day has 45–299. The run
+extends by itself as data arrives; the date filter can still choose any range.
+
 ```
-Streaming stats · Sep 27 – Oct 17 (UTC)
-[ Connections 9,334 ]  [ With stats 4,469 · 47.9% ]  [ No stats 4,865 · 52.1% ]
-fps | latency | jitter | bitrate          (the last three: "unit not confirmed")
-  Daily trend (gaps on missing days)       Distribution
-  Mean · Median · Mode (fps) · SD · from N connections
-  By device type | OS | browser  (sortable, counts open connections)
+Streaming stats · Sep 29 – Oct 17 (UTC), by the day each connection started
+
+How is streaming performing?                      (four cards, always shown, even when empty)
+  fps · frames per second       Typical 45 · 3,622 connections      [line per start day]
+  latency · unit pending        Typical 24.5 · 3,788 connections    [line per start day]
+  jitter · unit pending         Typical 10.5 · 3,788 connections    [line per start day]
+  bitrate · unit pending        Typical 2.1 · 3,687 connections     [line per start day]
+
+Where does performance differ?   tabs fps | latency | jitter | bitrate, then All devices | Desktop | Mobile | …
+  OS · browser         Typical fps   Connections
+  Windows · Chrome     49            1,668
+  …                                  (every group with 50+ connections measuring the metric, most first)
+  Other                —             65   (all smaller groups: a count only, no value)
+
+Data coverage: 3,813 of 9,334 connections (40.9%) have stats linked to them; 5,521 have none.
+Another 400 client stats rows in 148 sessions carry no connection id, so they are not counted for any connection.
 ```
-**Missing-data states:**
-- no connections that day;
-- connections but no stats;
-- this metric not recorded;
-- stats not processed yet (session not saved).
 
-## Removed from stats-preview
-- the low-fps rule and its limits (LOW_FPS, LOW_SHARE, LOW_RUN, MIN_READINGS, the JUDGED gate);
-- run counting in stats.py and verify.sql;
-- the first-decode window;
-- Recorded.tsx and its unsupported notes;
-- the per-number explanations;
-- the combined device · OS · browser table;
-- snapshot.py and the preview database.
+One short query per block (backend/queries.ts), each commented with its grain and denominator:
+- **Steady run** (grain: start day × metric over all data): connections per metric per day; the latest run where all four are 30+.
+- **Coverage** (grain: connection; denominator: connections started in the range): total, with any stats row, without; plus raw
+  client rows with no connection_id in those sessions.
+- **Typical per metric, and per metric and start day** (grain: connection × metric). A day under 30 is a gap, never a zero; its
+  tooltip says how many connections it had. Clicking a day opens that day's connections measuring the metric.
+- **Environment** (grain: connection × metric, per device or all devices, per OS · browser): typical and n. Groups under 50 are
+  summed into Other from their own connections (not from averaged groups), and Other's count opens exactly those connections.
 
-## Kept and adapted
-- reading and pairing the arrays (`client_readings`);
-- the independent SQL recount (verify.sql, compare.py) at the new grain;
-- unit tests;
-- TrendChart and Tabs;
-- the date filter;
-- cohort links and connection lists;
-- `npm run verify`, extended so each count equals its list and the figures are recomputed.
+Every count opens its list with the same filter, and `npm run verify` checks each one: the count equals its list, the days add up
+to each metric's total, and the groups plus Other add up to it.
 
-## For KC to decide
-1. Approve the pipeline change: two `processed_sessions` columns, the new table, and the save in `save_sessions`.
-2. **Weighting:** connection-day figures, as above, or reading-weighted (every reading counts once, so long sessions weigh more)? Connection-day is proposed. Reading-weighted would need sum and sum-of-squares columns.
-3. The units and meaning of latency, jitter and bitrate. Until then they are labelled "unit not confirmed".
-4. Whether host stats should get the same table later.
+### Findings kept off the page
 
-## Verification (when built)
-- unit tests (day split at midnight, duplicate ts, nulls, mode tie);
-- black and pyflakes;
-- `just test` and `just test-db`;
-- a pipeline run on a throwaway DB, recounted by verify.sql: 0 mismatches;
-- `npx tsc`;
-- `npm run verify`;
-- one Chrome screenshot.
+- **Short connections run at lower fps.** Connections measured under 30 s (first to last reading) have a typical fps of 30
+  (953 connections, all data) against 49 for those measured 30 s or more (2,848).
+- **4,687 connections sent readings; 3,996 have a stats row.** The other 691: 657 sent readings whose four values were all empty,
+  and 34 sent readings only after their final disconnect.
+- **No minimum number of readings.** A connection with one reading counts like any other. A minimum shifts the answer rather than
+  steadying it:
+
+| Min readings | fps connections | fps typical | latency connections | latency typical | jitter connections | jitter typical | bitrate connections | bitrate typical |
+|---|---|---|---|---|---|---|---|---|
+| 1 (all, used) | 3,801 | 45 | 3,971 | 24 | 3,971 | 10.5 | 3,870 | 2.1 |
+| 30 | 2,881 | 48 | 2,976 | 25 | 2,976 | 13.5 | 2,946 | 2.2 |
+| 120 | 2,188 | 51 | 2,219 | 25.5 | 2,219 | 13.5 | 2,207 | 2.7 |
+
+All data (Aug 3 – Oct 17). Raising the minimum drops short connections, which run at lower fps, so it raises typical fps by 6;
+that is the finding above, not noise.
+
+## Known gaps
+
+- **Freezes inside otherwise good connections are invisible.** Connection A (a 56-minute session) ran 212 s straight below 30 fps.
+  Its median fps is 53 and its own 10th percentile 35, so neither its median nor any percentile across connections shows it.
+  A sustained-drop tag (one of the handoff's "defensible tags") comes back once KC confirms the target fps; until then this is a
+  stated blind spot, not fixed with a chosen percentile.
+- **Tags:** none yet, on purpose. They return with a confirmed target fps and units.
+
+## Questions for KC
+
+1. Approve the pipeline change: `stats_count` and `last_stats_at` on `processed_sessions`, the `connection_stats` table, the save
+   in `save_sessions`.
+2. Are `session_telemetry_stats` rows append-only? If rows can be updated in place, the count and latest-time check misses changes.
+3. What are the readings after the final disconnect (497 connections, typically 12 minutes later): exclude (proposed) or count?
+4. Units and meaning of latency, jitter and bitrate, and which bitrate direction is worse.
+5. The target fps, so a sustained-drop tag can come back.
+6. The optional index on `created_at` STORING `session_id`.
+7. Host stats: the same table later, separately?
+8. `no_stats` as a state worked out in queries rather than a stored tag?
+9. The two tentative minimums: 30 connections per metric for a day to be plotted (and to start the steady run), 50 for an
+   OS · browser to get its own row.
