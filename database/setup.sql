@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS connection_stats (
     session_id UUID NOT NULL,
     metric STRING NOT NULL CHECK (metric IN ('fps', 'latency', 'jitter', 'bitrate')),
     readings INT8 NOT NULL,
-    median FLOAT8 NOT NULL,              -- Python statistics.median; check.sql recounts it with percentile_cont(0.5)
+    median FLOAT8 NOT NULL,              -- Python statistics.median; check_stats.sql recounts it with percentile_cont(0.5)
     first_ts TIMESTAMPTZ NOT NULL,       -- first and last reading: the Stats page counts connections measured under 30 s
     last_ts TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (connection_id, metric),

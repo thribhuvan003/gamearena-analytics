@@ -163,6 +163,14 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 
 `just test` (unit) · `just test-db` (pipeline on a throwaway database) · `just check` (SQL recount, must be all 0) · `npm run verify` (every number = its list).
 
+## Open questions for KC
+
+- Units of latency, jitter and bitrate; the page says "unit pending" until they are confirmed.
+- A day is plotted, and counts toward the default range, from 30 connections per metric (`DAY_MIN`, tentative).
+- An OS · browser gets its own bar from 50 connections (`GROUP_MIN`), the largest 10 at most; the rest is one "Other" count.
+- FPS ranges under 30, 30–45, 45–55 and 55+: are these the right cut points?
+- Readings after the final disconnect are dropped (196,437 locally); keep dropping them, or count them separately?
+
 ## Limits
 
 - Only the first decoded frame is logged: when video stops or comes back is unknown. A reconnect is the WebSocket, not video.
