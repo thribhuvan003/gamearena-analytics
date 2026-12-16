@@ -376,7 +376,7 @@ export async function countTimeline(sessionId: string, connectionId: string): Pr
   return rows[0].n;
 }
 
-// ---------- Stats (/stats, prototype: docs/stats-design.md) ----------
+// ---------- Stats (/stats; docs/DESIGN.md) ----------
 // One table, written by the pipeline with the sessions (pipeline/classify.py summarize_stats): one row per client connection and metric
 // with at least one reading, holding how many readings, their median and the first and last reading's time.
 // No row = no reading of that metric. Values as reported: the units of latency, jitter and bitrate are not confirmed.

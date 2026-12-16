@@ -61,14 +61,16 @@ summary AS (
       AND recorded_at <= now()
     GROUP BY session_id
 ),
+-- LOOKUP JOIN: read only the candidate sessions' rows through the raw table's session_id index.
+-- Without the hint the planner scanned the whole raw stats table every round.
 stats AS (
-    SELECT session_id, count(*) AS stats_count, max(created_at) AS last_stats_at
-    FROM {config.STATS_TABLE}
-    WHERE session_id IN (SELECT session_id FROM summary)
-      AND created_at <= now()
-      AND source::TEXT = 'client'
-      AND connection_id IS NOT NULL
-    GROUP BY session_id
+    SELECT su.session_id, count(*) AS stats_count, max(st.created_at) AS last_stats_at
+    FROM summary su
+    INNER LOOKUP JOIN {config.STATS_TABLE} st ON st.session_id = su.session_id
+    WHERE st.created_at <= now()
+      AND st.source::TEXT = 'client'
+      AND st.connection_id IS NOT NULL
+    GROUP BY su.session_id
 )
 SELECT
     s.session_id,

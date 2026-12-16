@@ -1,4 +1,4 @@
-// stats/page.tsx: the Stats page at /stats (docs/stats-design.md). Four sections: coverage, four daily trends, fps ranges, and
+// stats/page.tsx: the Stats page at /stats (docs/DESIGN.md). Four sections: coverage, four daily trends, fps ranges, and
 // OS · browser. Without dates in the URL it shows the steady run (getSteadyRange). Every number, point and bar opens its connections.
 
 import Link from "next/link";

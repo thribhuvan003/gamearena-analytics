@@ -269,7 +269,10 @@ a.row:hover { background: var(--surface-2); }
 .trend-summary { margin: -6px 0 -4px; }
 .trend-head { margin: 0; font-size: 15px; color: var(--text-2); }
 .trend-head b { font-size: 30px; color: var(--text); letter-spacing: -0.02em; }
-.trend-unit { margin-left: 6px; font-size: 15px; color: var(--text-2); }
+.fps-bands { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 4px; }
+.fps-bands span { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.fps-bands b { font-variant-numeric: tabular-nums; line-height: 1.1; }
+.fps-bands .pct { margin-left: 2px; font-size: 17px; font-weight: 600; color: var(--text-2); }
 .trend-meta { margin: 4px 0 0; font-size: 14px; color: var(--text-2); }
 .chart-key { margin: 0 0 4px; font-size: 12px; color: var(--text-2); }
 .trend-values { font-size: 13px; color: var(--text-2); }
