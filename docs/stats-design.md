@@ -91,7 +91,7 @@ and KC's table (question 6).
 ## Dashboard: figures and queries
 
 Two readers: Sravya wants to see whether streaming is getting better or worse; KC wants to see where it differs and open the
-connections behind it. The page has three sections and nothing else.
+connections behind it. The page has four sections and nothing else.
 
 **Typical** everywhere = the median of the connections' own medians: each connection counts once, whatever its number of readings,
 and one extreme connection cannot drag the figure (an average of 20, 25, 30, 40 and 500 fps is 123; the typical value is 30).
@@ -103,35 +103,54 @@ more than 28 connections per metric and most have under 10, Sep 26–28 have non
 extends by itself as data arrives; the date filter can still choose any range.
 
 ```
-Streaming stats · Sep 29 – Oct 17 (UTC), by the day each connection started
+Streaming performance · Sep 29 – Oct 17 (UTC) · 19-day window · Reporter: client (default) · Measured entity: client connection
 
-How is streaming performing?                      (four cards, always shown, even when empty)
-  fps · frames per second       Typical 45 · 3,622 connections      [line per start day]
-  latency · unit pending        Typical 24.5 · 3,788 connections    [line per start day]
-  jitter · unit pending         Typical 10.5 · 3,788 connections    [line per start day]
-  bitrate · unit pending        Typical 2.1 · 3,687 connections     [line per start day]
+Telemetry coverage   (first section)
+  total 9,334 · with linked stats 3,813 (40.9%) · no stats 5,521 (59.1%)     (each count opens its list)
+  Metric    Connections with a valid reading   Of all connections   Has stats, not this metric
+  fps       3,622                              38.8%                191
+  latency   3,788                              40.6%                 25
+  jitter    3,788                              40.6%                 25
+  bitrate   3,687                              39.5%                126
+  Data quality: FPS readings with no recorded first decode (kept, not "no video"); unattributed raw stats rows
+  (400 rows in 148 sessions, never assigned); under-30 s connections kept and shown per card; the final-disconnect rule;
+  under-30 windows are gaps; freshness (newest telemetry and last finished pipeline round).
 
-Where does performance differ?   tabs fps | latency | jitter | bitrate, then All devices | Desktop | Mobile | …
+Performance trends   (four cards, always shown, even when empty; Daily default, Weekly tab)
+  FPS · frames per second       45 fps · Median of connection medians · 3,622 connections   [line per start day/week]
+  Latency · unit pending        24.5   · Median of connection medians · 3,788 connections   [line per start day/week]
+  Jitter · unit pending         10.5   · Median of connection medians · 3,788 connections   [line per start day/week]
+  Bitrate · unit pending        2.1    · Median of connection medians · 3,687 connections   [line per start day/week]
+  Each card links its under-30 s count and lists its plotted values as keyboard-reachable links under the chart.
+
+Compare client environments   tabs fps | latency | jitter | bitrate, then All devices | Desktop | Mobile | …
   OS · browser         Typical fps   Connections
   Windows · Chrome     49            1,668
   …                                  (every group with 50+ connections measuring the metric, most first)
-  Other                —             65   (all smaller groups: a count only, no value)
+  Other                —             65   (all smaller groups: a count only, no value; expands to each small group)
 
-Data coverage: 3,813 of 9,334 connections (40.9%) have stats linked to them; 5,521 have none.
-Another 400 client stats rows in 148 sessions carry no connection id, so they are not counted for any connection.
+Connection findings
+  No stats             5,521   (click to open the connections without linked stats)
+  Low FPS              pending target
+  High latency         pending units
+  High jitter          pending definition
+  Frequent frame skips pending formula
+  Slow decoding        pending definition
 ```
 
 One short query per block (backend/queries.ts), each commented with its grain and denominator:
 - **Steady run** (grain: start day × metric over all data): connections per metric per day; the latest run where all four are 30+.
 - **Coverage** (grain: connection; denominator: connections started in the range): total, with any stats row, without; plus raw
-  client rows with no connection_id in those sessions.
-- **Typical per metric, and per metric and start day** (grain: connection × metric). A day under 30 is a gap, never a zero; its
-  tooltip says how many connections it had. Clicking a day opens that day's connections measuring the metric.
+  client rows with no connection_id in those sessions. Coverage also read in the same range against every metric for the
+  "has stats, not this metric" column.
+- **Typical per metric, per metric and start day, and per metric and start week (Monday, UTC)** (grain: connection × metric).
+  A day or week under 30 is a gap, never a zero; its tooltip says how many connections it had. Clicking a point opens that
+  day's or week's connections measuring the metric. Weekly is the same calculation on the connections that started that week.
 - **Environment** (grain: connection × metric, per device or all devices, per OS · browser): typical and n. Groups under 50 are
   summed into Other from their own connections (not from averaged groups), and Other's count opens exactly those connections.
 
-Every count opens its list with the same filter, and `npm run verify` checks each one: the count equals its list, the days add up
-to each metric's total, and the groups plus Other add up to it.
+Every count opens its list with the same filter, and `npm run verify` checks each one: the count equals its list, the days and
+weeks add up to each metric's total, the under-30 s counts equal their lists, and the groups plus Other add up to it.
 
 ### Findings kept off the page
 
