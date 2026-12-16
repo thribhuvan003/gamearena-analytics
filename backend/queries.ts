@@ -450,18 +450,20 @@ export async function getSteadyRange(): Promise<Range | null> {
 }
 
 // Coverage. Grain: connection; denominator: every connection that started in the range.
-export type Coverage = { total: number; withStats: number; unlinkedRows: number; unlinkedSessions: number };
+export type Coverage = { total: number; withStats: number; fpsNoDecode: number; unlinkedRows: number; unlinkedSessions: number };
 async function getCoverage(range: Range): Promise<Coverage> {
   const [[row], [unlinked]] = await Promise.all([
     query<Record<string, string>>(`
-      SELECT count(*) AS total, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ${STATS_TABLE} s WHERE s.connection_id = c.connection_id)) AS with_stats
+      SELECT count(*) AS total, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ${STATS_TABLE} s WHERE s.connection_id = c.connection_id)) AS with_stats,
+        -- fps readings but no recorded first decode: a data-quality note, not "no video"
+        count(*) FILTER (WHERE c.first_decode_at IS NULL AND EXISTS (SELECT 1 FROM ${STATS_TABLE} s WHERE s.connection_id = c.connection_id AND s.metric = 'fps')) AS fps_no_decode
       FROM ${CONNS}`, [range.from, range.to]),
     // Grain: raw client stats row without a connection_id, in a session that has a connection started in the range.
     query<Record<string, string>>(`
       SELECT count(*) AS rows, count(DISTINCT r.session_id) AS sessions FROM ${RAW_STATS_TABLE} r
       WHERE r.source::STRING = 'client' AND r.connection_id IS NULL AND r.session_id IN (SELECT c.session_id FROM ${CONNS})`, [range.from, range.to]),
   ]);
-  return { total: Number(row.total), withStats: Number(row.with_stats), unlinkedRows: Number(unlinked.rows), unlinkedSessions: Number(unlinked.sessions) };
+  return { total: Number(row.total), withStats: Number(row.with_stats), fpsNoDecode: Number(row.fps_no_decode), unlinkedRows: Number(unlinked.rows), unlinkedSessions: Number(unlinked.sessions) };
 }
 
 // Per metric over the range, and per metric and UTC start day.
