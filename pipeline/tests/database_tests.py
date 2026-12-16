@@ -295,7 +295,7 @@ class PipelineOnADatabase(unittest.TestCase):
         ):
             test_db.execute(f"DELETE FROM {table} WHERE true")
 
-    # Run database/check.sql and return its numbers.
+    # Run database/check.sql and check_stats.sql and return their numbers.
     def assert_check_sql_finds_nothing(self):
         numbers = {}
         sql = (ROOT / "database/check.sql").read_text(encoding="utf-8")
@@ -306,12 +306,16 @@ class PipelineOnADatabase(unittest.TestCase):
         )
         cursor = test_db.execute(sql)
         while True:
-            for name, value in (cursor.fetchone() or {}).items():
-                if name.endswith(("_missing", "_extra", "_wrong", "changed_since")):
-                    self.assertEqual(value, 0, f"{name} in database/check.sql")
-                numbers[name] = value
+            numbers.update(cursor.fetchone() or {})
             if not cursor.nextset():
-                return numbers
+                break
+        numbers.update(status.check_stats(test_db, STATS))
+        for name, value in numbers.items():
+            if name.endswith(("_missing", "_extra", "_wrong", "changed_since")):
+                self.assertEqual(
+                    value, 0, f"{name} in database/check.sql or check_stats.sql"
+                )
+        return numbers
 
     # Which sessions are ready
 

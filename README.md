@@ -117,5 +117,4 @@ just typecheck
 - [Authentication](docs/authentication.md): Google sign-in and the allowlist
 - [Deployment](docs/deployment.md): running on a server
 - [Troubleshooting](docs/troubleshooting.md): common errors
-- [Limitations](docs/limitations.md): what the telemetry cannot show
-- [Pipeline flow](docs/PIPELINE_FLOW.md): how telemetry is read, classified, summarised and stored
+- [Design](docs/DESIGN.md): how telemetry becomes the five tables and the dashboard, the rules, and the limits
