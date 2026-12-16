@@ -25,6 +25,13 @@ function Table({ range, metric, device, groups }: { range: Range; metric: Metric
           </tr>
         ))}
         {other > 0 && <tr><th scope="row">Other<small>groups under {GROUP_MIN} connections</small></th><td>—</td><td>{open({ small: true }, other)}</td></tr>}
+        {other > 0 && (
+          <tr><td colSpan={3}><details><summary>Show the smaller groups</summary>
+            {groups.filter(({ n }) => n < GROUP_MIN).sort((a, b) => b.n - a.n).map((group) => (
+              <div key={`${group.os} ${group.browser}`}>{group.os} · {group.browser}: {open({ os: group.os, browser: group.browser }, group.n)}</div>
+            ))}
+          </details></td></tr>
+        )}
       </tbody>
     </table>
   );

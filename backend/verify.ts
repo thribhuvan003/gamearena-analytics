@@ -189,7 +189,7 @@ async function verifyStats(range: Range, total: string) {   // /stats: each coun
   const { coverage, period, days, environments } = stats;
   const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
   // The parser's own key order, so the link check compares like with like.
-  const cohort = (c: Omit<StatsCohort, "kind">): StatsCohort => ({ kind: "stats", has: c.has, small: c.small, day: c.day, device: c.device, os: c.os, browser: c.browser });
+  const cohort = (c: Omit<StatsCohort, "kind">): StatsCohort => ({ kind: "stats", has: c.has, small: c.small, short: c.short, day: c.day, device: c.device, os: c.os, browser: c.browser });
   check("stats: total", coverage.total, total);
   await sameCount(range, cohort({ has: "stats" }), coverage.withStats, "stats with stats");
   await sameCount(range, cohort({ has: "none" }), coverage.total - coverage.withStats, "stats none");
