@@ -4,7 +4,12 @@
 from datetime import timedelta
 from pathlib import Path
 
+from psycopg.rows import tuple_row
+
 from pipeline import config, read, rules
+
+# Raw stats rows per run of database/check_stats.sql: one run never holds more readings than this.
+CHECK_STATS_ROWS = 3000
 
 OUTCOMES_SQL = """
 SELECT outcome, count(*)
@@ -139,6 +144,42 @@ def run_check(conn):
         if not cursor.nextset():
             break
 
+    numbers = check_stats(conn, config.STATS_TABLE)
+    print("  ".join(f"{name}={value}" for name, value in numbers.items()))
+    failed += [
+        name
+        for name, value in numbers.items()
+        if name.endswith(("_missing", "_extra", "_wrong")) and value != 0
+    ]
+
     if failed:
         raise SystemExit(f"Check failed: {', '.join(failed)}")
     print("Check passed: every missing, extra and wrong number is 0")
+
+
+# Run database/check_stats.sql for every saved session and add up its numbers. Sessions go in batches of about
+# CHECK_STATS_ROWS raw stats rows (processed_sessions.stats_count), so no run holds more readings than that.
+def check_stats(conn, stats_table):
+    sql = Path("database/check_stats.sql").read_text(encoding="utf-8")
+    sql = sql.replace("gamearena_analytics.public.session_telemetry_stats", stats_table)
+    with conn.cursor(row_factory=tuple_row) as cursor:
+        sessions = cursor.execute(
+            "SELECT session_id, stats_count FROM processed_sessions"
+            " WHERE processed_at IS NOT NULL ORDER BY session_id"
+        ).fetchall()
+        batches, batch, rows = [], [], 0
+        for session_id, stats_count in sessions:
+            if batch and rows + stats_count > CHECK_STATS_ROWS:
+                batches.append(batch)
+                batch, rows = [], 0
+            batch.append(session_id)
+            rows += stats_count
+        batches.append(batch)
+
+        totals = {}
+        for ids in batches:
+            cursor.execute(sql, {"ids": ids})
+            names = [column.name for column in cursor.description]
+            for name, value in zip(names, cursor.fetchone()):
+                totals[name] = totals.get(name, 0) + value
+    return totals

@@ -4,7 +4,7 @@
 import Link from "next/link";
 import Tabs from "@/components/charts/Tabs";
 import DailyChart, { type DayPoint } from "@/components/stats/DailyChart";
-import { formatNumber, formatReading, formatShortDay } from "@/lib/format";
+import { formatNumber, formatReading, formatShortDay, fpsBandLabel, percent } from "@/lib/format";
 import { cohortView, href, hrefString } from "@/lib/links";
 import { DAY_MIN, type Metric, type Range, type Stats } from "@backend/queries";
 
@@ -37,6 +37,9 @@ function PointList({ points, grain }: { points: DayPoint[]; grain: "day" | "week
   );
 }
 
+// "16.0%" as the number with a smaller % sign; "—" or "<0.1%" stay as they are apart from the sign.
+const share = (text: string) => (text.endsWith("%") ? <>{text.slice(0, -1)}<small className="pct">%</small></> : text);
+
 export default function Trend({ range, metric, stats, every, weekStarts }: { range: Range; metric: Metric; stats: Stats; every: string[]; weekStarts: string[] }) {   // every = each day shown, weekStarts = each UTC Monday shown, both in order
   const overall = stats.period.find((row) => row.metric === metric);
   const daily = pointsFor(stats.days.filter((row) => row.metric === metric), every, "day", range, metric);
@@ -50,9 +53,13 @@ export default function Trend({ range, metric, stats, every, weekStarts }: { ran
       {overall ? (
         <>
           <div className="trend-summary">
-            <p className="trend-head"><b>{formatReading(overall.typical)}</b>{metric === "fps" && <span className="trend-unit">fps</span>}</p>
+            {metric === "fps" ? (
+              <p className="trend-head fps-bands">{stats.fpsBands.map((n, band) => (
+                <span key={band}><Link href={href(range, cohortView({ kind: "stats", has: "fps", band }))} prefetch={false}><b>{share(percent(n, overall.n))}</b></Link>{fpsBandLabel(band)} fps</span>
+              ))}</p>
+            ) : <p className="trend-head"><b>{formatReading(overall.typical)}</b></p>}
             <p className="trend-meta">
-              Median of connection medians · <Link href={href(range, cohortView({ kind: "stats", has: metric }))} prefetch={false} className="num-link">{formatNumber(overall.n)}</Link> connections
+              {metric === "fps" ? "Share of connections by their median fps" : "Median of connection medians"} · <Link href={href(range, cohortView({ kind: "stats", has: metric }))} prefetch={false} className="num-link">{formatNumber(overall.n)}</Link> connections
               {" "}(<Link href={href(range, cohortView({ kind: "stats", has: metric, short: true }))} prefetch={false} className="num-link">{formatNumber(overall.short)}</Link> under 30 s)
             </p>
           </div>
