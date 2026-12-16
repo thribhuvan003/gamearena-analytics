@@ -25,6 +25,7 @@ export default function Trend({ range, metric, stats, every }: { range: Range; m
         <>
           <p className="trend-head">
             Typical <b>{formatReading(overall.typical)}</b> · <Link href={href(range, cohortView({ kind: "stats", has: metric }))} prefetch={false} className="num-link">{formatNumber(overall.n)}</Link> connections
+            {" "}(<Link href={href(range, cohortView({ kind: "stats", has: metric, short: true }))} prefetch={false} className="num-link">{formatNumber(overall.short)}</Link> measured under 30 s; included)
           </p>
           <DailyChart points={points} min={DAY_MIN} label={`Typical ${metric} per start day`} />
         </>

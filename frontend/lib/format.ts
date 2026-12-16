@@ -113,7 +113,7 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
     case "stats": {
       const what = cohort.has === "stats" ? "With stats" : cohort.has === "none" ? "No connection-linked stats" : cohort.has ? `With ${cohort.has} readings` : "Client connections";
       const small = cohort.small ? "Other: OS · browser groups too small for their own row" : undefined;
-      return [what, small, cohort.device, cohort.os && cohort.browser ? `${cohort.os} · ${cohort.browser}` : cohort.os ?? cohort.browser, cohort.day && formatShortDay(cohort.day)].filter(Boolean).join(" · ");
+      return [what, small, cohort.short && "measured under 30 s", cohort.device, cohort.os && cohort.browser ? `${cohort.os} · ${cohort.browser}` : cohort.os ?? cohort.browser, cohort.day && formatShortDay(cohort.day)].filter(Boolean).join(" · ");
     }
   }
 }

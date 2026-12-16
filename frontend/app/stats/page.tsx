@@ -53,6 +53,15 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
         : !stats || !coverage ? <p className="empty">No stats table yet: build it with database/connection_stats.sql.</p>
         : coverage.total === 0 ? <p className="empty">No connections in this period.</p> : (
         <div className="summary-page stats-page">
+          <section className="card panel" aria-label="Data coverage">
+            <p className="note">
+              <b>Data coverage:</b> {open({ has: "stats" }, coverage.withStats)} of {open({}, coverage.total)} connections ({percent(coverage.withStats, coverage.total)}) have stats
+              linked to them; {open({ has: "none" }, coverage.total - coverage.withStats)} have none.
+              {" "}Have stats but not this metric: {stats.period.map((row) => `${row.metric} ${formatNumber(coverage.withStats - row.n)}`).join(" · ")}.
+              {coverage.unlinkedRows > 0 && <> Another {formatNumber(coverage.unlinkedRows)} client stats rows in {formatNumber(coverage.unlinkedSessions)} sessions carry no connection id, so they are not counted for any connection.</>}
+            </p>
+          </section>
+
           <section aria-label="How is streaming performing?">
             <h2>How is streaming performing?</h2>
             <p className="note">Typical = the middle value across connections, each connection counted once by the median of its own readings. A day with fewer than {DAY_MIN} connections measuring the metric is left as a gap. Click a day to open its connections.</p>
@@ -63,13 +72,6 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
 
           <Environment range={range} groups={stats.environments} />
 
-          <section className="card panel" aria-label="Data coverage">
-            <p className="note">
-              <b>Data coverage:</b> {open({ has: "stats" }, coverage.withStats)} of {open({}, coverage.total)} connections ({percent(coverage.withStats, coverage.total)}) have stats
-              linked to them; {open({ has: "none" }, coverage.total - coverage.withStats)} have none.
-              {coverage.unlinkedRows > 0 && <> Another {formatNumber(coverage.unlinkedRows)} client stats rows in {formatNumber(coverage.unlinkedSessions)} sessions carry no connection id, so they are not counted for any connection.</>}
-            </p>
-          </section>
         </div>
       )}
     </main>

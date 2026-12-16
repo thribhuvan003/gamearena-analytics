@@ -394,7 +394,7 @@ export const GROUP_MIN = 50;   // an OS · browser gets its own row from this ma
 // A list of /stats: connections started in the range (alias c); has = with any stats row, with none, or with that metric; small = only
 // those whose OS · browser (within the device, when set) has fewer than GROUP_MIN connections measuring that metric in the range;
 // day = UTC start day; plus device, OS, browser.
-export type StatsCohort = { kind: "stats"; has?: "stats" | "none" | Metric; small?: boolean; day?: string; device?: string; os?: string; browser?: string };
+export type StatsCohort = { kind: "stats"; has?: "stats" | "none" | Metric; small?: boolean; short?: boolean; day?: string; device?: string; os?: string; browser?: string };
 
 function statsWhere(cohort: StatsCohort, next: (value: unknown) => string): string {   // A stats list as SQL on alias c
   const parts: string[] = [];
@@ -403,7 +403,7 @@ function statsWhere(cohort: StatsCohort, next: (value: unknown) => string): stri
   else if (cohort.has === "none") parts.push(`NOT ${row("true")}`);
   else if (cohort.has) {
     const metric = next(cohort.has);
-    parts.push(row(`s.metric = ${metric}`));
+    parts.push(row(`s.metric = ${metric}${cohort.short ? " AND s.last_ts - s.first_ts < '30 s'::INTERVAL" : ""}`));
     if (cohort.small) {
       const device = cohort.device ? "AND g.device_type = c.device_type" : "";
       parts.push(`(SELECT count(*) FROM client_connection_summary g JOIN ${STATS_TABLE} gs ON gs.connection_id = g.connection_id AND gs.metric = ${metric}
@@ -420,11 +420,13 @@ function statsWhere(cohort: StatsCohort, next: (value: unknown) => string): stri
 // Grain of the queries below: one row of STATS_TABLE per connection and metric, joined to its connection on the primary key (no fan-out);
 // n = connections measuring that metric, typical = the median of their medians.
 const TYPICAL = "count(*) AS n, percentile_cont(0.5) WITHIN GROUP (ORDER BY s.median) AS typical";
+// Connections whose readings of the metric span under 30 s (first to last): kept, but shown.
+const SHORT = "count(*) FILTER (WHERE s.last_ts - s.first_ts < '30 s'::INTERVAL) AS short";
 const MEASURED = `${CONNS} JOIN ${STATS_TABLE} s ON s.connection_id = c.connection_id`;
 const START_DAY = "(c.started_at AT TIME ZONE 'UTC')::DATE";
 
-export type Typical = { metric: Metric; n: number; typical: number };
-const typical = (row: Record<string, unknown>): Typical => ({ metric: row.metric as Metric, n: Number(row.n), typical: Number(row.typical) });
+export type Typical = { metric: Metric; n: number; typical: number; short: number };
+const typical = (row: Record<string, unknown>): Typical => ({ metric: row.metric as Metric, n: Number(row.n), typical: Number(row.typical), short: Number(row.short ?? 0) });
 
 // The default range of /stats: the latest unbroken run of UTC start days on which every metric has DAY_MIN+ connections measuring it.
 // Grain: start day, over all data. Null when no day qualifies.
@@ -464,7 +466,7 @@ async function getCoverage(range: Range): Promise<Coverage> {
 
 // Per metric over the range, and per metric and UTC start day.
 async function getPeriod(range: Range): Promise<Typical[]> {
-  return (await query<Record<string, unknown>>(`SELECT s.metric, ${TYPICAL} FROM ${MEASURED} GROUP BY 1`, [range.from, range.to])).map(typical);
+  return (await query<Record<string, unknown>>(`SELECT s.metric, ${TYPICAL}, ${SHORT} FROM ${MEASURED} GROUP BY 1`, [range.from, range.to])).map(typical);
 }
 
 export type StatsDay = Typical & { day: string };
