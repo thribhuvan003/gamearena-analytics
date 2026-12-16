@@ -146,7 +146,7 @@ h1 { font-size: 48px; font-weight: 700; letter-spacing: -0.035em; margin: 0; }
   .bars a { grid-template-columns: 106px minmax(20px, 1fr) 50px; gap: 10px; font-size: 14px; }
   .matrix { font-size: 12px; border-spacing: 2px; }
   .matrix thead th { padding: 6px 0; font-size: 11px; }
-  .matrix tr > :nth-child(2), .matrix tr > :nth-child(3) { display: none; }
+  .matrix:not(.full) tr > :nth-child(2), .matrix:not(.full) tr > :nth-child(3) { display: none; }   /* .full (the /stats table) keeps its three columns */
   .matrix td { width: 58px; }
 }
 
@@ -262,3 +262,8 @@ a.row:hover { background: var(--surface-2); }
 
 /* Errors by device, OS and browser: a second tree card under the outcomes */
 .devices { margin-top: 20px; }
+
+/* Stats (/stats): the four trend cards two by two (one column on phones), the line above each chart */
+.trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.trend-head { margin: 0; font-size: 15px; color: var(--text-2); }
+.trend-head b { font-size: 26px; color: var(--text); }

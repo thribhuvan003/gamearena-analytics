@@ -3,10 +3,11 @@
 // connected -> decoded -> disconnected lifecycle; compared with the outcomes and their lists. (2) Every number on the page equals the list
 // it opens (paged to the end, no duplicates), its link reopens the same list, the outcomes add up, on each side the union of the
 // family lists is exactly the connections with errors, in each family the union of its common errors is exactly the family, and each
-// device / OS / browser distribution adds up to the total, with its error counts and errors matching their lists. The error rules themselves are re-derived in SQL by database/check.sql. Exits 1 on any mismatch.
+// device / OS / browser distribution adds up to the total, with its error counts and errors matching their lists. The error rules themselves are re-derived in SQL by database/check.sql.
+// (3) /stats, when its table is built: every count equals its list and the splits add up. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getTypeDetail, GROUP_DIMS, listCohort, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type ErrorType, type Range } from "./queries.ts";
+import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getStats, getTypeDetail, GROUP_DIMS, GROUP_MIN, listCohort, METRICS, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type ErrorType, type Range, type StatsCohort } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 
 // The raw telemetry (its own connection, nothing through the pipeline) and the derived database (only for which sessions were classified).
@@ -130,6 +131,7 @@ async function verifyRange(range: Range) {   // Every number on the page for one
   }
 
   await verifySummary(range, overview.total, anyErrors, ind);
+  await verifyStats(range, overview.total);
 
   console.log(`Total ${overview.total} · clean ${overview.completed_without_errors} · video with errors ${overview.video_with_errors} · no video with errors ${overview.no_video_with_errors} · ${families.length} family rows, ${errors.length} error rows`);
 }
@@ -179,6 +181,36 @@ async function verifySummary(range: Range, total: string, anyErrors: Set<string>
       for (const { name, errors } of rows) await sameCount(range, { kind: "type", type, group: { dim, name } }, errors[type], `${type} ${dim} ${name}`);
     }
   }
+}
+
+async function verifyStats(range: Range, total: string) {   // /stats: each count equals its list; days, and groups plus Other, add up per metric
+  const stats = await getStats(range);
+  if (!stats) return console.log("  (no stats table: /stats not checked)");
+  const { coverage, period, days, environments } = stats;
+  const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
+  // The parser's own key order, so the link check compares like with like.
+  const cohort = (c: Omit<StatsCohort, "kind">): StatsCohort => ({ kind: "stats", has: c.has, small: c.small, day: c.day, device: c.device, os: c.os, browser: c.browser });
+  check("stats: total", coverage.total, total);
+  await sameCount(range, cohort({ has: "stats" }), coverage.withStats, "stats with stats");
+  await sameCount(range, cohort({ has: "none" }), coverage.total - coverage.withStats, "stats none");
+  for (const metric of METRICS) {
+    const n = period.find((row) => row.metric === metric)?.n ?? 0;
+    await sameCount(range, cohort({ has: metric }), n, `stats ${metric}`);
+    const metricDays = days.filter((row) => row.metric === metric);
+    check(`stats ${metric}: days add up`, sum(metricDays.map((row) => row.n)), n);
+    for (const row of metricDays) await sameCount(range, cohort({ has: metric, day: row.day }), row.n, `stats ${metric} ${row.day}`);
+    const groups = environments.filter((row) => row.metric === metric);
+    for (const device of [null, ...new Set(groups.flatMap((row) => (row.device === null ? [] : [row.device])))]) {
+      const tab = groups.filter((row) => row.device === device), label = `stats ${metric} ${device ?? "all"}`;
+      const where = { has: metric, device: device ?? undefined };
+      if (device === null) check(`${label}: groups add up`, sum(tab.map((row) => row.n)), n);
+      for (const row of tab.filter((r) => r.n >= GROUP_MIN)) await sameCount(range, cohort({ ...where, os: row.os, browser: row.browser }), row.n, `${label} ${row.os} · ${row.browser}`);
+      const other = sum(tab.filter((r) => r.n < GROUP_MIN).map((r) => r.n));
+      if (other > 0) await sameCount(range, cohort({ ...where, small: true }), other, `${label} Other`);
+    }
+    check(`stats ${metric}: devices add up`, sum(groups.filter((row) => row.device !== null).map((row) => row.n)), n);
+  }
+  console.log(`Stats: ${coverage.withStats} of ${coverage.total} with stats; ${period.map((row) => `${row.metric} ${row.n}`).join(", ")}`);
 }
 
 async function main() {   // Runs the checks for all data, its last ten days and an empty range, then exits with the result
