@@ -1,4 +1,4 @@
-# Reads the raw telemetry: finds finished sessions, then reads their events and user agents.
+# Reads the raw telemetry: finds finished sessions, then reads their events, stats and user agents.
 # Called by __main__.py every round and by status.py. Never writes.
 # "Now" is the database clock. Events dated in the future are ignored until that time.
 
@@ -13,7 +13,7 @@ BEGINNING = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 ReadySession = namedtuple(
     "ReadySession",
-    "session_id last_event_at event_count end_reason",
+    "session_id last_event_at event_count end_reason stats_count last_stats_at",
 )
 
 LAST_PROCESSED_SQL = """
@@ -24,7 +24,7 @@ SELECT max(last_event_at) FROM processed_sessions WHERE processed_at IS NOT NULL
 # - new: no row yet,
 # - not saved since its last pickup, and given back or not saved within
 #   CLAIM_TIMEOUT_MINUTES (its pipeline stopped),
-# - saved, and changed since: different event count, last event time, or older rules.
+# - saved, and changed since: different event count, last event time, stats rows, or older rules.
 # Never a session saved with newer rules than this pipeline has.
 # Finished: 10 min after session_ended (late events can still arrive), or 2 h with no events.
 READY_SESSIONS_SQL = f"""
@@ -33,6 +33,14 @@ WITH candidates AS (
     FROM {config.EVENTS_TABLE}
     WHERE recorded_at > %(since)s
       AND recorded_at <= now()
+    UNION
+    -- Stats that arrived late, after the session's events (only the rows STATS_SQL reads).
+    SELECT DISTINCT session_id
+    FROM {config.STATS_TABLE}
+    WHERE created_at > %(since)s
+      AND created_at <= now()
+      AND source::TEXT = 'client'
+      AND connection_id IS NOT NULL
     UNION
     -- Not saved since the last pickup: found whatever the lookback.
     SELECT session_id
@@ -52,13 +60,25 @@ summary AS (
     WHERE session_id IN (SELECT session_id FROM candidates)
       AND recorded_at <= now()
     GROUP BY session_id
+),
+stats AS (
+    SELECT session_id, count(*) AS stats_count, max(created_at) AS last_stats_at
+    FROM {config.STATS_TABLE}
+    WHERE session_id IN (SELECT session_id FROM summary)
+      AND created_at <= now()
+      AND source::TEXT = 'client'
+      AND connection_id IS NOT NULL
+    GROUP BY session_id
 )
 SELECT
     s.session_id,
     s.last_event_at,
     s.event_count,
-    CASE WHEN s.ended THEN 'session_ended' ELSE 'inactive' END AS end_reason
+    CASE WHEN s.ended THEN 'session_ended' ELSE 'inactive' END AS end_reason,
+    coalesce(st.stats_count, 0) AS stats_count,
+    st.last_stats_at
 FROM summary s
+LEFT JOIN stats st ON st.session_id = s.session_id
 LEFT JOIN processed_sessions p ON p.session_id = s.session_id
 WHERE (p.session_id IS NULL OR p.rules_version <= %(rules_version)s)
   AND CASE
@@ -66,8 +86,9 @@ WHERE (p.session_id IS NULL OR p.rules_version <= %(rules_version)s)
         WHEN p.picked_up_at IS NULL OR p.processed_at IS NULL
             OR p.processed_at < p.picked_up_at
             THEN p.picked_up_at IS NULL OR p.picked_up_at < now() - %(claim_timeout)s
-        ELSE (p.last_event_at, p.event_count, p.rules_version)
-            <> (s.last_event_at, s.event_count, %(rules_version)s)
+        ELSE (p.last_event_at, p.event_count, p.rules_version, p.stats_count)
+            <> (s.last_event_at, s.event_count, %(rules_version)s, coalesce(st.stats_count, 0))
+            OR p.last_stats_at IS DISTINCT FROM st.last_stats_at
       END
   AND (
         (s.ended AND s.last_event_at <= now() - %(settle_time)s)
@@ -99,6 +120,24 @@ FROM {config.EVENTS_TABLE}
 WHERE session_id = ANY(%(ids)s::UUID[])
   AND recorded_at <= now()
 ORDER BY session_id, recorded_at, id
+"""
+
+# Each client-reported stats row with a connection_id, with only the arrays the Stats page uses.
+# Rows without a connection_id stay out: they are never assigned to a connection.
+STATS_SQL = f"""
+SELECT
+    session_id,
+    connection_id,
+    samples->'ts' AS ts,
+    samples->'fps' AS fps,
+    samples->'latency' AS latency,
+    samples->'jitter' AS jitter,
+    samples->'bitrate' AS bitrate
+FROM {config.STATS_TABLE}
+WHERE session_id = ANY(%(ids)s::UUID[])
+  AND source::TEXT = 'client'
+  AND connection_id IS NOT NULL
+  AND created_at <= now()
 """
 
 # User agent of each connection. id here = connection_id in the events.
@@ -144,6 +183,18 @@ def read_events(conn, session_ids):
             events_by_session[event["session_id"]].append(event)
 
     return events_by_session
+
+
+# Return {(session_id, connection_id): its stats rows}.
+def read_stats(conn, session_ids):
+    stats_by_connection = {}
+
+    with conn.cursor(row_factory=dict_row) as cursor:
+        for row in cursor.execute(STATS_SQL, {"ids": session_ids}):
+            key = (row["session_id"], row["connection_id"])
+            stats_by_connection.setdefault(key, []).append(row)
+
+    return stats_by_connection
 
 
 # Return {connection_id: user agent}.

@@ -9,6 +9,7 @@ import { cohortView, href, hrefString } from "@/lib/links";
 import { DAY_MIN, type Metric, type Range, type Stats } from "@backend/queries";
 
 const LABEL: Record<Metric, string> = { fps: "FPS", latency: "Latency", jitter: "Jitter", bitrate: "Bitrate" };
+export const COLOR: Record<Metric, string> = { fps: "#0071e3", latency: "#e8590c", jitter: "#7048e8", bitrate: "#2b8a3e" };
 const UNIT: Record<Metric, string> = { fps: "frames per second", latency: "unit pending", jitter: "unit pending", bitrate: "unit pending" };
 
 function pointsFor(rows: { day?: string; week?: string; n: number; typical: number }[], dates: string[], field: "day" | "week", range: Range, metric: Metric): DayPoint[] {   // One point per date in order; dates without enough connections stay null
@@ -38,8 +39,8 @@ function PointList({ points, grain }: { points: DayPoint[]; grain: "day" | "week
 
 export default function Trend({ range, metric, stats, every, weekStarts }: { range: Range; metric: Metric; stats: Stats; every: string[]; weekStarts: string[] }) {   // every = each day shown, weekStarts = each UTC Monday shown, both in order
   const overall = stats.period.find((row) => row.metric === metric);
-  const daily = pointsFor(stats.days.filter((row) => row.metric === metric) as { day: string; n: number; typical: number }[], every, "day", range, metric);
-  const weekly = pointsFor(stats.weeks.filter((row) => row.metric === metric) as { week: string; n: number; typical: number }[], weekStarts, "week", range, metric);
+  const daily = pointsFor(stats.days.filter((row) => row.metric === metric), every, "day", range, metric);
+  const weekly = pointsFor(stats.weeks.filter((row) => row.metric === metric), weekStarts, "week", range, metric);
   return (
     <section className="card panel" aria-label={LABEL[metric]}>
       <div className="panel-head">
@@ -52,17 +53,17 @@ export default function Trend({ range, metric, stats, every, weekStarts }: { ran
             <p className="trend-head"><b>{formatReading(overall.typical)}</b>{metric === "fps" && <span className="trend-unit">fps</span>}</p>
             <p className="trend-meta">
               Median of connection medians · <Link href={href(range, cohortView({ kind: "stats", has: metric }))} prefetch={false} className="num-link">{formatNumber(overall.n)}</Link> connections
-              {" "}(<Link href={href(range, cohortView({ kind: "stats", has: metric, short: true }))} prefetch={false} className="num-link">{formatNumber(overall.short)}</Link> measured under 30 s; included)
+              {" "}(<Link href={href(range, cohortView({ kind: "stats", has: metric, short: true }))} prefetch={false} className="num-link">{formatNumber(overall.short)}</Link> under 30 s)
             </p>
           </div>
           <Tabs tabs={[
             {
               name: "Daily",
-              content: <><DailyChart points={daily} min={DAY_MIN} label={`Typical ${metric} per start day`} grain="day" /><PointList points={daily} grain="day" /></>,
+              content: <><DailyChart points={daily} min={DAY_MIN} label={`Typical ${metric} per start day`} grain="day" color={COLOR[metric]} overall={overall.typical} /><PointList points={daily} grain="day" /></>,
             },
             {
               name: "Weekly",
-              content: <><DailyChart points={weekly} min={DAY_MIN} label={`Typical ${metric} per start week`} grain="week" /><PointList points={weekly} grain="week" /></>,
+              content: <><DailyChart points={weekly} min={DAY_MIN} label={`Typical ${metric} per start week`} grain="week" color={COLOR[metric]} overall={overall.typical} /><PointList points={weekly} grain="week" /></>,
             },
           ]} />
         </>

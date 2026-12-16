@@ -264,12 +264,14 @@ a.row:hover { background: var(--surface-2); }
 .devices { margin-top: 20px; }
 
 /* Stats (/stats): the four trend cards two by two (one column on phones), the line above each chart */
-.trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 860px) { .trend-grid { grid-template-columns: 1fr; } }
 .trend-summary { margin: -6px 0 -4px; }
 .trend-head { margin: 0; font-size: 15px; color: var(--text-2); }
 .trend-head b { font-size: 30px; color: var(--text); letter-spacing: -0.02em; }
 .trend-unit { margin-left: 6px; font-size: 15px; color: var(--text-2); }
 .trend-meta { margin: 4px 0 0; font-size: 14px; color: var(--text-2); }
+.chart-key { margin: 0 0 4px; font-size: 12px; color: var(--text-2); }
 .trend-values { font-size: 13px; color: var(--text-2); }
 .trend-values summary { cursor: pointer; color: var(--blue); }
 .trend-values div { padding: 3px 0; font-variant-numeric: tabular-nums; }
@@ -281,5 +283,8 @@ a.row:hover { background: var(--surface-2); }
 .findings li:first-child { border-top: 0; padding-top: 0; }
 .findings b { min-width: 190px; font-weight: 600; color: var(--text); }
 .findings .pending { color: var(--text-3); font-size: 13px; }
-.stats-page .stats b a { text-decoration: none; }
 .stats-page .note { margin: 0; }
+.stats-page .coverage { font-size: 15px; }
+.stats-page .coverage b, .stats-page .coverage .num-link { font-size: 48px; font-weight: 800; color: var(--text); }
+.stats-page .split { height: 14px; margin: 16px 0 12px; border-radius: 7px; background: #d2d2d7; overflow: hidden; }
+.stats-page .split span { display: block; height: 100%; background: #0071e3; }

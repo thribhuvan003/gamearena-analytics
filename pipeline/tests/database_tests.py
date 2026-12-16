@@ -25,9 +25,10 @@ SOURCE, DERIVED, RESTRICTED_USER = (
     f"gamearena_test_derived_{RUN}",
     f"gamearena_test_user_{RUN}",
 )
-EVENTS, CONNECTIONS = (
+EVENTS, CONNECTIONS, STATS = (
     f"{SOURCE}.public.session_telemetry_events",
     f"{SOURCE}.public.session_client_connections",
+    f"{SOURCE}.public.session_telemetry_stats",
 )
 
 # Set before the pipeline is imported, because config.py reads them then.
@@ -38,6 +39,7 @@ os.environ.update(
     ANALYTICS_DB_NAME=DERIVED,
     ANALYTICS_EVENTS_TABLE=EVENTS,
     ANALYTICS_CONNECTIONS_TABLE=CONNECTIONS,
+    ANALYTICS_STATS_TABLE=STATS,
     ANALYTICS_WAIT_SECONDS="1",
 )
 
@@ -75,6 +77,16 @@ CREATE TABLE {CONNECTIONS} (
     session_id UUID NOT NULL,
     user_agent STRING NOT NULL,
     INDEX (session_id)
+);
+CREATE TABLE {STATS} (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id UUID NOT NULL,
+    connection_id UUID,
+    source STRING NOT NULL,
+    samples JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    INDEX (session_id),
+    INDEX (created_at)
 );
 """
 test_db = None  # the connection the tests write and read with
@@ -187,6 +199,25 @@ def add_session(ended_minutes_ago=60, errors=()):
     return session, connection
 
 
+# Add one raw stats row: readings `seconds` apart starting `minutes_ago`, e.g. fps=[60, 30].
+def add_stats(session, connection, minutes_ago, source="client", **metrics):
+    start = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).timestamp()
+    size = max(len(values) for values in metrics.values())
+    samples = {"ts": [(start + second) * 1000 for second in range(size)], **metrics}
+    test_db.execute(
+        f"INSERT INTO {STATS} (session_id, connection_id, source, samples) VALUES (%s, %s, %s, %s)",
+        [session, connection, source, json.dumps(samples)],
+    )
+
+
+def stats_of(connection):
+    rows = test_db.execute(
+        "SELECT metric, readings, median FROM connection_stats WHERE connection_id = %s",
+        [connection],
+    )
+    return {row["metric"]: (row["readings"], row["median"]) for row in rows}
+
+
 WEBRTC_FAILED = {
     "event": "webrtc.connection.state",
     "state": "failed",
@@ -255,10 +286,12 @@ class PipelineOnADatabase(unittest.TestCase):
         for table in (
             "client_events",
             "client_connection_summary",
+            "connection_stats",
             "processed_sessions",
             "pipeline_rounds",
             EVENTS,
             CONNECTIONS,
+            STATS,
         ):
             test_db.execute(f"DELETE FROM {table} WHERE true")
 
@@ -266,9 +299,11 @@ class PipelineOnADatabase(unittest.TestCase):
     def assert_check_sql_finds_nothing(self):
         numbers = {}
         sql = (ROOT / "database/check.sql").read_text(encoding="utf-8")
-        sql = sql.replace(
-            "gamearena_analytics.public.session_telemetry_events", EVENTS
-        ).replace("gamearena_source.public.session_client_connections", CONNECTIONS)
+        sql = (
+            sql.replace("gamearena_analytics.public.session_telemetry_events", EVENTS)
+            .replace("gamearena_source.public.session_client_connections", CONNECTIONS)
+            .replace("gamearena_analytics.public.session_telemetry_stats", STATS)
+        )
         cursor = test_db.execute(sql)
         while True:
             for name, value in (cursor.fetchone() or {}).items():
@@ -560,7 +595,7 @@ class PipelineOnADatabase(unittest.TestCase):
         with db.connect() as conn:
             round_id = store.start_round(conn)
             found = read.ReadySession(
-                session, datetime.now(timezone.utc), 99, "inactive"
+                session, datetime.now(timezone.utc), 99, "inactive", 0, None
             )
             self.assertEqual(store.pick_sessions(conn, [found], round_id), [])
         self.assertEqual(outcome_of(connection)["error_count"], 0)
@@ -675,7 +710,7 @@ class PipelineOnADatabase(unittest.TestCase):
         _, connection = add_session()
         test_db.execute(f"CREATE USER {RESTRICTED_USER}")
         test_db.execute(
-            f"GRANT SELECT ON TABLE {EVENTS}, {CONNECTIONS} TO {RESTRICTED_USER}"
+            f"GRANT SELECT ON TABLE {EVENTS}, {CONNECTIONS}, {STATS} TO {RESTRICTED_USER}"
         )
         test_db.execute(
             f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {DERIVED}.public.* TO {RESTRICTED_USER}"
@@ -752,6 +787,48 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assertEqual(
             (numbers["too_short_left_out"], numbers["too_short_with_errors"]), (3, 2)
         )
+
+    # Stats
+
+    def test_stats_are_saved_per_connection_and_metric(self):
+        session, connection = add_session(ended_minutes_ago=60)
+        add_stats(session, connection, 68, fps=[60, 30, 62], latency=[20, None, 24])
+        add_stats(session, connection, 59.9, fps=[50, 50, 50])  # after the disconnect
+        add_stats(session, None, 65, fps=[1])  # no connection_id: never assigned
+        add_stats(
+            session, connection, 65, source="host", fps=[1]
+        )  # reported by the host
+        run_round()
+        self.assertEqual(stats_of(connection), {"fps": (3, 60), "latency": (2, 22)})
+        numbers = self.assert_check_sql_finds_nothing()
+        self.assertEqual(numbers["readings_after_disconnect"], 3)
+
+    def test_odd_stats_payloads_do_not_stop_the_pipeline(self):
+        session, connection = add_session(ended_minutes_ago=60)
+        for samples in (
+            {"ts": None, "fps": [60]},
+            {"ts": 5, "fps": 5},
+            {"fps": [60]},
+            {},
+        ):
+            test_db.execute(
+                f"INSERT INTO {STATS} (session_id, connection_id, source, samples) VALUES (%s, %s, 'client', %s)",
+                [session, connection, json.dumps(samples)],
+            )
+        add_stats(session, connection, 65, fps=[40, "60", True])
+        run_round()
+        self.assertEqual(stats_of(connection), {"fps": (1, 40)})
+        self.assert_check_sql_finds_nothing()
+
+    def test_stats_that_arrive_later_classify_the_session_again(self):
+        session, connection = add_session(ended_minutes_ago=60)
+        self.assertEqual(run_round(), 1)
+        self.assertEqual(stats_of(connection), {})
+        add_stats(session, connection, 65, jitter=[3, 5])
+        self.assertEqual(run_round(), 1)
+        self.assertEqual(stats_of(connection), {"jitter": (2, 4)})
+        self.assertEqual(run_round(), 0)
+        self.assert_check_sql_finds_nothing()
 
     def test_odd_payloads_do_not_stop_the_pipeline(self):
         session, connection = add_session()

@@ -179,6 +179,7 @@ def classify_ready_sessions(conn, round_id, limit, full):
 def classify_batch(conn, batch, round_id):
     session_ids = [session.session_id for session in batch]
     events_by_session = read.read_events(conn, session_ids)
+    stats_by_connection = read.read_stats(conn, session_ids)
     user_agents = read.read_user_agents(conn, session_ids)
 
     client_events = []
@@ -188,7 +189,8 @@ def classify_batch(conn, batch, round_id):
         client_events += new_events
         outcomes += new_outcomes
 
-    return store.save_sessions(conn, batch, client_events, outcomes, round_id)
+    stats = classify.summarize_stats(stats_by_connection, outcomes)
+    return store.save_sessions(conn, batch, client_events, outcomes, stats, round_id)
 
 
 # Run work() in one transaction and commit. When CockroachDB asks for a retry,

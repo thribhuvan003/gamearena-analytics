@@ -1,8 +1,9 @@
--- just setup: creates the pipeline's four tables in the derived database. Safe to run again.
+-- just setup: creates the pipeline's five tables in the derived database. Safe to run again.
 -- Written by pipeline/store.py, read by the dashboard (backend/queries.ts) and database/check.sql.
 --
 --   client_connection_summary  one row per client connection: its times, errors, outcome and device
 --   client_events              one row per error, warning or activity event of those connections
+--   connection_stats           one row per client connection and metric: its readings and their median
 --   processed_sessions         one row per session: what was saved, and which round works on it
 --   pipeline_rounds            one row per round of the pipeline
 
@@ -114,6 +115,26 @@ CREATE TABLE IF NOT EXISTS processed_sessions (
     -- Where a normal round starts to look, and which sessions have older rules.
     INDEX processed_sessions_last (last_event_at),
     INDEX processed_sessions_rules (rules_version)
+);
+
+-- The session's raw stats rows when saved, so stats that arrive later classify it again.
+ALTER TABLE processed_sessions ADD COLUMN IF NOT EXISTS stats_count INT8 NOT NULL DEFAULT 0;
+ALTER TABLE processed_sessions ADD COLUMN IF NOT EXISTS last_stats_at TIMESTAMPTZ NULL;   -- latest created_at; null = no stats rows
+
+
+-- One row per client connection and metric with at least one reading. No row = no reading of that metric.
+-- Readings: client-reported stats rows with this connection_id, each value paired with ts[i] at the same position,
+-- up to the connection's final disconnect (all of them when there is none). Units are not confirmed.
+CREATE TABLE IF NOT EXISTS connection_stats (
+    connection_id UUID NOT NULL,
+    session_id UUID NOT NULL,
+    metric STRING NOT NULL CHECK (metric IN ('fps', 'latency', 'jitter', 'bitrate')),
+    readings INT8 NOT NULL,
+    median FLOAT8 NOT NULL,              -- Python statistics.median; check.sql recounts it with percentile_cont(0.5)
+    first_ts TIMESTAMPTZ NOT NULL,       -- first and last reading: the Stats page counts connections measured under 30 s
+    last_ts TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (connection_id, metric),
+    INDEX connection_stats_session (session_id)
 );
 
 

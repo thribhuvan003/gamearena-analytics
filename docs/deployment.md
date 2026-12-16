@@ -8,6 +8,7 @@
 
 ```sql
 GRANT SELECT ON TABLE gamearena_analytics.public.session_telemetry_events,
+    gamearena_analytics.public.session_telemetry_stats,
     gamearena_source.public.session_client_connections TO your_pipeline_user;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE gamearena_derived.public.* TO your_pipeline_user;
 ```

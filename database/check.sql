@@ -4,8 +4,8 @@
 -- The rules are written here a second time on purpose, separately from pipeline/rules.py and
 -- pipeline/classify.py, so a mistake in one of them shows.
 --
--- The two raw tables are the defaults; just check swaps in ANALYTICS_EVENTS_TABLE and
--- ANALYTICS_CONNECTIONS_TABLE. Events with a future date do not count until that time.
+-- The three raw tables are the defaults; just check swaps in ANALYTICS_EVENTS_TABLE,
+-- ANALYTICS_CONNECTIONS_TABLE and ANALYTICS_STATS_TABLE. Events with a future date do not count until that time.
 
 
 -- Check 1, connections: each client connection of a processed session is stored once, with the right times.
@@ -302,6 +302,63 @@ SELECT
 FROM processed_sessions p
 LEFT JOIN raw_sessions r ON r.session_id = p.session_id
 WHERE p.processed_at IS NOT NULL;
+
+
+-- connection_stats, recounted by a different route: SQL array expansion and percentile_cont(0.5) instead of
+-- Python's statistics.median (both interpolate the middle two of an even count). The same rules as classify.py:
+-- client-reported rows with this session and connection, each value paired with ts at the same position, both JSON
+-- numbers, ts (epoch ms) up to the final disconnect; a ts or metric that is not an array has no readings. Only stats rows
+-- that existed when the session was saved. Also compares the session and the first and last reading's time (to 1 ms).
+-- Grain: raw = one row per reading; recount = one row per connection and metric. The join to the summary is one row
+-- per connection, so it cannot multiply readings.
+WITH raw AS (
+    SELECT
+        c.connection_id,
+        m.metric,
+        (m.value #>> '{}')::FLOAT8 AS value,
+        (t.ts #>> '{}')::FLOAT8 AS ts_ms,
+        c.session_id,
+        c.disconnected_at IS NOT NULL
+            AND (t.ts #>> '{}')::FLOAT8 > extract(epoch FROM c.disconnected_at) * 1000 AS after_disconnect
+    FROM gamearena_analytics.public.session_telemetry_stats s
+    JOIN client_connection_summary c ON c.connection_id = s.connection_id AND c.session_id = s.session_id
+    JOIN processed_sessions p ON p.session_id = s.session_id AND s.created_at <= p.processed_at,
+        jsonb_array_elements(
+            CASE WHEN jsonb_typeof(s.samples->'ts') = 'array' THEN s.samples->'ts' ELSE '[]' END
+        ) WITH ORDINALITY AS t(ts, i),
+        LATERAL (VALUES
+            ('fps', s.samples->'fps'->(t.i::INT8 - 1)),
+            ('latency', s.samples->'latency'->(t.i::INT8 - 1)),
+            ('jitter', s.samples->'jitter'->(t.i::INT8 - 1)),
+            ('bitrate', s.samples->'bitrate'->(t.i::INT8 - 1))
+        ) AS m(metric, value)
+    WHERE s.source::TEXT = 'client'
+      AND jsonb_typeof(t.ts) = 'number'
+      AND jsonb_typeof(m.value) = 'number'
+),
+recount AS (
+    SELECT connection_id, session_id, metric, count(*) AS readings,
+        percentile_cont(0.5) WITHIN GROUP (ORDER BY value) AS median,
+        min(ts_ms) AS first_ms, max(ts_ms) AS last_ms
+    FROM raw
+    WHERE NOT after_disconnect
+    GROUP BY connection_id, session_id, metric
+)
+SELECT
+    count(*) AS connection_stats_rows,
+    count(*) FILTER (WHERE x.connection_id IS NULL) AS stats_missing,
+    count(*) FILTER (WHERE r.connection_id IS NULL) AS stats_extra,
+    count(*) FILTER (
+        WHERE r.session_id <> x.session_id
+           OR r.readings <> x.readings
+           OR abs(r.median - x.median) > 1e-9 * greatest(1, abs(r.median))
+           OR abs(extract(epoch FROM x.first_ts)::FLOAT8 * 1000 - r.first_ms) > 1
+           OR abs(extract(epoch FROM x.last_ts)::FLOAT8 * 1000 - r.last_ms) > 1
+    ) AS stats_wrong,
+    -- Information: readings left out because they came after the final disconnect (pending KC).
+    (SELECT count(*) FROM raw WHERE after_disconnect) AS readings_after_disconnect
+FROM recount r
+FULL JOIN connection_stats x ON x.connection_id = r.connection_id AND x.metric = r.metric;
 
 
 -- Information, not a failure: "400 Session has ended" counts as activity, because so far it was only
