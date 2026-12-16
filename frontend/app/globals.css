@@ -265,5 +265,21 @@ a.row:hover { background: var(--surface-2); }
 
 /* Stats (/stats): the four trend cards two by two (one column on phones), the line above each chart */
 .trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.trend-summary { margin: -6px 0 -4px; }
 .trend-head { margin: 0; font-size: 15px; color: var(--text-2); }
-.trend-head b { font-size: 26px; color: var(--text); }
+.trend-head b { font-size: 30px; color: var(--text); letter-spacing: -0.02em; }
+.trend-unit { margin-left: 6px; font-size: 15px; color: var(--text-2); }
+.trend-meta { margin: 4px 0 0; font-size: 14px; color: var(--text-2); }
+.trend-values { font-size: 13px; color: var(--text-2); }
+.trend-values summary { cursor: pointer; color: var(--blue); }
+.trend-values div { padding: 3px 0; font-variant-numeric: tabular-nums; }
+.data-quality { font-size: 13px; line-height: 1.55; color: var(--text-3); }
+.data-quality h3 { margin: 0 0 6px; font-size: 14px; color: var(--text); }
+.data-quality ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.findings { list-style: none; margin: 0; padding: 0; display: grid; font-size: 14px; }
+.findings li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 10px 0; border-top: 1px solid var(--line); }
+.findings li:first-child { border-top: 0; padding-top: 0; }
+.findings b { min-width: 190px; font-weight: 600; color: var(--text); }
+.findings .pending { color: var(--text-3); font-size: 13px; }
+.stats-page .stats b a { text-decoration: none; }
+.stats-page .note { margin: 0; }
