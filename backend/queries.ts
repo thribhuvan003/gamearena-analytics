@@ -394,7 +394,7 @@ export const GROUP_MIN = 50;   // an OS · browser gets its own row from this ma
 // A list of /stats: connections started in the range (alias c); has = with any stats row, with none, or with that metric; small = only
 // those whose OS · browser (within the device, when set) has fewer than GROUP_MIN connections measuring that metric in the range;
 // day = UTC start day; plus device, OS, browser.
-export type StatsCohort = { kind: "stats"; has?: "stats" | "none" | Metric; small?: boolean; short?: boolean; day?: string; device?: string; os?: string; browser?: string };
+export type StatsCohort = { kind: "stats"; has?: "stats" | "none" | Metric; small?: boolean; short?: boolean; day?: string; week?: string; device?: string; os?: string; browser?: string };
 
 function statsWhere(cohort: StatsCohort, next: (value: unknown) => string): string {   // A stats list as SQL on alias c
   const parts: string[] = [];
@@ -411,6 +411,7 @@ function statsWhere(cohort: StatsCohort, next: (value: unknown) => string): stri
     }
   }
   if (cohort.day) parts.push(`${START_DAY} = ${next(cohort.day)}::DATE`);
+  if (cohort.week) parts.push(`${START_WEEK} = ${next(cohort.week)}::DATE`);
   if (cohort.device) parts.push(`c.device_type = ${next(cohort.device)}`);
   if (cohort.os) parts.push(`c.os_name = ${next(cohort.os)}`);
   if (cohort.browser) parts.push(`c.browser_name = ${next(cohort.browser)}`);
@@ -424,6 +425,8 @@ const TYPICAL = "count(*) AS n, percentile_cont(0.5) WITHIN GROUP (ORDER BY s.me
 const SHORT = "count(*) FILTER (WHERE s.last_ts - s.first_ts < '30 s'::INTERVAL) AS short";
 const MEASURED = `${CONNS} JOIN ${STATS_TABLE} s ON s.connection_id = c.connection_id`;
 const START_DAY = "(c.started_at AT TIME ZONE 'UTC')::DATE";
+// The Monday of the UTC week the connection started in (ISO week).
+const START_WEEK = "(date_trunc('week', c.started_at AT TIME ZONE 'UTC'))::DATE";
 
 export type Typical = { metric: Metric; n: number; typical: number; short: number };
 const typical = (row: Record<string, unknown>): Typical => ({ metric: row.metric as Metric, n: Number(row.n), typical: Number(row.typical), short: Number(row.short ?? 0) });
@@ -477,6 +480,13 @@ async function getStatsDays(range: Range): Promise<StatsDay[]> {
   return rows.map((row) => ({ ...typical(row), day: String(row.day) }));
 }
 
+// Per metric and UTC start week (the week's Monday); used by the /stats Weekly view.
+export type StatsWeek = Typical & { week: string };
+async function getStatsWeeks(range: Range): Promise<StatsWeek[]> {
+  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_WEEK}::STRING AS week, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, [range.from, range.to]);
+  return rows.map((row) => ({ ...typical(row), week: String(row.week) }));
+}
+
 // Per metric, device (null = all devices) and OS · browser. The page shows groups with GROUP_MIN+ connections and puts the rest in "Other".
 export type Environment = Typical & { device: string | null; os: string; browser: string };
 async function getEnvironments(range: Range): Promise<Environment[]> {
@@ -487,13 +497,13 @@ async function getEnvironments(range: Range): Promise<Environment[]> {
   return rows.map((row) => ({ ...typical(row), device: row.device as string | null, os: String(row.os), browser: String(row.browser) }));
 }
 
-export type Stats = { coverage: Coverage; period: Typical[]; days: StatsDay[]; environments: Environment[] };
+export type Stats = { coverage: Coverage; period: Typical[]; days: StatsDay[]; weeks: StatsWeek[]; environments: Environment[] };
 const TABLE_MISSING = ["3D000", "42P01"];   // the preview database or table is not built
 
 export async function getStats(range: Range): Promise<Stats | null> {   // Every /stats number, or null when the table was not built
   try {
-    const [coverage, period, days, environments] = await Promise.all([getCoverage(range), getPeriod(range), getStatsDays(range), getEnvironments(range)]);
-    return { coverage, period, days, environments };
+    const [coverage, period, days, weeks, environments] = await Promise.all([getCoverage(range), getPeriod(range), getStatsDays(range), getStatsWeeks(range), getEnvironments(range)]);
+    return { coverage, period, days, weeks, environments };
   } catch (error) {
     if (TABLE_MISSING.includes((error as { code?: string }).code ?? "")) return null;
     throw error;

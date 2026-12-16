@@ -186,19 +186,24 @@ async function verifySummary(range: Range, total: string, anyErrors: Set<string>
 async function verifyStats(range: Range, total: string) {   // /stats: each count equals its list; days, and groups plus Other, add up per metric
   const stats = await getStats(range);
   if (!stats) return console.log("  (no stats table: /stats not checked)");
-  const { coverage, period, days, environments } = stats;
+  const { coverage, period, days, weeks, environments } = stats;
   const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
   // The parser's own key order, so the link check compares like with like.
-  const cohort = (c: Omit<StatsCohort, "kind">): StatsCohort => ({ kind: "stats", has: c.has, small: c.small, short: c.short, day: c.day, device: c.device, os: c.os, browser: c.browser });
+  const cohort = (c: Omit<StatsCohort, "kind">): StatsCohort => ({ kind: "stats", has: c.has, small: c.small, short: c.short, day: c.day, week: c.week, device: c.device, os: c.os, browser: c.browser });
   check("stats: total", coverage.total, total);
   await sameCount(range, cohort({ has: "stats" }), coverage.withStats, "stats with stats");
   await sameCount(range, cohort({ has: "none" }), coverage.total - coverage.withStats, "stats none");
   for (const metric of METRICS) {
-    const n = period.find((row) => row.metric === metric)?.n ?? 0;
+    const row0 = period.find((row) => row.metric === metric);
+    const n = row0?.n ?? 0;
     await sameCount(range, cohort({ has: metric }), n, `stats ${metric}`);
+    await sameCount(range, cohort({ has: metric, short: true }), row0?.short ?? 0, `stats ${metric} under 30 s`);
     const metricDays = days.filter((row) => row.metric === metric);
     check(`stats ${metric}: days add up`, sum(metricDays.map((row) => row.n)), n);
     for (const row of metricDays) await sameCount(range, cohort({ has: metric, day: row.day }), row.n, `stats ${metric} ${row.day}`);
+    const metricWeeks = weeks.filter((row) => row.metric === metric);
+    check(`stats ${metric}: weeks add up`, sum(metricWeeks.map((row) => row.n)), n);
+    for (const row of metricWeeks) await sameCount(range, cohort({ has: metric, week: row.week }), row.n, `stats ${metric} week ${row.week}`);
     const groups = environments.filter((row) => row.metric === metric);
     for (const device of [null, ...new Set(groups.flatMap((row) => (row.device === null ? [] : [row.device])))]) {
       const tab = groups.filter((row) => row.device === device), label = `stats ${metric} ${device ?? "all"}`;
