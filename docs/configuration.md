@@ -12,6 +12,7 @@ The pipeline and the dashboard read the same `ANALYTICS_*` environment variables
 | `ANALYTICS_DB_SSLMODE`, `ANALYTICS_DB_SSLROOTCERT` | `disable`, not set | Use `verify-full` on a server |
 | `ANALYTICS_EVENTS_TABLE` | `gamearena_analytics.public.session_telemetry_events` | `database.schema.table` |
 | `ANALYTICS_CONNECTIONS_TABLE` | `gamearena_source.public.session_client_connections` | `database.schema.table` |
+| `ANALYTICS_STATS_TABLE` | `gamearena_analytics.public.session_telemetry_stats` | `database.schema.table` |
 | `ANALYTICS_STATEMENT_TIMEOUT_SECONDS` | `600` | A longer query fails the round. `0` = no limit |
 
 `database/reports/` uses the default table names. Edit them if yours differ. `just check` uses the tables in the settings.

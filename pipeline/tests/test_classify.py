@@ -829,5 +829,61 @@ class Rules(unittest.TestCase):
                 )
 
 
+# A stats row as read.py returns it; ts in epoch milliseconds, seconds after START.
+def stats_row(seconds, **metrics):
+    ms = START.timestamp() * 1000
+    return {
+        "ts": [ms + second * 1000 for second in seconds],
+        **{metric: metrics.get(metric) for metric in classify.STATS_METRICS},
+    }
+
+
+class StatsSummary(unittest.TestCase):
+    # {metric: connection_stats row} of one connection.
+    def summarize(self, rows, disconnected_at=None, key=(SESSION, "client-1")):
+        connection = {
+            "connection_id": "client-1",
+            "session_id": SESSION,
+            "disconnected_at": disconnected_at,
+        }
+        rows_by_metric = classify.summarize_stats({key: rows}, [connection])
+        return {row["metric"]: row for row in rows_by_metric}
+
+    def test_each_metric_uses_only_its_own_numbers(self):
+        stats = self.summarize(
+            [stats_row([0, 1, 2, 3], fps=[60, 30, None, 62], latency=[20, "x", True])]
+        )
+        self.assertEqual(sorted(stats), ["fps", "latency"])
+        self.assertEqual((stats["fps"]["readings"], stats["fps"]["median"]), (3, 60))
+        self.assertEqual(
+            (stats["fps"]["first_ts"], stats["fps"]["last_ts"]),
+            (START, START + timedelta(seconds=3)),
+        )
+        self.assertEqual(
+            (stats["latency"]["readings"], stats["latency"]["median"]), (1, 20)
+        )
+
+    def test_an_even_count_takes_the_middle_two(self):
+        stats = self.summarize(
+            [stats_row([0, 1], fps=[30, 60]), stats_row([2], fps=[])]
+        )
+        self.assertEqual(stats["fps"]["median"], 45)
+
+    def test_values_without_a_ts_are_left_out(self):
+        stats = self.summarize(
+            [stats_row([0], fps=[60, 1, 1]), stats_row([1], fps=None)]
+        )
+        self.assertEqual((stats["fps"]["readings"], stats["fps"]["median"]), (1, 60))
+
+    def test_readings_after_the_final_disconnect_are_left_out(self):
+        end = START + timedelta(seconds=1)
+        stats = self.summarize([stats_row([0, 1, 2], fps=[10, 20, 90])], end)
+        self.assertEqual((stats["fps"]["readings"], stats["fps"]["median"]), (2, 15))
+
+    def test_rows_of_another_session_are_not_used(self):
+        rows = [stats_row([0], fps=[60])]
+        self.assertEqual(self.summarize(rows, key=("session-2", "client-1")), {})
+
+
 if __name__ == "__main__":
     unittest.main()

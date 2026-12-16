@@ -2,9 +2,9 @@
 
 **KC, for you:** client stats would be processed in the existing pipeline round (read.py / store.py) and stored as one summary per
 connection and metric in a single `connection_stats` table. The dashboard reads that table for the Stats page and opens the existing
-connection lists and timelines. A prototype builds the same table from the raw stats with one SQL file (`database/connection_stats.sql`)
-and shows the page on real local data, so the design can be checked before the pipeline changes. The decisions I need from you are
-in [Questions for KC](#questions-for-kc). Removed from the earlier preview: the low-fps rule, the first-decode cut, means, SD, mode and P10/P90.
+connection lists and timelines. Branch `stats-pipeline-integration` does this in the pipeline round, for review; `database/check.sql`
+recounts every row independently. The decisions I need from you are
+in [Questions for KC](#questions-for-kc). Removed from the earlier preview: the low-fps rule, the first-decode cut, means, SD and mode.
 
 ## Why
 
@@ -40,10 +40,9 @@ The raw table `session_telemetry_stats` holds one bucket per row: `session_id`, 
 - **After the final disconnect: excluded, pending KC.** `disconnected_at` is the last `client_disconnected` (NULL if the
   connection reconnected after it; then nothing is excluded). 5,275 buckets in 497 connections end after it (123 of them had
   reconnects), a median 12 minutes later (90th percentile 66 min). A stream should not play after it disconnects, so these are
-  left out; the count is printed by `connection_stats.sql` on every run (50,037 readings today), not stored.
-- **Duplicate timestamps:** one reading per connection and `ts`, from the earliest bucket by (`created_at`, `id`), then the lowest
-  array position within a bucket. A 299k-reading sample had no duplicates at all, so this ordering could not be tested against
-  real ones; it only makes the result deterministic.
+  left out; `just check` prints the count (`readings_after_disconnect`), not stored.
+- **Duplicate timestamps:** not removed. A 299k-reading sample had none, and `check.sql` does not remove them either, so a
+  duplicate would count twice on both sides; if one ever matters, add the rule in both places.
 - **Stats without a connection_id:** 2,380 of 365,881 client rows. They are never given to a connection; the page counts them
   separately (rows and sessions).
 
@@ -80,7 +79,7 @@ No mean, SD, mode, min or max: no page figure needs them.
 3. **Saving** (`pipeline/store.py` `save_sessions`): delete and insert the saved sessions' `connection_stats` rows in the same
    transaction as events and summaries. Readers never see a mix.
 4. **History:** one `RULES_VERSION` bump reprocesses every session.
-5. **Check:** `database/connection_stats.sql` (the prototype) stays as the independent recount, like `check.sql`.
+5. **Check:** `database/check.sql` recounts each connection's readings and median from the raw rows with `percentile_cont(0.5)`.
 
 **Cost of the new lookup** (EXPLAIN of `SELECT DISTINCT session_id FROM session_telemetry_stats WHERE created_at > since`): a range
 scan on the existing `session_telemetry_stats_created_at_idx`, then a primary-key lookup per row for `session_id`. Not a full
@@ -91,11 +90,13 @@ and KC's table (question 6).
 ## Dashboard: figures and queries
 
 Two readers: Sravya wants to see whether streaming is getting better or worse; KC wants to see where it differs and open the
-connections behind it. The page has four sections and nothing else.
+connections behind it. Four sections: coverage (total, with stats, no stats), four daily trends, fps ranges, OS · browser.
 
 **Typical** everywhere = the median of the connections' own medians: each connection counts once, whatever its number of readings,
 and one extreme connection cannot drag the figure (an average of 20, 25, 30, 40 and 500 fps is 123; the typical value is 30).
-No P10/P90, mean, mode or SD on the page.
+No mean, mode, SD or percentile lines on the page.
+**FPS ranges** is a bar chart of connections by their own median fps (under 30, 30–45, 45–55, 55+): a description, not good or
+bad, since the target fps is not confirmed. **By OS and browser** is a bar chart of the typical value per group.
 
 **Default range: the steady run.** Without dates in the URL the page shows the latest unbroken run of UTC start days on which
 **every metric has 30+ connections** (tentative minimum, for KC). Today that is Sep 29 – Oct 17: from Aug 3 to Sep 25 no day has
@@ -103,39 +104,23 @@ more than 28 connections per metric and most have under 10, Sep 26–28 have non
 extends by itself as data arrives; the date filter can still choose any range.
 
 ```
-Streaming performance · Sep 29 – Oct 17 (UTC) · 19-day window · Reporter: client (default) · Measured entity: client connection
+Streaming performance · Sep 29 – Oct 17 (UTC) · 19 days · latest steady run
 
-Telemetry coverage   (first section)
-  total 9,334 · with linked stats 3,813 (40.9%) · no stats 5,521 (59.1%)     (each count opens its list)
-  Metric    Connections with a valid reading   Of all connections   Has stats, not this metric
-  fps       3,622                              38.8%                191
-  latency   3,788                              40.6%                 25
-  jitter    3,788                              40.6%                 25
-  bitrate   3,687                              39.5%                126
-  Data quality: FPS readings with no recorded first decode (kept, not "no video"); unattributed raw stats rows
-  (400 rows in 148 sessions, never assigned); under-30 s connections kept and shown per card; the final-disconnect rule;
-  under-30 windows are gaps; freshness (newest telemetry and last finished pipeline round).
+Telemetry coverage
+  9,334 total connections · 3,813 with linked stats (40.9%) · 5,521 no stats (59.1%)     (each count opens its list)
 
-Performance trends   (four cards, always shown, even when empty; Daily default, Weekly tab)
-  FPS · frames per second       45 fps · Median of connection medians · 3,622 connections   [line per start day/week]
-  Latency · unit pending        24.5   · Median of connection medians · 3,788 connections   [line per start day/week]
-  Jitter · unit pending         10.5   · Median of connection medians · 3,788 connections   [line per start day/week]
-  Bitrate · unit pending        2.1    · Median of connection medians · 3,687 connections   [line per start day/week]
-  Each card links its under-30 s count and lists its plotted values as keyboard-reachable links under the chart.
+Performance trends   (four line charts, 2 × 2; Daily default, Weekly tab)
+  FPS · frames per second       45 fps · 3,622 connections (916 under 30 s)   [line per start day; dashed = whole period]
+  Latency · unit pending        24.5   · 3,788 connections
+  Jitter · unit pending         10.5   · 3,788 connections
+  Bitrate · unit pending        2.1    · 3,687 connections
 
-Compare client environments   tabs fps | latency | jitter | bitrate, then All devices | Desktop | Mobile | …
-  OS · browser         Typical fps   Connections
-  Windows · Chrome     49            1,668
-  …                                  (every group with 50+ connections measuring the metric, most first)
-  Other                —             65   (all smaller groups: a count only, no value; expands to each small group)
+FPS ranges   (bar chart: connections per median fps range)
+  under 30 · 30–45 · 45–55 · 55+
 
-Connection findings
-  No stats             5,521   (click to open the connections without linked stats)
-  Low FPS              pending target
-  High latency         pending units
-  High jitter          pending definition
-  Frequent frame skips pending formula
-  Slow decoding        pending definition
+By OS and browser   tabs fps | latency | jitter | bitrate, then All devices | Desktop | Mobile | …
+  [horizontal bars: typical value per OS · browser with 50+ connections, most connections first]
+  Other: 65 connections in 9 groups under 50   (expands to each small group)
 ```
 
 One short query per block (backend/queries.ts), each commented with its grain and denominator:

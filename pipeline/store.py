@@ -6,7 +6,7 @@
 
 from datetime import timedelta
 
-from pipeline import config, rules
+from pipeline import config, read, rules
 
 START_ROUND_SQL = """
 INSERT INTO pipeline_rounds (status)
@@ -38,18 +38,20 @@ WHERE round_id = %(round_id)s
 # Never a session saved with newer rules than this pipeline has.
 PICK_SQL = """
 INSERT INTO processed_sessions AS p (
-    session_id, last_event_at, event_count, end_reason,
+    session_id, last_event_at, event_count, end_reason, stats_count, last_stats_at,
     rules_version, round_id, picked_up_at
 )
 SELECT
-    session_id, last_event_at, event_count, end_reason,
+    session_id, last_event_at, event_count, end_reason, stats_count, last_stats_at,
     %(rules_version)s, %(round_id)s, now()
 FROM unnest(
     %(session_id)s::UUID[],
     %(last_event_at)s::TIMESTAMPTZ[],
     %(event_count)s::INT8[],
-    %(end_reason)s::TEXT[]
-) AS found(session_id, last_event_at, event_count, end_reason)
+    %(end_reason)s::TEXT[],
+    %(stats_count)s::INT8[],
+    %(last_stats_at)s::TIMESTAMPTZ[]
+) AS found(session_id, last_event_at, event_count, end_reason, stats_count, last_stats_at)
 ON CONFLICT (session_id) DO UPDATE
 SET round_id = excluded.round_id,
     picked_up_at = excluded.picked_up_at
@@ -58,8 +60,9 @@ WHERE p.rules_version <= excluded.rules_version
         WHEN p.picked_up_at IS NULL OR p.processed_at IS NULL
             OR p.processed_at < p.picked_up_at
             THEN p.picked_up_at IS NULL OR p.picked_up_at < now() - %(claim_timeout)s
-        ELSE (p.last_event_at, p.event_count, p.rules_version)
-            <> (excluded.last_event_at, excluded.event_count, excluded.rules_version)
+        ELSE (p.last_event_at, p.event_count, p.rules_version, p.stats_count)
+            <> (excluded.last_event_at, excluded.event_count, excluded.rules_version, excluded.stats_count)
+            OR p.last_stats_at IS DISTINCT FROM excluded.last_stats_at
       END
 RETURNING session_id
 """
@@ -70,14 +73,18 @@ UPDATE processed_sessions AS p
 SET last_event_at = saved.last_event_at,
     event_count = saved.event_count,
     end_reason = saved.end_reason,
+    stats_count = saved.stats_count,
+    last_stats_at = saved.last_stats_at,
     rules_version = %(rules_version)s,
     processed_at = now()
 FROM unnest(
     %(session_id)s::UUID[],
     %(last_event_at)s::TIMESTAMPTZ[],
     %(event_count)s::INT8[],
-    %(end_reason)s::TEXT[]
-) AS saved(session_id, last_event_at, event_count, end_reason)
+    %(end_reason)s::TEXT[],
+    %(stats_count)s::INT8[],
+    %(last_stats_at)s::TIMESTAMPTZ[]
+) AS saved(session_id, last_event_at, event_count, end_reason, stats_count, last_stats_at)
 WHERE p.session_id = saved.session_id
   AND p.round_id = %(round_id)s
   AND p.rules_version <= %(rules_version)s
@@ -97,6 +104,7 @@ WHERE session_id = ANY(%(ids)s::UUID[])
 DELETE_SQL = (
     "DELETE FROM client_events WHERE session_id = ANY(%(ids)s::UUID[])",
     "DELETE FROM client_connection_summary WHERE session_id = ANY(%(ids)s::UUID[])",
+    "DELETE FROM connection_stats WHERE session_id = ANY(%(ids)s::UUID[])",
 )
 
 # Columns and SQL types of each table, as in database/setup.sql.
@@ -139,8 +147,18 @@ EVENT_COLUMNS = {
     "signature": "TEXT",
 }
 
+STATS_COLUMNS = {
+    "connection_id": "UUID",
+    "session_id": "UUID",
+    "metric": "TEXT",
+    "readings": "INT8",
+    "median": "FLOAT8",
+    "first_ts": "TIMESTAMPTZ",
+    "last_ts": "TIMESTAMPTZ",
+}
+
 # What the round found about each session (read.ReadySession).
-FOUND_COLUMNS = ("session_id", "last_event_at", "event_count", "end_reason")
+FOUND_COLUMNS = read.ReadySession._fields
 
 
 # Add a "running" round and return its ID.
@@ -166,7 +184,7 @@ def pick_sessions(conn, ready_sessions, round_id):
 # Replace the results of the sessions this round still has, and mark them saved.
 # A session another round took over (after CLAIM_TIMEOUT_MINUTES) is left alone.
 # The caller commits, so readers never see a mix. Returns (sessions, connections, events) saved.
-def save_sessions(conn, batch, client_events, outcomes, round_id):
+def save_sessions(conn, batch, client_events, outcomes, stats, round_id):
     parameters = session_parameters(batch, round_id)
     saved = {row[0] for row in conn.execute(MARK_SAVED_SQL, parameters)}
 
@@ -174,8 +192,10 @@ def save_sessions(conn, batch, client_events, outcomes, round_id):
         conn.execute(sql, {"ids": list(saved)})
     client_events = [row for row in client_events if row["session_id"] in saved]
     outcomes = [row for row in outcomes if row["session_id"] in saved]
+    stats = [row for row in stats if row["session_id"] in saved]
     insert_rows(conn, "client_events", EVENT_COLUMNS, client_events)
     insert_rows(conn, "client_connection_summary", CONNECTION_COLUMNS, outcomes)
+    insert_rows(conn, "connection_stats", STATS_COLUMNS, stats)
 
     conn.execute(COUNT_SAVED_SQL, {"saved": len(saved), "round_id": round_id})
     return len(saved), len(outcomes), len(client_events)

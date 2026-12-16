@@ -6,7 +6,7 @@ import re
 from collections import namedtuple
 
 # Raise this when results change; the next round reclassifies every session.
-RULES_VERSION = 15
+RULES_VERSION = 16
 
 # Connections this short (seconds) are not stored or counted.
 SHORT_CONNECTION_SECONDS = 2

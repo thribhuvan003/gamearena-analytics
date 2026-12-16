@@ -1,9 +1,13 @@
 # Turns one session's events into client_events and client_connection_summary rows. No database.
 # Called by __main__.py. Each client connection is judged only on its own events.
 
-from datetime import timedelta
+import statistics
+from datetime import datetime, timedelta, timezone
 
 from pipeline import rules, useragent
+
+# As the CHECK in database/setup.sql.
+STATS_METRICS = ("fps", "latency", "jitter", "bitrate")
 
 
 # Classify each client connection of one session.
@@ -191,3 +195,50 @@ def decide_outcome(connection):
     if connection["lifecycle_complete"]:
         return "completed_without_errors"
     return "video_incomplete_without_errors"
+
+
+# Return the connection_stats rows of these connections (client_connection_summary rows).
+# Per metric, each value is paired with ts at the same position (ts = epoch milliseconds).
+# A missing or non-numeric value or ts is skipped, never zero. Readings after the final
+# disconnect are left out; all are kept when there is none. Median: statistics.median.
+def summarize_stats(stats_by_connection, connections):
+    rows = []
+    for connection in connections:
+        key = (connection["session_id"], connection["connection_id"])
+        stats_rows = stats_by_connection.get(key, [])
+        end = connection["disconnected_at"]
+        end_ms = None if end is None else end.timestamp() * 1000
+        for metric in STATS_METRICS:
+            readings = [
+                (ts, value)
+                for row in stats_rows
+                for ts, value in zip(as_list(row["ts"]), as_list(row[metric]))
+                if is_number(ts)
+                and is_number(value)
+                and (end_ms is None or ts <= end_ms)
+            ]
+            if not readings:
+                continue
+            times = [ts for ts, _ in readings]
+            rows.append(
+                {
+                    "connection_id": connection["connection_id"],
+                    "session_id": connection["session_id"],
+                    "metric": metric,
+                    "readings": len(readings),
+                    "median": float(statistics.median(value for _, value in readings)),
+                    "first_ts": datetime.fromtimestamp(min(times) / 1000, timezone.utc),
+                    "last_ts": datetime.fromtimestamp(max(times) / 1000, timezone.utc),
+                }
+            )
+    return rows
+
+
+# The JSON array, or [] for anything else (a missing array or an odd payload has no readings).
+def as_list(value):
+    return value if isinstance(value, list) else []
+
+
+# True for a JSON number (true and false are not numbers).
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)

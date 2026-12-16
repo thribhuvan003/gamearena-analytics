@@ -26,6 +26,12 @@ EVENTS_TABLE = os.environ.get(
     "gamearena_analytics.public.session_telemetry_events",
 )
 
+# Raw stats table: rows of readings (arrays paired by position with ts) (read only).
+STATS_TABLE = os.environ.get(
+    "ANALYTICS_STATS_TABLE",
+    "gamearena_analytics.public.session_telemetry_stats",
+)
+
 # Raw connections table, with each connection's user agent (read only).
 CONNECTIONS_TABLE = os.environ.get(
     "ANALYTICS_CONNECTIONS_TABLE",
@@ -64,6 +70,7 @@ PROTECTED_DATABASES = {
     "system",
     "postgres",
     EVENTS_TABLE.split(".")[0].lower(),
+    STATS_TABLE.split(".")[0].lower(),
     CONNECTIONS_TABLE.split(".")[0].lower(),
 }
 
@@ -93,6 +100,7 @@ def validate_config():
     table_name = r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}"
     for setting, table in (
         ("ANALYTICS_EVENTS_TABLE", EVENTS_TABLE),
+        ("ANALYTICS_STATS_TABLE", STATS_TABLE),
         ("ANALYTICS_CONNECTIONS_TABLE", CONNECTIONS_TABLE),
     ):
         if not re.fullmatch(table_name, table):

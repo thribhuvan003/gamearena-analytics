@@ -110,10 +110,17 @@ def show_status(conn):
 # Stops with exit code 1 when a *_missing, *_extra or *_wrong number is not 0.
 def run_check(conn):
     sql = Path("database/check.sql").read_text(encoding="utf-8")
-    sql = sql.replace(
-        "gamearena_analytics.public.session_telemetry_events", config.EVENTS_TABLE
-    ).replace(
-        "gamearena_source.public.session_client_connections", config.CONNECTIONS_TABLE
+    sql = (
+        sql.replace(
+            "gamearena_analytics.public.session_telemetry_events", config.EVENTS_TABLE
+        )
+        .replace(
+            "gamearena_source.public.session_client_connections",
+            config.CONNECTIONS_TABLE,
+        )
+        .replace(
+            "gamearena_analytics.public.session_telemetry_stats", config.STATS_TABLE
+        )
     )
 
     failed = []
