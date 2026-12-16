@@ -6,6 +6,10 @@ export function formatNumber(value: string | number): string {   // "6501" -> "6
   return Number(value).toLocaleString("en-US");
 }
 
+export function formatReading(value: number | null | undefined): string {   // A stats value as reported, at most one decimal: "47.5", "1,204"; "—" when there is none
+  return value === null || value === undefined ? "—" : value.toLocaleString("en-US", { maximumFractionDigits: 1 });
+}
+
 export function percent(part: string | number, whole: string | number): string {   // "88.2%" (one decimal), "<0.1%" or ">99.9%" when rounding would say none or all, "—" when whole is 0
   if (Number(whole) === 0) return "—";
   const text = ((100 * Number(part)) / Number(whole)).toFixed(1);
@@ -105,6 +109,11 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       const parts = [AGENT_TITLES[cohort.dim], cohort.group];
       if (cohort.signature !== undefined) parts.push(FAMILY_LABELS[cohort.family!] ?? cohort.family!, cohort.signature);
       return parts.join(" · ");
+    }
+    case "stats": {
+      const what = cohort.has === "stats" ? "With stats" : cohort.has === "none" ? "No connection-linked stats" : cohort.has ? `With ${cohort.has} readings` : "Client connections";
+      const small = cohort.small ? "Other: OS · browser groups too small for their own row" : undefined;
+      return [what, small, cohort.device, cohort.os && cohort.browser ? `${cohort.os} · ${cohort.browser}` : cohort.os ?? cohort.browser, cohort.day && formatShortDay(cohort.day)].filter(Boolean).join(" · ");
     }
   }
 }

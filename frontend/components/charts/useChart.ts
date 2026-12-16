@@ -16,12 +16,20 @@ export const GREY_INK = "#6e6e73";
 export const BARE_AXIS = { axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false } };   // an axis with labels only
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 
-export function useChart(option: ChartOption): RefObject<HTMLDivElement | null> {   // The ref for the chart's box; redraws when the option changes (memoize it)
+// The ref for the chart's box; redraws when the option changes (memoize it). onClick, if given, gets the x-axis position clicked.
+export function useChart(option: ChartOption, onClick?: (index: number) => void): RefObject<HTMLDivElement | null> {
   const box = useRef<HTMLDivElement>(null);
+  const click = useRef(onClick);
+  click.current = onClick;
   useEffect(() => {
     if (!box.current) return;
     const chart = init(box.current, undefined, { renderer: "svg" });
     chart.setOption({ textStyle: { fontFamily: FONT }, animation: false, ...option });
+    // Anywhere in the plot, not only on a point: the clicked pixel's position on the x axis.
+    chart.getZr().on("click", ({ offsetX, offsetY }) => {
+      if (!click.current || !chart.containPixel("grid", [offsetX, offsetY])) return;
+      click.current(Math.round(chart.convertFromPixel("grid", [offsetX, offsetY])[0]));
+    });
     const resize = new ResizeObserver(() => chart.resize());
     resize.observe(box.current);
     return () => { resize.disconnect(); chart.dispose(); };

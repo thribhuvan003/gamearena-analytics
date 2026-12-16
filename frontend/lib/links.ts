@@ -1,8 +1,8 @@
 // links.ts: the URL holds everything (dates, which list is open, which connection). Used by app/page.tsx, every component that links, and backend/verify.ts.
 
-import { AGENT_DIMS, DURATIONS, ERROR_TYPES, FAMILIES, GROUP_DIMS, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
+import { AGENT_DIMS, DURATIONS, ERROR_TYPES, FAMILIES, GROUP_DIMS, METRICS, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
 
-const LISTS = ["all", "video", "outcome", "step", "errors", "type", "when", "agent"] as const;
+const LISTS = ["all", "video", "outcome", "step", "errors", "type", "when", "agent", "stats"] as const;
 
 // What the side sheet shows: a list (list + its filters + page) or one connection from it (sess + conn + epage). Empty = closed.
 export type View = {
@@ -17,6 +17,12 @@ export type View = {
   dim?: string;
   grp?: string;
   lasted?: string;
+  has?: string;       // stats: "stats", "none" or a metric
+  small?: "1";        // stats: only OS · browser groups under GROUP_MIN for the metric ("Other")
+  day?: string;       // stats: UTC start day
+  dev?: string;       // stats: device type, OS, browser
+  os?: string;
+  br?: string;
   page?: number;
   sess?: string;
   conn?: string;
@@ -49,7 +55,8 @@ export function readView(params: Record<string, string | string[] | undefined>):
   const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
   return {
     list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
-    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"),
+    has: text("has"), small: oneOf(text("small"), ["1"] as const), day: text("day"), dev: text("dev"), os: text("os"), br: text("br"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
 
@@ -76,6 +83,8 @@ export function toCohort(view: View): Cohort | null {   // The connection list a
       return view.after === undefined ? null : { kind: "when", after: view.after === "1" };
     case "agent":
       return agentCohort(view);
+    case "stats":
+      return statsCohort(view);
     default:
       return null;
   }
@@ -107,6 +116,17 @@ function agentCohort(view: View): Cohort | null {   // A device type, OS or brow
   return family && fits(view.sig, 1000) ? { ...cohort, family, signature: view.sig } : null;
 }
 
+function statsCohort(view: View): Cohort | null {   // A /stats list, or null if a part is invalid
+  const has = oneOf(view.has, ["stats", "none", ...METRICS] as const);
+  const fits = (value: string | undefined) => value === undefined || (value.length > 0 && value.length <= 200);   // reaches SQL only as a parameter
+  if ((view.has !== undefined && !has) || (view.small && !METRICS.some((metric) => metric === has))) return null;
+  if (view.day !== undefined && !realDay(view.day)) return null;
+  if (!fits(view.dev) || !fits(view.os) || !fits(view.br)) return null;
+  return {
+    kind: "stats", has, small: view.small ? true : undefined, day: view.day, device: view.dev, os: view.os, browser: view.br,
+  };
+}
+
 export function cohortView(cohort: Cohort): View {   // The URL part that opens a cohort's list
   switch (cohort.kind) {
     case "all":
@@ -125,6 +145,10 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
       return { list: "when", after: cohort.after ? "1" : "0" };
     case "agent":
       return { list: "agent", dim: cohort.dim, grp: cohort.group, fam: cohort.family, sig: cohort.signature };
+    case "stats":
+      return {
+        list: "stats", has: cohort.has, small: cohort.small ? "1" : undefined, day: cohort.day, dev: cohort.device, os: cohort.os, br: cohort.browser,
+      };
   }
 }
 
