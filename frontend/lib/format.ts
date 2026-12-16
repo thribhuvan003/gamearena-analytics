@@ -6,6 +6,16 @@ export function formatNumber(value: string | number): string {   // "6501" -> "6
   return Number(value).toLocaleString("en-US");
 }
 
+// FPS_BANDS of backend/queries.ts as text, each from its first number up to (not including) the next: "under 30", "30–45", "55+".
+// Written out here because client components import this file, which must not load the database code.
+export function fpsBandLabel(index: number): string {
+  return ["under 30", "30–45", "45–55", "55+"][index];
+}
+
+export function formatReading(value: number | null | undefined): string {   // A stats value as reported, at most one decimal: "47.5", "1,204"; "—" when there is none
+  return value === null || value === undefined ? "—" : value.toLocaleString("en-US", { maximumFractionDigits: 1 });
+}
+
 export function percent(part: string | number, whole: string | number): string {   // "88.2%" (one decimal), "<0.1%" or ">99.9%" when rounding would say none or all, "—" when whole is 0
   if (Number(whole) === 0) return "—";
   const text = ((100 * Number(part)) / Number(whole)).toFixed(1);
@@ -105,6 +115,12 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       const parts = [AGENT_TITLES[cohort.dim], cohort.group];
       if (cohort.signature !== undefined) parts.push(FAMILY_LABELS[cohort.family!] ?? cohort.family!, cohort.signature);
       return parts.join(" · ");
+    }
+    case "stats": {
+      const what = cohort.has === "stats" ? "With stats" : cohort.has === "none" ? "No connection-linked stats" : cohort.has ? `With ${cohort.has} readings` : "Client connections";
+      const small = cohort.small ? "Other OS · browser groups" : undefined;
+      const band = cohort.band === undefined ? undefined : `median fps ${fpsBandLabel(cohort.band)}`;
+      return [what, small, cohort.short && "measured under 30 s", band, cohort.device, cohort.os && cohort.browser ? `${cohort.os} · ${cohort.browser}` : cohort.os ?? cohort.browser, cohort.day && formatShortDay(cohort.day), cohort.week && `week of ${formatShortDay(cohort.week)}`].filter(Boolean).join(" · ");
     }
   }
 }

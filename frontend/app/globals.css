@@ -146,7 +146,7 @@ h1 { font-size: 48px; font-weight: 700; letter-spacing: -0.035em; margin: 0; }
   .bars a { grid-template-columns: 106px minmax(20px, 1fr) 50px; gap: 10px; font-size: 14px; }
   .matrix { font-size: 12px; border-spacing: 2px; }
   .matrix thead th { padding: 6px 0; font-size: 11px; }
-  .matrix tr > :nth-child(2), .matrix tr > :nth-child(3) { display: none; }
+  .matrix:not(.full) tr > :nth-child(2), .matrix:not(.full) tr > :nth-child(3) { display: none; }   /* .full (the /stats table) keeps its three columns */
   .matrix td { width: 58px; }
 }
 
@@ -262,3 +262,29 @@ a.row:hover { background: var(--surface-2); }
 
 /* Errors by device, OS and browser: a second tree card under the outcomes */
 .devices { margin-top: 20px; }
+
+/* Stats (/stats): the four trend cards two by two (one column on phones), the line above each chart */
+.trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 860px) { .trend-grid { grid-template-columns: 1fr; } }
+.trend-summary { margin: -6px 0 -4px; }
+.trend-head { margin: 0; font-size: 15px; color: var(--text-2); }
+.trend-head b { font-size: 30px; color: var(--text); letter-spacing: -0.02em; }
+.trend-unit { margin-left: 6px; font-size: 15px; color: var(--text-2); }
+.trend-meta { margin: 4px 0 0; font-size: 14px; color: var(--text-2); }
+.chart-key { margin: 0 0 4px; font-size: 12px; color: var(--text-2); }
+.trend-values { font-size: 13px; color: var(--text-2); }
+.trend-values summary { cursor: pointer; color: var(--blue); }
+.trend-values div { padding: 3px 0; font-variant-numeric: tabular-nums; }
+.data-quality { font-size: 13px; line-height: 1.55; color: var(--text-3); }
+.data-quality h3 { margin: 0 0 6px; font-size: 14px; color: var(--text); }
+.data-quality ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.findings { list-style: none; margin: 0; padding: 0; display: grid; font-size: 14px; }
+.findings li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 10px 0; border-top: 1px solid var(--line); }
+.findings li:first-child { border-top: 0; padding-top: 0; }
+.findings b { min-width: 190px; font-weight: 600; color: var(--text); }
+.findings .pending { color: var(--text-3); font-size: 13px; }
+.stats-page .note { margin: 0; }
+.stats-page .coverage { font-size: 15px; }
+.stats-page .coverage b, .stats-page .coverage .num-link { font-size: 48px; font-weight: 800; color: var(--text); }
+.stats-page .split { height: 14px; margin: 16px 0 12px; border-radius: 7px; background: #d2d2d7; overflow: hidden; }
+.stats-page .split span { display: block; height: 100%; background: #0071e3; }

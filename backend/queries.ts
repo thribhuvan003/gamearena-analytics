@@ -25,9 +25,12 @@ const pool = new pg.Pool({
   statement_timeout: 60000,
 });
 
+// A table name from a setting: database.schema.table, nothing else, as it goes into SQL text.
+const TABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}$/;
+
 // The raw telemetry, read only for timelines and pipeline errors' reasons; same setting as the pipeline's ANALYTICS_EVENTS_TABLE.
 export const EVENTS_TABLE = process.env.ANALYTICS_EVENTS_TABLE ?? "gamearena_analytics.public.session_telemetry_events";
-if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}$/.test(EVENTS_TABLE)) throw new Error("ANALYTICS_EVENTS_TABLE must be database.schema.table");
+if (!TABLE_NAME.test(EVENTS_TABLE)) throw new Error("ANALYTICS_EVENTS_TABLE must be database.schema.table");
 
 async function query<Row extends pg.QueryResultRow>(sql: string, params: unknown[] = []): Promise<Row[]> {   // Runs one SELECT and returns its rows
   const result = await pool.query<Row>(sql, params);
@@ -68,7 +71,8 @@ export type Cohort =
   | { kind: "errors"; video: boolean; family?: string; signature?: string }    // connections with errors, video or not, optionally of one family and one exact error
   | { kind: "type"; type: ErrorType; group?: { dim: GroupDim; name: string }; lasted?: Duration }   // one error type of /summary, optionally only one device group or one duration
   | { kind: "when"; after: boolean }                                        // with errors and video: the first error came after video started, or before
-  | { kind: "agent"; dim: AgentDim; group: string; family?: string; signature?: string };   // one device type, OS or browser, or those of its connections with one error
+  | { kind: "agent"; dim: AgentDim; group: string; family?: string; signature?: string }   // one device type, OS or browser, or those of its connections with one error
+  | StatsCohort;   // /stats
 
 export type Overview = Record<"total" | "video" | "no_video" | Outcome | Step, string>;
 export type FamilyRow = { video: boolean; family: string; connections: string; occurrences: string };
@@ -152,6 +156,8 @@ function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   /
       if (cohort.signature !== undefined) parts.push(errorExists(cohort.family, cohort.signature, next));
       return { where: parts.join(" AND "), params };
     }
+    case "stats":
+      return { where: statsWhere(cohort, next), params };
   }
 }
 
@@ -368,4 +374,149 @@ export async function getTimeline(sessionId: string, connectionId: string, page:
 export async function countTimeline(sessionId: string, connectionId: string): Promise<string> {   // How many raw events the timeline has, for its pager
   const rows = await query<{ n: string }>(`SELECT count(*) AS n FROM ${EVENTS_TABLE} e WHERE ${TIMELINE_WHERE}`, [sessionId, connectionId]);
   return rows[0].n;
+}
+
+// ---------- Stats (/stats, prototype: docs/stats-design.md) ----------
+// One table, written by the pipeline with the sessions (pipeline/classify.py summarize_stats): one row per client connection and metric
+// with at least one reading, holding how many readings, their median and the first and last reading's time.
+// No row = no reading of that metric. Values as reported: the units of latency, jitter and bitrate are not confirmed.
+// "Typical" everywhere = the median of the connections' own medians, so each connection counts once whatever its number of readings.
+
+
+export const METRICS = ["fps", "latency", "jitter", "bitrate"] as const;
+export type Metric = (typeof METRICS)[number];
+export const DAY_MIN = 30;     // a start day is plotted, and counts toward the steady run, from this many connections measuring the metric (tentative, for KC)
+export const GROUP_MIN = 50;   // an OS · browser needs this many connections measuring the metric for a bar of its own
+export const GROUP_TOP = 10;   // and only the largest this many get one, so the chart keeps its size as data grows; the rest is "Other"
+
+// FPS ranges of the connections' own median fps: [from, to), a description, not good or bad (the target fps is not confirmed).
+export const FPS_BANDS = [[null, 30], [30, 45], [45, 55], [55, null]] as const;
+
+// A list of /stats: connections started in the range (alias c); has = with any stats row, with none, or with that metric; small = only
+// those whose OS · browser (within the device, when set) is not one of barGroups' groups for that metric in the range ("Other");
+// short = measured under 30 s; band = an FPS_BANDS index; day / week = UTC start day / start week; plus device, OS, browser.
+export type StatsCohort = { kind: "stats"; has?: "stats" | "none" | Metric; small?: boolean; short?: boolean; band?: number; day?: string; week?: string; device?: string; os?: string; browser?: string };
+
+function statsWhere(cohort: StatsCohort, next: (value: unknown) => string): string {   // A stats list as SQL on alias c
+  const parts: string[] = [];
+  const row = (condition: string) => `EXISTS (SELECT 1 FROM connection_stats s WHERE s.connection_id = c.connection_id AND ${condition})`;
+  if (cohort.has === "stats") parts.push(row("true"));
+  else if (cohort.has === "none") parts.push(`NOT ${row("true")}`);
+  else if (cohort.has) {
+    const metric = next(cohort.has);
+    const [low, high] = cohort.band === undefined ? [null, null] : FPS_BANDS[cohort.band];
+    const band = (low === null ? "" : ` AND s.median >= ${next(low)}`) + (high === null ? "" : ` AND s.median < ${next(high)}`);
+    parts.push(row(`s.metric = ${metric}${cohort.short ? " AND s.last_ts - s.first_ts < '30 s'::INTERVAL" : ""}${band}`));
+    if (cohort.small) {
+      const device = cohort.device ? `AND g.device_type = ${next(cohort.device)}` : "";
+      parts.push(`NOT EXISTS (SELECT 1 FROM (
+          SELECT g.os_name, g.browser_name FROM client_connection_summary g JOIN connection_stats gs ON gs.connection_id = g.connection_id AND gs.metric = ${metric}
+          WHERE ${IN_RANGE("g.started_at")} ${device} GROUP BY 1, 2 HAVING count(*) >= ${GROUP_MIN} ORDER BY count(*) DESC, 1, 2 LIMIT ${GROUP_TOP}) bar
+        WHERE bar.os_name IS NOT DISTINCT FROM c.os_name AND bar.browser_name IS NOT DISTINCT FROM c.browser_name)`);
+    }
+  }
+  if (cohort.day) parts.push(`${START_DAY} = ${next(cohort.day)}::DATE`);
+  if (cohort.week) parts.push(`${START_WEEK} = ${next(cohort.week)}::DATE`);
+  if (cohort.device) parts.push(`c.device_type = ${next(cohort.device)}`);
+  if (cohort.os) parts.push(`c.os_name = ${next(cohort.os)}`);
+  if (cohort.browser) parts.push(`c.browser_name = ${next(cohort.browser)}`);
+  return parts.length ? parts.join(" AND ") : "true";
+}
+
+// Grain of the queries below: one row of connection_stats per connection and metric, joined to its connection on the primary key (no fan-out);
+// n = connections measuring that metric, typical = the median of their medians.
+const TYPICAL = "count(*) AS n, percentile_cont(0.5) WITHIN GROUP (ORDER BY s.median) AS typical";
+// Connections whose readings of the metric span under 30 s (first to last): kept, but shown.
+const SHORT = "count(*) FILTER (WHERE s.last_ts - s.first_ts < '30 s'::INTERVAL) AS short";
+const MEASURED = `${CONNS} JOIN connection_stats s ON s.connection_id = c.connection_id`;
+const START_DAY = "(c.started_at AT TIME ZONE 'UTC')::DATE";
+// The Monday of the UTC week the connection started in (ISO week).
+const START_WEEK = "(date_trunc('week', c.started_at AT TIME ZONE 'UTC'))::DATE";
+
+type Typical = { metric: Metric; n: number; typical: number; short: number };
+const typical = (row: Record<string, unknown>): Typical => ({ metric: row.metric as Metric, n: Number(row.n), typical: Number(row.typical), short: Number(row.short ?? 0) });
+
+// The default range of /stats: the latest unbroken run of UTC start days on which every metric has DAY_MIN+ connections measuring it.
+// Grain: start day, over all data. Null when no day qualifies.
+export async function getSteadyRange(): Promise<Range | null> {
+  try {
+    const rows = await query<{ day: string }>(`
+      SELECT day::STRING AS day FROM (
+        SELECT ${START_DAY} AS day, s.metric, count(*) AS n FROM ${MEASURED} GROUP BY 1, 2
+      ) GROUP BY day HAVING count(*) FILTER (WHERE n >= ${DAY_MIN}) = ${METRICS.length} ORDER BY day DESC`, [null, null]);
+    if (!rows.length) return null;
+    let from = rows[0].day;
+    for (const { day } of rows.slice(1)) {
+      if (Date.parse(from) - Date.parse(day) !== 86_400_000) break;
+      from = day;
+    }
+    return { from, to: rows[0].day };
+  } catch (error) {
+    if (TABLE_MISSING.includes((error as { code?: string }).code ?? "")) return null;
+    throw error;
+  }
+}
+
+// Coverage. Grain: connection; denominator: every connection that started in the range.
+type Coverage = { total: number; withStats: number };
+async function getCoverage(range: Range): Promise<Coverage> {
+  const [row] = await query<Record<string, string>>(`
+    SELECT count(*) AS total, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM connection_stats s WHERE s.connection_id = c.connection_id)) AS with_stats
+    FROM ${CONNS}`, [range.from, range.to]);
+  return { total: Number(row.total), withStats: Number(row.with_stats) };
+}
+
+// Per metric over the range, and per metric and UTC start day.
+async function getPeriod(range: Range): Promise<Typical[]> {
+  return (await query<Record<string, unknown>>(`SELECT s.metric, ${TYPICAL}, ${SHORT} FROM ${MEASURED} GROUP BY 1`, [range.from, range.to])).map(typical);
+}
+
+type StatsDay = Typical & { day: string };
+async function getStatsDays(range: Range): Promise<StatsDay[]> {
+  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_DAY}::STRING AS day, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, [range.from, range.to]);
+  return rows.map((row) => ({ ...typical(row), day: String(row.day) }));
+}
+
+// Connections per FPS_BANDS range of their median fps. Grain: connection with fps readings.
+async function getFpsBands(range: Range): Promise<number[]> {
+  const bands = FPS_BANDS.map(([low, high], index) => `count(*) FILTER (WHERE ${low === null ? "true" : `s.median >= ${low}`} AND ${high === null ? "true" : `s.median < ${high}`}) AS b${index}`);
+  const [row] = await query<Record<string, string>>(`SELECT ${bands.join(", ")} FROM ${MEASURED} WHERE s.metric = 'fps'`, [range.from, range.to]);
+  return FPS_BANDS.map((_, index) => Number(row[`b${index}`]));
+}
+
+// Per metric and UTC start week (the week's Monday); used by the /stats Weekly view.
+type StatsWeek = Typical & { week: string };
+async function getStatsWeeks(range: Range): Promise<StatsWeek[]> {
+  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_WEEK}::STRING AS week, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, [range.from, range.to]);
+  return rows.map((row) => ({ ...typical(row), week: String(row.week) }));
+}
+
+// Per metric, device (null = all devices) and OS · browser. The page draws barGroups' groups and puts the rest in "Other".
+export type Environment = Typical & { device: string | null; os: string; browser: string };
+
+// The groups of one metric and device that get a bar: GROUP_MIN+ connections, the largest GROUP_TOP, ties by OS then browser
+// (the same order as the "small" list's SQL).
+export function barGroups(groups: Environment[]): Environment[] {
+  const order = (a: Environment, b: Environment) => b.n - a.n || (a.os < b.os ? -1 : a.os > b.os ? 1 : a.browser < b.browser ? -1 : a.browser > b.browser ? 1 : 0);
+  return groups.filter(({ n }) => n >= GROUP_MIN).sort(order).slice(0, GROUP_TOP);
+}
+async function getEnvironments(range: Range): Promise<Environment[]> {
+  const rows = await query<Record<string, unknown>>(`
+    SELECT s.metric, NULL::STRING AS device, c.os_name AS os, c.browser_name AS browser, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 3, 4
+    UNION ALL
+    SELECT s.metric, c.device_type, c.os_name, c.browser_name, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2, 3, 4`, [range.from, range.to]);
+  return rows.map((row) => ({ ...typical(row), device: row.device as string | null, os: String(row.os), browser: String(row.browser) }));
+}
+
+export type Stats = { coverage: Coverage; period: Typical[]; days: StatsDay[]; weeks: StatsWeek[]; environments: Environment[]; fpsBands: number[] };
+const TABLE_MISSING = ["3D000", "42P01"];   // the table is not made yet (just setup)
+
+export async function getStats(range: Range): Promise<Stats | null> {   // Every /stats number, or null when the table was not built
+  try {
+    const [coverage, period, days, weeks, environments, fpsBands] = await Promise.all([getCoverage(range), getPeriod(range), getStatsDays(range), getStatsWeeks(range), getEnvironments(range), getFpsBands(range)]);
+    return { coverage, period, days, weeks, environments, fpsBands };
+  } catch (error) {
+    if (TABLE_MISSING.includes((error as { code?: string }).code ?? "")) return null;
+    throw error;
+  }
 }
