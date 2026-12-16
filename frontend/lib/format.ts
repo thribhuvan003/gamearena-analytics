@@ -1,7 +1,7 @@
 // format.ts: turns database values into screen text. Used by every component.
 
 import type { AgentDim, Cohort, ErrorType, Outcome, StatsFact, Step } from "@backend/queries";
-import { FPS_RANGES, MIN_READINGS } from "@backend/stats_limits";
+import { MIN_READINGS, STATS_METRICS, type StatsMetric } from "@backend/stats_limits";
 
 export function formatNumber(value: string | number): string {   // "6501" -> "6,501"
   return Number(value).toLocaleString("en-US");
@@ -87,15 +87,20 @@ export const ERROR_LOGGED: Record<ErrorType, string> = {
 export const AGENT_TITLES: Record<AgentDim, string> = { device: "Device type", os: "Operating system", browser: "Browser" };
 
 // The numbers of /stats (FACT_SQL in backend/queries.ts).
+// Each metric as the client names it in samples.
+export const STATS_METRIC_NAMES: Record<StatsMetric, string> = {
+  fps: "fps", latency: "latency", jitter: "jitter", bitrate: "bitrate", download_speed: "downloadSpeed", skipped_frames: "skippedFrames",
+  accumulated_frames: "accumulatedFrames", decode_duration: "decodeDuration", encode_duration: "encodeDuration",
+};
+
 export const STATS_FACT_LABELS: Record<StatsFact, string> = {
-  with_stats: "Send performance stats",
-  no_stats: "No performance stats",
-  not_judged: `Stats, but under ${MIN_READINGS} s of measured video`,
-  no_video: "Stats, but video never started",
-  measured: `${MIN_READINGS}+ s of measured video`,
-  low_fps: "Low FPS (provisional)",
-  ...Object.fromEntries(FPS_RANGES.map(({ fact, low, high }) =>
-    [fact, low === undefined ? `Under ${high} FPS` : high === undefined ? `${low}+ FPS` : `${low} to under ${high} FPS`])),
+  with_stats: "With stats",
+  no_stats: "No stats",
+  not_judged: `Stats, not measured (under ${MIN_READINGS} fps readings)`,
+  no_video: "Stats, video never started",
+  measured: `Measured (video started, ${MIN_READINGS}+ fps readings)`,
+  low_fps: "Low fps (provisional)",
+  ...(Object.fromEntries(STATS_METRICS.map((metric) => [`${metric}_recorded`, `${STATS_METRIC_NAMES[metric]} recorded`])) as Record<`${StatsMetric}_recorded`, string>),
 };
 
 export function cohortTitle(cohort: Cohort): string {   // The sheet title for a list, e.g. "No video, with errors · WebSocket · ws_error · client websocket read failed: …"

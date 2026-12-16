@@ -146,7 +146,7 @@ h1 { font-size: 48px; font-weight: 700; letter-spacing: -0.035em; margin: 0; }
   .bars a { grid-template-columns: 106px minmax(20px, 1fr) 50px; gap: 10px; font-size: 14px; }
   .matrix { font-size: 12px; border-spacing: 2px; }
   .matrix thead th { padding: 6px 0; font-size: 11px; }
-  .matrix:not(.pairs) tr > :nth-child(2), .matrix:not(.pairs) tr > :nth-child(3) { display: none; }   /* the stats pairs table has links there */
+  .matrix:not(.full) tr > :nth-child(2), .matrix:not(.full) tr > :nth-child(3) { display: none; }   /* the /stats tables keep every column and scroll */
   .matrix td { width: 58px; }
 }
 
@@ -263,17 +263,15 @@ a.row:hover { background: var(--surface-2); }
 /* Errors by device, OS and browser: a second tree card under the outcomes */
 .devices { margin-top: 20px; }
 
-/* Stats (/stats): the summary page's cards, with four headline numbers, a pairs table that scrolls sideways on phones, and the mean-FPS bars */
-.stats.headline { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.stats small + small { margin-top: 2px; }
-.faint, .faint b, .matrix .small th { color: var(--text-3); }
-.matrix .flag { display: block; margin: 2px 0 0; color: #b4232a; white-space: normal; }
+/* Stats (/stats): three big totals, a row of five numbers, and tables that scroll sideways on phones */
+.stats.big b { font-size: 44px; }
+.stats.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.alert { margin: 0; color: #b4232a; font-weight: 600; }   /* days with no connections or no stats */
 .scroll-x { overflow-x: auto; }
-.blind-spots { margin: 0; padding-left: 20px; color: var(--text-2); font-size: 14px; line-height: 1.8; }
-.stats-page summary { cursor: pointer; font-weight: 600; }
-.fps-ranges a { grid-template-columns: 150px minmax(30px, 1fr) 60px 60px; }
-.fps-ranges .muted { text-align: right; }
+.matrix.full td { width: auto; padding: 4px 8px; }
+.matrix.full td small { display: block; margin: 0; }
+.matrix .why { text-align: left; color: var(--text-2); }
 @media (max-width: 700px) {
-  .stats.headline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .fps-ranges a { grid-template-columns: 110px minmax(16px, 1fr) 46px 46px; gap: 6px; font-size: 13px; }
+  .stats.big b { font-size: 32px; }
+  .stats.five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

@@ -4,12 +4,12 @@
 // it opens (paged to the end, no duplicates), its link reopens the same list, the outcomes add up, on each side the union of the
 // family lists is exactly the connections with errors, in each family the union of its common errors is exactly the family, and each
 // device / OS / browser distribution adds up to the total, with its error counts and errors matching their lists. The error rules themselves are re-derived in SQL by database/check.sql.
-// (3) /stats (local preview): every count equals its list, the tags, days and pairs add up, the period's percentiles are recomputed from each
+// (3) /stats (local preview): every count equals its list, the tags, days and groups add up, the period's medians are recomputed from each
 // connection's numbers, and "with stats" matches the raw stats table. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getStats, getTypeDetail, GROUP_DIMS, listCohort, OUTCOMES, PAGE_SIZE, POOL_SIZE, STATS_FACTS, STATS_PREVIEW_TABLE, STATS_TAGS, STEPS, type Cohort, type ErrorType, type Health, type Range } from "./queries.ts";
-import { FPS_RANGES, MIN_READINGS, WORST } from "./stats_limits.ts";
+import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getStats, getTypeDetail, GROUP_DIMS, listCohort, MEDIANS, OUTCOMES, PAGE_SIZE, POOL_SIZE, STATS_FACTS, STATS_PREVIEW_TABLE, STATS_TAGS, STEPS, type Cohort, type ErrorType, type Range } from "./queries.ts";
+import { MIN_READINGS } from "./stats_limits.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 
 // The raw telemetry (its own connection, nothing through the pipeline) and the derived database (only for which sessions were classified).
@@ -189,10 +189,10 @@ async function inBatches(tasks: (() => Promise<unknown>)[]) {   // Runs the task
   for (let i = 0; i < tasks.length; i += POOL_SIZE) await Promise.all(tasks.slice(i, i + POOL_SIZE).map((task) => task()));
 }
 
-// Linear between the two nearest values, as percentile_cont; null for no values.
-function percentile(values: number[], fraction: number): number | null {
+// The median, linear between the two middle values as percentile_cont; null for no values.
+function median(values: number[]): number | null {
   if (values.length === 0) return null;
-  const sorted = [...values].sort((x, y) => x - y), at = fraction * (sorted.length - 1), below = Math.floor(at);
+  const sorted = [...values].sort((x, y) => x - y), at = (sorted.length - 1) / 2, below = Math.floor(at);
   return sorted[below] + (at - below) * (sorted[Math.ceil(at)] - sorted[below]);
 }
 
@@ -200,49 +200,49 @@ function close(label: string, actual: number | null, expected: number | null) { 
   check(label, actual === null || expected === null ? actual === expected : Math.abs(actual - expected) <= 1e-9 * Math.max(1, Math.abs(expected)), true);
 }
 
-async function verifyStats(range: Range, outcomes: Record<string, Set<string>>, rawStats: Set<string>) {   // The numbers of /stats: each count equals its list, the splits add up, the percentiles are recomputed here, and "with stats" matches the raw stats table
+async function verifyStats(range: Range, outcomes: Record<string, Set<string>>, rawStats: Set<string>) {   // The numbers of /stats: each count equals its list, days and groups add up, the medians are recomputed here, and "with stats" matches the raw stats table
   const stats = await getStats(range);
   if (!stats) return console.log("  (no stats preview table: /stats not checked)");
-  const { total, facts: f, current, days, pairs } = stats;
+  const { total, facts: f, current, days, groups } = stats;
   const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
   const all = new Set(OUTCOMES.flatMap((outcome) => [...outcomes[outcome]]));   // every connection in the range, from the outcome lists already read
   check("stats: total vs all connections", total, all.size);
   check("stats: tags add up to all connections", sum(STATS_TAGS.map((fact) => f[fact])), total);
-  check("stats: FPS ranges add up to judged", sum(FPS_RANGES.map(({ fact }) => f[fact])), f.measured);
   check("stats: no video within not judged", f.no_video <= f.not_judged, true);
   check("stats: period judged", current.judged, f.measured);
   check("stats: period low FPS", current.low_fps, f.low_fps);
+  for (const fact of STATS_FACTS.filter((fact) => fact.endsWith("_recorded"))) check(`stats: ${fact} within with stats`, f[fact] <= f.with_stats, true);
   const counts = STATS_FACTS.filter((fact) => fact !== "with_stats").map((fact) => () => sameCount(range, { kind: "stats", fact }, f[fact], `stats ${fact}`));
-  const both = (at: Range, cohort: Omit<Extract<Cohort, { kind: "stats" }>, "kind" | "fact">, numbers: Health, label: string) => {   // Its judged and low FPS counts equal their lists
-    counts.push(() => sameCount(at, { kind: "stats", fact: "measured", ...cohort }, numbers.judged, `${label} judged`));
-    counts.push(() => sameCount(at, { kind: "stats", fact: "low_fps", ...cohort }, numbers.low_fps, `${label} low_fps`));
-  };
-  if (stats.previous) both(stats.previous.range, {}, stats.previous.health, "stats previous period");
-  if (stats.earlier) both(stats.earlier.range, {}, stats.earlier.health, "stats earlier");
 
-  for (const [label, rows] of [["days", days], ["pairs, all devices", pairs.filter(({ device }) => device === null)], ["pairs, by device", pairs.filter(({ device }) => device !== null)]] as const) {
+  for (const [label, rows] of [["days", days], ["groups", groups]] as const) {
+    check(`stats ${label}: connections add up`, sum(rows.map((row) => row.connections)), total);
+    check(`stats ${label}: with stats add up`, sum(rows.map((row) => row.with_stats)), f.with_stats);
     check(`stats ${label}: judged add up`, sum(rows.map((row) => row.judged)), f.measured);
     check(`stats ${label}: low FPS add up`, sum(rows.map((row) => row.low_fps)), f.low_fps);
   }
-  for (const day of days) both(range, { day: day.day }, day, `stats day ${day.day}`);
-  for (const pair of pairs) both(range, { device: pair.device ?? undefined, os: pair.os, browser: pair.browser }, pair, `stats ${pair.device ?? "all"} ${pair.os} · ${pair.browser}`);
+  // Each linked count of a day or group equals its list (connections and no stats are checked through with stats and the totals above).
+  const linked = (cohort: Omit<Extract<Cohort, { kind: "stats" }>, "kind" | "fact">, row: { judged: number; low_fps: number; with_stats: number; connections: number }, label: string) => {
+    counts.push(() => sameCount(range, { kind: "stats", fact: "measured", ...cohort }, row.judged, `${label} judged`));
+    counts.push(() => sameCount(range, { kind: "stats", fact: "low_fps", ...cohort }, row.low_fps, `${label} low_fps`));
+    counts.push(() => sameCount(range, { kind: "stats", fact: "with_stats", ...cohort }, row.with_stats, `${label} with_stats`));
+    counts.push(() => sameCount(range, { kind: "stats", fact: "no_stats", ...cohort }, row.connections - row.with_stats, `${label} no_stats`));
+  };
+  for (const day of days) linked({ day: day.day }, day, `stats day ${day.day}`);
+  for (const group of groups) linked({ device: group.device, os: group.os, browser: group.browser }, group, `stats ${group.device} ${group.os} · ${group.browser}`);
   await inBatches(counts);
 
-  // The period's percentiles from each judged connection's own numbers, written out here rather than through queries.ts.
-  const { rows: judged } = await derived.query<{ fps: number; latency: number | null }>(`
-    SELECT (s.fps_sum / s.fps_count)::FLOAT8 AS fps, s.latency_median AS latency
+  // The period's medians from each judged connection's own numbers, written out here rather than through queries.ts.
+  const { rows: judged } = await derived.query<{ fps: number; latency: number | null; jitter: number | null; bitrate: number | null }>(`
+    SELECT (s.fps_sum / s.fps_count)::FLOAT8 AS fps, s.latency_median AS latency, s.jitter_median AS jitter, s.bitrate_median AS bitrate
     FROM client_connection_summary c JOIN ${STATS_PREVIEW_TABLE} s ON s.connection_id = c.connection_id
     WHERE c.first_decode_at IS NOT NULL AND s.fps_count >= $3
       AND ($1::DATE IS NULL OR c.started_at >= $1::DATE::TIMESTAMPTZ) AND ($2::DATE IS NULL OR c.started_at < ($2::DATE + 1)::TIMESTAMPTZ)`, [range.from, range.to, MIN_READINGS]);
-  const latencies = judged.flatMap(({ latency }) => (latency === null ? [] : [latency]));
   check("stats: judged connections recounted", judged.length, current.judged);
-  close("stats: typical FPS", current.fps, percentile(judged.map(({ fps }) => fps), 0.5));
-  close("stats: typical latency", current.latency, percentile(latencies, 0.5));
-  close("stats: worst-10% latency", current.worst_latency, percentile(latencies, 1 - WORST));
+  for (const metric of MEDIANS) close(`stats: typical ${metric}`, current[metric], median(judged.flatMap((row) => (row[metric] === null ? [] : [row[metric]]))));
 
   const withStats = await drillDown(range, { kind: "stats", fact: "with_stats" }, f.with_stats, "stats with_stats");
   same("stats: with stats vs raw", withStats, new Set([...all].filter((id) => rawStats.has(id))));
-  console.log(`Stats: ${f.with_stats} with stats, ${f.measured} judged, ${f.low_fps} low FPS; typical FPS ${current.fps?.toFixed(1)}, latency ${current.latency?.toFixed(1)}, worst 10% ${current.worst_latency?.toFixed(1)}`);
+  console.log(`Stats: ${f.with_stats} with stats, ${f.measured} judged, ${f.low_fps} low FPS; typical ${MEDIANS.map((metric) => `${metric} ${current[metric]?.toFixed(1)}`).join(", ")}`);
 }
 
 async function main() {   // Runs the checks for all data, its last ten days and an empty range, then exits with the result
