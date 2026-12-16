@@ -95,7 +95,7 @@ pipeline/     Python processing and classification, with tests
 database/     Schema (setup.sql), validation (check.sql) and reports
 backend/      Dashboard SQL queries and verify.ts
 frontend/     Next.js dashboard and sign-in
-docs/         Configuration, authentication, deployment, troubleshooting, limitations
+docs/         Design, configuration, authentication, deployment, troubleshooting
 justfile      Project commands
 ```
 
