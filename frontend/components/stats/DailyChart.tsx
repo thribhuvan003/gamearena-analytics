@@ -5,8 +5,7 @@
 import { useRouter } from "next/navigation";
 import { useMemo } from "react";
 import { formatNumber, formatReading, formatShortDay } from "@/lib/format";
-import DayScroll from "../charts/DayScroll";
-import { BARE_AXIS, dayAxis, GREY_INK, partialSplit, useChart, useDayWindow, ZOOM_ROOM, type ChartOption } from "../charts/useChart";
+import { BARE_AXIS, dayAxis, GREY_INK, partialSplit, useChart, ZOOM_ROOM, type ChartOption } from "../charts/useChart";
 
 // typical null = not plotted (fewer than the minimum, or none); partial = the day (or week) is not whole; link = its list
 export type DayPoint = { day: string; n: number; typical: number | null; partial: boolean; link: string };
@@ -40,15 +39,9 @@ function chartOption(points: DayPoint[], min: number, grain: "day" | "week", col
 
 export default function DailyChart({ points, min, label, grain, color, reference, unit }: { points: DayPoint[]; min: number; label: string; grain: "day" | "week"; color: string; reference: number | null; unit: string }) {   // min = connections a point needs to be plotted
   const router = useRouter();
-  const [start, setStart] = useDayWindow(points.length);
   const box = useChart(useMemo(() => chartOption(points, min, grain, color, reference, unit), [points, min, grain, color, reference, unit]), ([x]) => {
     const point = points[Math.round(x)];
     if (point?.n) router.push(point.link);
-  }, start);
-  return (
-    <>
-      <div ref={box} role="img" aria-label={label} style={{ height: 300, cursor: "pointer" }} />
-      <DayScroll count={points.length} start={start} onChange={setStart} />
-    </>
-  );
+  });
+  return <div ref={box} role="img" aria-label={label} style={{ height: 300, cursor: "pointer" }} />;
 }

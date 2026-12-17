@@ -1,7 +1,6 @@
 "use client";
 // useChart.ts: draws one Apache ECharts chart into a box and keeps it fitted to the box. Used by every chart. Also the day axis the time
-// charts share: the latest WINDOW_DAYS points (DayScroll under the chart moves the window), the last day always labelled, and partial
-// days drawn dashed.
+// charts share: the latest WINDOW_DAYS points with a scrollbar under them, the last day always labelled, and partial days drawn dashed.
 
 import { BarChart, LineChart, PieChart, type BarSeriesOption, type LineSeriesOption, type PieSeriesOption } from "echarts/charts";
 import {
@@ -10,8 +9,7 @@ import {
 } from "echarts/components";
 import { init, use, type ComposeOption } from "echarts/core";
 import { SVGRenderer } from "echarts/renderers";
-import { useEffect, useRef, useState, type RefObject } from "react";
-import type { ECharts } from "echarts/core";
+import { useEffect, useRef, type RefObject } from "react";
 
 use([LineChart, BarChart, PieChart, GridComponent, TooltipComponent, DataZoomComponent, MarkLineComponent, SVGRenderer]);   // Only what these charts need, to keep the download small
 
@@ -23,10 +21,11 @@ export const INK = "#1d1d1f";
 export const GREY_INK = "#6e6e73";
 export const BARE_AXIS = { axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false } };   // an axis with labels only
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
-export const WINDOW_DAYS = 30;   // the points a time chart shows at once, opening at its newest point
+const WINDOW_DAYS = 30;   // the points a time chart shows at once, opening at its newest point
 
-// The x-axis and window of a chart with one point per day (or week), oldest first. The grid needs ZOOM_ROOM px at the bottom.
-export const ZOOM_ROOM = 32;
+// The x-axis and scrollbar of a chart with one point per day (or week), oldest first. The scrollbar moves the window to earlier or later
+// days and never changes its size. The grid needs ZOOM_ROOM px at the bottom.
+export const ZOOM_ROOM = 56;
 export function dayAxis(labels: string[]): Pick<ChartOption, "xAxis" | "dataZoom"> {
   const last = labels.length - 1, start = Math.max(0, labels.length - WINDOW_DAYS);
   const step = Math.max(1, Math.ceil((last - start + 1) / 7));   // about seven labels in the window, counted back from the last day
@@ -35,7 +34,11 @@ export function dayAxis(labels: string[]): Pick<ChartOption, "xAxis" | "dataZoom
       type: "category", data: labels, boundaryGap: false, ...BARE_AXIS, axisLine: { show: true, lineStyle: { color: "#d2d2d7" } },
       axisLabel: { color: GREY_INK, interval: (index: number) => (last - index) % step === 0 },
     },
-    dataZoom: start === 0 ? [] : [{ type: "slider", show: false, startValue: start, endValue: last, filterMode: "none" }],   // the window; DayScroll moves it, the scale stays
+    dataZoom: start === 0 ? [] : [{
+      type: "slider", startValue: start, endValue: last, zoomLock: true, height: 14, bottom: 8, showDetail: false, showDataShadow: false,
+      brushSelect: false, moveHandleSize: 0, borderColor: "transparent", borderRadius: 7, backgroundColor: "#f2f2f5", fillerColor: "#dcdce1",
+      handleIcon: "circle", handleSize: "100%", handleStyle: { color: "#dcdce1", borderColor: "#dcdce1" },   // round ends; the window size stays locked
+    }],
   };
 }
 
@@ -48,24 +51,15 @@ export function partialSplit(values: (number | null)[], partial: boolean[]): { s
   };
 }
 
-// The first point of a time chart's window: the newest WINDOW_DAYS points, until it is moved; back to the newest when new days arrive.
-export function useDayWindow(count: number): [number, (start: number) => void] {
-  const latest = Math.max(0, count - WINDOW_DAYS);
-  const [moved, setMoved] = useState({ latest, start: latest });
-  return [moved.latest === latest ? moved.start : latest, (start) => setMoved({ latest, start })];
-}
-
 // The ref for the chart's box; redraws when the option changes (memoize it). onClick, if given, gets the clicked grid position [x, y],
-// or [dataIndex] for a pie slice. start, if given, moves a time chart's window to that first point.
-export function useChart(option: ChartOption, onClick?: (position: number[]) => void, start?: number): RefObject<HTMLDivElement | null> {
+// or [dataIndex] for a pie slice.
+export function useChart(option: ChartOption, onClick?: (position: number[]) => void): RefObject<HTMLDivElement | null> {
   const box = useRef<HTMLDivElement>(null);
-  const shown = useRef<ECharts | null>(null);
   const click = useRef(onClick);
   click.current = onClick;
   useEffect(() => {
     if (!box.current) return;
     const chart = init(box.current, undefined, { renderer: "svg" });
-    shown.current = chart;
     chart.setOption({ textStyle: { fontFamily: FONT }, animation: false, ...option });
     // Anywhere in the plot, not only on a point or bar: the clicked pixel's position on the axes.
     chart.getZr().on("click", ({ offsetX, offsetY }) => {
@@ -77,8 +71,5 @@ export function useChart(option: ChartOption, onClick?: (position: number[]) => 
     resize.observe(box.current);
     return () => { resize.disconnect(); chart.dispose(); };
   }, [option]);
-  useEffect(() => {
-    if (start !== undefined) shown.current?.dispatchAction({ type: "dataZoom", startValue: start, endValue: start + WINDOW_DAYS - 1 });
-  }, [option, start]);
   return box;
 }

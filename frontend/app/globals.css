@@ -289,12 +289,6 @@ a.row:hover { background: var(--surface-2); }
 .env-bar i { display: block; height: 8px; border-radius: 4px; justify-self: start; }
 .env-bar b { font-weight: 600; }
 
-/* The scrollbar under a time chart: a thin rounded track and a small thumb */
-.day-scroll { -webkit-appearance: none; appearance: none; display: block; width: calc(100% - 64px); margin: 2px auto 0; height: 6px; border-radius: 3px; background: #ececf0; cursor: pointer; }
-.day-scroll::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 44px; height: 12px; border-radius: 6px; background: #b8b8bd; }
-.day-scroll::-moz-range-thumb { width: 44px; height: 12px; border: 0; border-radius: 6px; background: #b8b8bd; }
-.day-scroll:hover::-webkit-slider-thumb { background: #8e8e93; }
-
 /* fps: one bar, each range's share as a segment */
 .day-facts b { font-size: 22px; }
 .fps-bar { display: flex; gap: 2px; height: 12px; margin: 10px 0 14px; border-radius: 6px; overflow: hidden; }
