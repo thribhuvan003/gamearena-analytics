@@ -8,6 +8,9 @@ export function formatNumber(value: string | number): string {   // "6501" -> "6
 
 // FPS_BANDS of backend/queries.ts as text, each from its first number up to (not including) the next: "under 30", "30–45", "55+".
 // Written out here because client components import this file, which must not load the database code.
+// One blue per FPS_BANDS range, light to dark: lower to higher fps, not good or bad. The fps card and its chart.
+export const FPS_BAND_COLORS = ["#c9d9ec", "#8fb1d8", "#4f86c2", "#1f5a99"];
+
 export function fpsBandLabel(index: number): string {
   return ["under 30", "30–45", "45–55", "55+"][index];
 }

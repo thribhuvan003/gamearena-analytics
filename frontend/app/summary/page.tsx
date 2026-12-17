@@ -1,6 +1,7 @@
 // summary/page.tsx: the Summary page at /summary, for founders: how our client connections are doing, counted by our pipeline rules. The
 // technical details are one click away, in the lists. Only for signed-in, allowed users.
 
+import AutoRefresh from "@/components/AutoRefresh";
 import SignOutButton from "@/components/auth/SignOutButton";
 import DateFilter from "@/components/DateFilter";
 import Freshness from "@/components/Freshness";
@@ -9,12 +10,14 @@ import AffectedDevices from "@/components/summary/AffectedDevices";
 import ErrorTypes from "@/components/summary/ErrorTypes";
 import Health from "@/components/summary/Health";
 import DailyErrors from "@/components/summary/DailyErrors";
+import DeviceDonut from "@/components/summary/DeviceDonut";
 import Durations from "@/components/summary/Durations";
 import { requireDashboardAccess } from "@/lib/auth/access";
 import { localPreview } from "@/lib/auth/policy";
 import { formatDay } from "@/lib/format";
-import { readRange } from "@/lib/links";
-import { ERROR_TYPES, getDataDays, getDayCounts, getDurations, type DayCount } from "@backend/queries";
+import { cohortView, hrefString, readRange } from "@/lib/links";
+import { partialDays } from "@/lib/weeks";
+import { ERROR_TYPES, getDataDays, getDayCounts, getDeviceCounts, getDurations, type DayCount } from "@backend/queries";
 
 export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
 export const metadata = { title: "Summary" };   // The browser tab's title
@@ -25,7 +28,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
   await requireDashboardAccess();   // before any database read
   const range = readRange(await searchParams);
   const badRange = range.from !== null && range.to !== null && range.from > range.to;
-  const [days, counts, durations] = await Promise.all([getDataDays(), badRange ? [] : getDayCounts(range), badRange ? null : getDurations(range)]);
+  const [days, counts, durations, devices] = await Promise.all([getDataDays(), badRange ? [] : getDayCounts(range), badRange ? null : getDurations(range), badRange ? [] : getDeviceCounts(range)]);
   const first = range.from ?? days.first, last = range.to ?? days.last;
   const shown = { first: first! < days.first! ? days.first! : first!, last: last! > days.last! ? days.last! : last! };   // cut to the data, so the calendar has no empty years; only used when there are connections
 
@@ -38,6 +41,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
 
   return (
     <main>
+      <AutoRefresh />
       <header className="page-head">
         <div>
           <PageNav current="/summary" range={range} />
@@ -55,7 +59,8 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
         <div className="summary-page">
           <Health range={range} total={total} errors={errors} after={sum(withErrors, "after")} noVideo={sum(withErrors, "noVideo")} />
           {errors > 0 && <ErrorTypes range={range} types={types} errors={errors} total={total} />}
-          {errors > 0 && <DailyErrors counts={counts} days={shown} types={typeNames} />}
+          <DeviceDonut slices={devices.map(({ device, connections }) => ({ device, connections, link: hrefString(range, cohortView({ kind: "agent", dim: "device", group: device })) }))} />
+          {errors > 0 && <DailyErrors counts={counts} days={shown} types={typeNames} partial={partialDays(days)} />}
           {errors > 0 && durations && <Durations range={range} data={durations} types={typeNames} />}
           {errors > 0 && <AffectedDevices range={range} types={typeNames} />}
         </div>

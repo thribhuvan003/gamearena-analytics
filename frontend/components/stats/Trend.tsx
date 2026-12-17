@@ -1,10 +1,11 @@
-// Trend.tsx: one metric's card on /stats: its typical value over the range with the connections behind it, and the typical value
-// per UTC start day (Daily, default) or start week (Weekly), with a plain list of links underneath for keyboard access.
+// Trend.tsx: one metric's card on /stats: its headline and its trend per UTC start day or week. fps: the share in each FPS_BANDS range
+// (numbers and a 100% stacked chart); the others: the typical value (a line). Every number opens its connections.
 
 import Link from "next/link";
 import Tabs from "@/components/charts/Tabs";
-import DailyChart, { type DayPoint } from "@/components/stats/DailyChart";
-import { formatNumber, formatReading, formatShortDay, fpsBandLabel, percent } from "@/lib/format";
+import DailyChart from "@/components/stats/DailyChart";
+import FpsBandsChart from "@/components/stats/FpsBandsChart";
+import { FPS_BAND_COLORS, formatNumber, formatReading, fpsBandLabel, percent } from "@/lib/format";
 import { cohortView, href, hrefString } from "@/lib/links";
 import { DAY_MIN, type Metric, type Range, type Stats } from "@backend/queries";
 
@@ -12,38 +13,47 @@ const LABEL: Record<Metric, string> = { fps: "FPS", latency: "Latency", jitter: 
 export const COLOR: Record<Metric, string> = { fps: "#0071e3", latency: "#e8590c", jitter: "#7048e8", bitrate: "#2b8a3e" };
 const UNIT: Record<Metric, string> = { fps: "frames per second", latency: "unit pending", jitter: "unit pending", bitrate: "unit pending" };
 
-function pointsFor(rows: { day?: string; week?: string; n: number; typical: number }[], dates: string[], field: "day" | "week", range: Range, metric: Metric): DayPoint[] {   // One point per date in order; dates without enough connections stay null
+type Row = { day?: string; week?: string; n: number; typical: number; bands: number[] };
+
+// One point per date in order; under DAY_MIN the value stays null. A week is partial when it holds a partial day.
+function pointsFor(rows: Row[], dates: string[], field: "day" | "week", range: Range, metric: Metric, partial: string[]) {
   const byDate = new Map(rows.map((row) => [row[field], row]));
   return dates.map((date) => {
     const row = byDate.get(date);
+    const end = new Date(Date.parse(date) + (field === "week" ? 6 * 86_400_000 : 0)).toISOString().slice(0, 10);
     return {
-      day: date, n: row?.n ?? 0, typical: row && row.n >= DAY_MIN ? row.typical : null,
-      link: hrefString(range, cohortView({ kind: "stats", has: metric, [field]: date })),
+      day: date, n: row?.n ?? 0, typical: row && row.n >= DAY_MIN ? row.typical : null, bands: row?.bands ?? [],
+      partial: partial.some((day) => day >= date && day <= end), link: hrefString(range, cohortView({ kind: "stats", has: metric, [field]: date })),
     };
   });
-}
-
-function PointList({ points, grain }: { points: DayPoint[]; grain: "day" | "week" }) {   // The plotted values as keyboard-reachable links
-  return (
-    <details className="trend-values">
-      <summary>View these values as a list</summary>
-      {points.filter((point) => point.typical !== null).map((point) => (
-        <div key={point.day}>
-          <Link href={point.link} prefetch={false}>{grain === "week" ? `Week of ${formatShortDay(point.day)}` : formatShortDay(point.day)}</Link>
-          {`: ${formatReading(point.typical)} · ${formatNumber(point.n)} connections`}
-        </div>
-      ))}
-    </details>
-  );
 }
 
 // "16.0%" as the number with a smaller % sign; "—" or "<0.1%" stay as they are apart from the sign.
 const share = (text: string) => (text.endsWith("%") ? <>{text.slice(0, -1)}<small className="pct">%</small></> : text);
 
-export default function Trend({ range, metric, stats, every, weekStarts }: { range: Range; metric: Metric; stats: Stats; every: string[]; weekStarts: string[] }) {   // every = each day shown, weekStarts = each UTC Monday shown, both in order
+function FpsHead({ range, bands, n }: { range: Range; bands: number[]; n: number }) {   // Each range's share, big, and its connections, small; both open the list
+  return (
+    <div className="fps-bands">{bands.map((count, band) => {
+      const link = href(range, cohortView({ kind: "stats", has: "fps", band }));
+      return (
+        <div key={band}>
+          <span className="band-name"><i style={{ background: FPS_BAND_COLORS[band] }} />{fpsBandLabel(band)} fps</span>
+          <Link href={link} prefetch={false}><b>{share(percent(count, n))}</b></Link>
+          <Link href={link} prefetch={false} className="num-link band-n">{formatNumber(count)} connections</Link>
+        </div>
+      );
+    })}</div>
+  );
+}
+
+export default function Trend({ range, metric, stats, every, weekStarts, partial }: { range: Range; metric: Metric; stats: Stats; every: string[]; weekStarts: string[]; partial: string[] }) {   // every = each day shown, weekStarts = each UTC Monday shown, both in order; partial = days that are not whole
   const overall = stats.period.find((row) => row.metric === metric);
-  const daily = pointsFor(stats.days.filter((row) => row.metric === metric), every, "day", range, metric);
-  const weekly = pointsFor(stats.weeks.filter((row) => row.metric === metric), weekStarts, "week", range, metric);
+  const daily = pointsFor(stats.days.filter((row) => row.metric === metric), every, "day", range, metric, partial);
+  const weekly = pointsFor(stats.weeks.filter((row) => row.metric === metric), weekStarts, "week", range, metric, partial);
+  const chart = (points: ReturnType<typeof pointsFor>, grain: "day" | "week") => (metric === "fps"
+    ? <FpsBandsChart points={points} min={DAY_MIN} grain={grain} />
+    : <DailyChart points={points} min={DAY_MIN} label={`Typical ${metric} per start ${grain}`} grain={grain} color={COLOR[metric]} reference={overall?.reference ?? null} />);
+  const connections = (cohort: { short?: true }, n: number) => <Link href={href(range, cohortView({ kind: "stats", has: metric, ...cohort }))} prefetch={false} className="num-link">{formatNumber(n)}</Link>;
   return (
     <section className="card panel" aria-label={LABEL[metric]}>
       <div className="panel-head">
@@ -52,27 +62,11 @@ export default function Trend({ range, metric, stats, every, weekStarts }: { ran
       </div>
       {overall ? (
         <>
-          <div className="trend-summary">
-            {metric === "fps" ? (
-              <p className="trend-head fps-bands">{stats.fpsBands.map((n, band) => (
-                <span key={band}><Link href={href(range, cohortView({ kind: "stats", has: "fps", band }))} prefetch={false}><b>{share(percent(n, overall.n))}</b></Link>{fpsBandLabel(band)} fps</span>
-              ))}</p>
-            ) : <p className="trend-head"><b>{formatReading(overall.typical)}</b></p>}
-            <p className="trend-meta">
-              {metric === "fps" ? "Share of connections by their median fps" : "Median of connection medians"} · <Link href={href(range, cohortView({ kind: "stats", has: metric }))} prefetch={false} className="num-link">{formatNumber(overall.n)}</Link> connections
-              {" "}(<Link href={href(range, cohortView({ kind: "stats", has: metric, short: true }))} prefetch={false} className="num-link">{formatNumber(overall.short)}</Link> under 30 s)
-            </p>
-          </div>
-          <Tabs tabs={[
-            {
-              name: "Daily",
-              content: <><DailyChart points={daily} min={DAY_MIN} label={`Typical ${metric} per start day`} grain="day" color={COLOR[metric]} overall={overall.typical} /><PointList points={daily} grain="day" /></>,
-            },
-            {
-              name: "Weekly",
-              content: <><DailyChart points={weekly} min={DAY_MIN} label={`Typical ${metric} per start week`} grain="week" color={COLOR[metric]} overall={overall.typical} /><PointList points={weekly} grain="week" /></>,
-            },
-          ]} />
+          {metric === "fps" ? <FpsHead range={range} bands={overall.bands} n={overall.n} /> : <p className="trend-head"><b>{formatReading(overall.typical)}</b></p>}
+          <p className="trend-meta">
+            {metric === "fps" ? "Share by median fps" : "Median of connection medians"} · {connections({}, overall.n)} connections ({connections({ short: true }, overall.short)} under 30 s)
+          </p>
+          <Tabs tabs={[{ name: "Daily", content: chart(daily, "day") }, { name: "Weekly", content: chart(weekly, "week") }]} />
         </>
       ) : <p className="empty">No {metric} readings in this period.</p>}
     </section>

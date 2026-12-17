@@ -36,7 +36,7 @@ function connectionPart(range: Range, view: View): SheetPart {   // One connecti
   return {
     title: `Connection ${shortId(view.conn)}`,
     back: view.list ? href(range, { ...view, sess: undefined, conn: undefined, epage: undefined }) : undefined,
-    body: <ConnectionView sessionId={view.sess} connectionId={view.conn} eventPage={view.epage ?? 0}
+    body: <ConnectionView sessionId={view.sess} connectionId={view.conn} eventPage={view.epage}
       pageHref={(epage) => href(range, { ...view, epage })} />,
   };
 }
@@ -55,7 +55,7 @@ async function listPart(range: Range, view: View): Promise<SheetPart> {   // The
           <strong>{formatNumber(total)}</strong>
           <span>client connections</span>
         </div>
-        {cohort.kind === "type" && !cohort.group && !cohort.lasted && <TypeDetail range={range} type={cohort.type} total={Number(total)} />}
+        {cohort.kind === "type" && !cohort.group && !cohort.lasted && <TypeDetail range={range} type={cohort.type} total={Number(total)} message={cohort.message} />}
         {rows.length === 0 ? <p className="empty">No client connections match.</p> : (
           <ul className="rows">
             {rows.map((row) => (

@@ -15,3 +15,8 @@ export function weeksOf({ first, last }: Days): Week[] {   // Every week (UTC, f
   }
   return weeks;
 }
+
+// Start days that are not whole: the first and last day any connection started (data comes in mid-day), and today (UTC).
+export function partialDays({ first, last }: { first: string | null; last: string | null }): string[] {
+  return [first, last, new Date().toISOString().slice(0, 10)].filter((day): day is string => day !== null);
+}

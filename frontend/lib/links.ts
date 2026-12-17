@@ -17,8 +17,10 @@ export type View = {
   dim?: string;
   grp?: string;
   lasted?: string;
+  msg?: string;       // type: only the connections that logged this error, as the side panel words it
   has?: string;       // stats: "stats", "none" or a metric
-  small?: "1";        // stats: only the OS · browser groups without a bar of their own ("Other")
+  small?: "1";        // stats: only the groups without a dot of their own ("Other")
+  by?: string;        // stats, with small: the groups are by "os", by "browser", or both when unset
   short?: "1";        // stats: readings of the metric span under 30 s
   band?: string;      // stats: index into FPS_BANDS (fps only)
   day?: string;       // stats: UTC start day
@@ -58,8 +60,8 @@ export function readView(params: Record<string, string | string[] | undefined>):
   const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
   return {
     list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
-    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"),
-    has: text("has"), small: oneOf(text("small"), ["1"] as const), short: oneOf(text("short"), ["1"] as const), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), msg: text("msg"),
+    has: text("has"), small: oneOf(text("small"), ["1"] as const), by: text("by"), short: oneOf(text("short"), ["1"] as const), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
 
@@ -105,8 +107,9 @@ function errorsCohort(video: boolean | undefined, fam: string | undefined, sig: 
 function typeCohort(view: View): Cohort | null {   // One error type, optionally only one device group or one duration, or null if a part is invalid
   const type = oneOf(view.type, ERROR_TYPES), dim = oneOf(view.dim, GROUP_DIMS), lasted = oneOf(view.lasted, DURATIONS);
   if (!type || (view.lasted !== undefined && !lasted)) return null;
-  if (view.dim === undefined && view.grp === undefined) return { kind: "type", type, lasted };
-  return dim && view.grp && view.grp.length <= 600 ? { kind: "type", type, group: { dim, name: view.grp }, lasted } : null;   // reaches SQL only as a parameter
+  if (view.msg !== undefined && (view.msg.length === 0 || view.msg.length > 2000)) return null;   // reaches SQL only as a parameter
+  if (view.dim === undefined && view.grp === undefined) return { kind: "type", type, lasted, message: view.msg };
+  return dim && view.grp && view.grp.length <= 600 ? { kind: "type", type, group: { dim, name: view.grp }, lasted, message: view.msg } : null;   // reaches SQL only as a parameter
 }
 
 function agentCohort(view: View): Cohort | null {   // A device type, OS or browser (optionally one exact error in it), or null if a part is invalid
@@ -123,13 +126,15 @@ function statsCohort(view: View): Cohort | null {   // A /stats list, or null if
   const has = oneOf(view.has, ["stats", "none", ...METRICS] as const);
   const fits = (value: string | undefined) => value === undefined || (value.length > 0 && value.length <= 200);   // reaches SQL only as a parameter
   if ((view.has !== undefined && !has) || ((view.small || view.short) && !METRICS.some((metric) => metric === has))) return null;
+  const by = oneOf(view.by, ["os", "browser"] as const);
+  if ((view.by !== undefined && !by) || (by && !view.small)) return null;
   if (view.day !== undefined && !realDay(view.day)) return null;
   if (view.week !== undefined && !realDay(view.week)) return null;
   const band = view.band === undefined ? undefined : FPS_BANDS.findIndex((_, index) => String(index) === view.band);
   if (band === -1 || (band !== undefined && has !== "fps")) return null;
   if (!fits(view.dev) || !fits(view.os) || !fits(view.br)) return null;
   return {
-    kind: "stats", has, small: view.small ? true : undefined, short: view.short ? true : undefined, band, day: view.day, week: view.week, device: view.dev, os: view.os, browser: view.br,
+    kind: "stats", has, small: view.small ? true : undefined, by, short: view.short ? true : undefined, band, day: view.day, week: view.week, device: view.dev, os: view.os, browser: view.br,
   };
 }
 
@@ -146,14 +151,14 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
     case "errors":
       return { list: "errors", video: cohort.video ? "1" : "0", fam: cohort.family, sig: cohort.signature };
     case "type":
-      return { list: "type", type: cohort.type, dim: cohort.group?.dim, grp: cohort.group?.name, lasted: cohort.lasted };
+      return { list: "type", type: cohort.type, dim: cohort.group?.dim, grp: cohort.group?.name, lasted: cohort.lasted, msg: cohort.message };
     case "when":
       return { list: "when", after: cohort.after ? "1" : "0" };
     case "agent":
       return { list: "agent", dim: cohort.dim, grp: cohort.group, fam: cohort.family, sig: cohort.signature };
     case "stats":
       return {
-        list: "stats", has: cohort.has, small: cohort.small ? "1" : undefined, short: cohort.short ? "1" : undefined, band: cohort.band?.toString(), day: cohort.day, week: cohort.week, dev: cohort.device, os: cohort.os, br: cohort.browser,
+        list: "stats", has: cohort.has, small: cohort.small ? "1" : undefined, by: cohort.by, short: cohort.short ? "1" : undefined, band: cohort.band?.toString(), day: cohort.day, week: cohort.week, dev: cohort.device, os: cohort.os, br: cohort.browser,
       };
   }
 }

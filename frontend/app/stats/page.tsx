@@ -1,53 +1,47 @@
-// stats/page.tsx: the Stats page at /stats (docs/DESIGN.md). Four sections: coverage, four daily trends, fps ranges, and
-// OS · browser. Without dates in the URL it shows the steady run (getSteadyRange). Every number, point and bar opens its connections.
+// stats/page.tsx: the Stats page at /stats (docs/DESIGN.md). Three sections: coverage, four trends, and OS · browser. Without dates in
+// the URL it runs from the start of the steady run (getSteadyRange) to the newest data. Every number, point and dot opens its connections.
 
 import Link from "next/link";
+import AutoRefresh from "@/components/AutoRefresh";
 import SignOutButton from "@/components/auth/SignOutButton";
 import DateFilter from "@/components/DateFilter";
 import Freshness from "@/components/Freshness";
 import PageNav from "@/components/PageNav";
-import BarChart from "@/components/stats/BarChart";
 import Environment from "@/components/stats/Environment";
-import Trend, { COLOR } from "@/components/stats/Trend";
+import Trend from "@/components/stats/Trend";
 import { requireDashboardAccess } from "@/lib/auth/access";
 import { localPreview } from "@/lib/auth/policy";
-import { formatDay, formatNumber, fpsBandLabel, percent } from "@/lib/format";
-import { cohortView, href, hrefString, readRange } from "@/lib/links";
-import { weeksOf } from "@/lib/weeks";
+import { formatDay, formatNumber, percent } from "@/lib/format";
+import { cohortView, href, readRange } from "@/lib/links";
+import { partialDays, weeksOf } from "@/lib/weeks";
 import { DAY_MIN, getDataDays, getStats, getSteadyRange, METRICS, type StatsCohort } from "@backend/queries";
 
 export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
 export const metadata = { title: "Stats" };   // The browser tab's title
 
-function weekStartsIn(first: string, last: string): string[] {   // Each UTC Monday from the week of first to the week of last
-  const monday = (day: string) => {
-    const date = new Date(day + "T00:00:00Z");
-    date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
-    return date;
-  };
-  const weeks: string[] = [];
-  const end = monday(last).getTime();
-  for (let day = monday(first); day.getTime() <= end; day = new Date(day.getTime() + 7 * 86_400_000)) weeks.push(day.toISOString().slice(0, 10));
-  return weeks;
-}
+// The Monday of a day's UTC week (the start of an ISO week, like the SQL's START_WEEK).
+const mondayOf = (day: string) => new Date(Date.parse(day) - ((new Date(day).getUTCDay() + 6) % 7) * 86_400_000).toISOString().slice(0, 10);
 
 export default async function StatsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {   // Reads the dates from the URL and renders the page
   await requireDashboardAccess();   // before any database read
   const chosen = readRange(await searchParams);
   const steady = chosen.from || chosen.to ? null : await getSteadyRange();
-  const range = steady ?? chosen;
+  const range = steady ? { from: steady.from, to: null } : chosen;   // open-ended: always up to the newest data
   const badRange = range.from !== null && range.to !== null && range.from > range.to;
-  const [days, stats] = await Promise.all([getDataDays(), badRange ? null : getStats(range)]);
+  const days = await getDataDays();
+  const partial = partialDays(days);
+  const stats = badRange ? null : await getStats(range, partial);
   const first = range.from && days.first && range.from > days.first ? range.from : days.first;
   const last = range.to && days.last && range.to < days.last ? range.to : days.last;
   const every = first && last && first <= last ? weeksOf({ first, last }).flat().filter((day): day is string => day !== null) : [];
-  const weekStarts = first && last && first <= last ? weekStartsIn(first, last) : [];
+  const weekStarts = [...new Set(every.map(mondayOf))];
   const open = (cohort: Omit<StatsCohort, "kind">, n: number) => <Link href={href(range, cohortView({ kind: "stats", ...cohort }))} prefetch={false} className="num-link">{formatNumber(n)}</Link>;
   const coverage = stats?.coverage;
   const noStats = coverage ? coverage.total - coverage.withStats : 0;
 
   return (
     <main>
+      <AutoRefresh />
       <header className="page-head">
         <div>
           <PageNav current="/stats" range={range} />
@@ -82,23 +76,13 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
 
           <section aria-label="Performance trends">
             <h2>Performance trends</h2>
-            <p className="note">Typical = median of the connections&apos; own medians · days under {DAY_MIN} connections are gaps</p>
+            <p className="note">Typical = median of the connections&apos; own medians · days under {DAY_MIN} connections are gaps · partial days (the first and last day of the data, and today) are dashed or shaded, and left out of the grey whole-period line</p>
             <div className="trend-grid">
-              {METRICS.map((metric) => <Trend key={metric} range={range} metric={metric} stats={stats} every={every} weekStarts={weekStarts} />)}
+              {METRICS.map((metric) => <Trend key={metric} range={range} metric={metric} stats={stats} every={every} weekStarts={weekStarts} partial={partial} />)}
             </div>
           </section>
 
-          <section className="card panel" aria-label="FPS ranges">
-            <div className="panel-head">
-              <h2>FPS ranges</h2>
-              <span className="panel-sub">Connections by their median fps</span>
-            </div>
-            <BarChart color={COLOR.fps} label="Connections per median fps range" bars={stats.fpsBands.map((n, band) => ({
-              label: fpsBandLabel(band), value: n, n, link: hrefString(range, cohortView({ kind: "stats", has: "fps", band })),
-            }))} />
-          </section>
-
-          <Environment range={range} groups={stats.environments} />
+          <Environment range={range} groups={stats.environments} overall={Object.fromEntries(stats.period.map((row) => [row.metric, row.typical]))} />
 
         </div>
       )}

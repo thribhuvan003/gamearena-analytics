@@ -54,7 +54,7 @@ function Calendar({ weeks, months, days, most, view }: { weeks: Week[]; months: 
   );
 }
 
-export default function DailyErrors({ counts, days, types }: { counts: DayCount[]; days: Days; types: ErrorType[] }) {   // The card, or nothing for a single day
+export default function DailyErrors({ counts, days, types, partial }: { counts: DayCount[]; days: Days; types: ErrorType[]; partial: string[] }) {   // partial = days that are not whole   // The card, or nothing for a single day
   if (days.first === days.last) return null;
   const weeks = weeksOf(days);
   const months = monthNames(weeks);
@@ -75,7 +75,7 @@ export default function DailyErrors({ counts, days, types }: { counts: DayCount[
     return { name, content: (
       <>
         <p className="takeaway">Highest day: <b>{formatDay(perDay[highest].day)}</b>, {describe(perDay[highest])}.</p>
-        <TrendChart days={perDay} highest={highest} label={`Connections per day, ${name}`} />
+        <TrendChart days={perDay} highest={highest} label={`Connections per day, ${name}`} partial={partial} />
         <Calendar weeks={weeks} months={months} days={perDay} most={perDay[highest].errors} view={view} />
       </>
     ) };

@@ -27,7 +27,7 @@ a { color: inherit; text-decoration: none; }
 .mono { font-family: var(--mono); font-size: 0.92em; letter-spacing: -0.01em; }
 .muted { color: var(--text-3); }
 
-main { max-width: 1180px; margin: 0 auto; padding: 56px 24px 96px; }
+main { max-width: 1600px; margin: 0 auto; padding: 56px clamp(16px, 3vw, 48px) 96px; }   /* every page uses the width up to 1600 px */
 
 /* Header */
 .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; margin-bottom: 36px; }
@@ -269,10 +269,29 @@ a.row:hover { background: var(--surface-2); }
 .trend-summary { margin: -6px 0 -4px; }
 .trend-head { margin: 0; font-size: 15px; color: var(--text-2); }
 .trend-head b { font-size: 30px; color: var(--text); letter-spacing: -0.02em; }
-.fps-bands { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 4px; }
-.fps-bands span { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
-.fps-bands b { font-variant-numeric: tabular-nums; line-height: 1.1; }
+.fps-bands { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 12px; margin: -4px 0 6px; }
+.fps-bands > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fps-bands b { font-size: 30px; color: var(--text); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .fps-bands .pct { margin-left: 2px; font-size: 17px; font-weight: 600; color: var(--text-2); }
+.band-name { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); white-space: nowrap; }
+.band-name i, .donut-key i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.band-n { font-size: 12.5px; white-space: nowrap; }
+.trend-meta { white-space: normal; }
+
+/* Summary: connections by device, the donut and its list side by side (stacked on phones) */
+.donut-card { max-width: 640px; }   /* a medium card: the donut and its list, no empty width */
+.donut { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 24px; align-items: center; }
+@media (max-width: 600px) { .donut { grid-template-columns: 1fr; } }
+.donut-key { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-width: 420px; }
+.donut-key li { display: grid; grid-template-columns: 10px 1fr auto 56px; gap: 10px; align-items: center; font-size: 14px; }
+.donut-key span { color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; }
+
+/* The side panel: the active error filter, and the connection's first error in its timeline */
+.chip { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 4px 10px; border-radius: 999px; background: var(--accent-soft, #e8f0fb); font-size: 12.5px; max-width: 100%; }
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rows .row.on { background: var(--accent-soft, #e8f0fb); }
+.timeline li.first-error { outline: 2px solid #dc6464; outline-offset: 2px; border-radius: 6px; }
+.timeline .times { color: var(--text-3); font-weight: 600; }
 .trend-meta { margin: 4px 0 0; font-size: 14px; color: var(--text-2); }
 .chart-key { margin: 0 0 4px; font-size: 12px; color: var(--text-2); }
 .trend-values { font-size: 13px; color: var(--text-2); }
