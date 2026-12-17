@@ -35,7 +35,7 @@ export function dayAxis(labels: string[]): Pick<ChartOption, "xAxis" | "dataZoom
       type: "category", data: labels, boundaryGap: false, ...BARE_AXIS, axisLine: { show: true, lineStyle: { color: "#d2d2d7" } },
       axisLabel: { color: GREY_INK, interval: (index: number) => (last - index) % step === 0 },
     },
-    dataZoom: start === 0 ? [] : [{ type: "slider", show: false, startValue: start, endValue: last }],   // the window; DayScroll moves it
+    dataZoom: start === 0 ? [] : [{ type: "slider", show: false, startValue: start, endValue: last, filterMode: "none" }],   // the window; DayScroll moves it, the scale stays
   };
 }
 
