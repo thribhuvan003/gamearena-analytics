@@ -12,8 +12,10 @@ function Table({ range, metric, device, groups }: { range: Range; metric: Metric
   const rows = groups.filter(({ n }) => n >= GROUP_MIN).map(({ os, browser, n, typical }) => ({
     label: `${os ?? "Unknown"} ${browser ?? "Unknown"}`, n, value: typical, link: os && browser ? link({ os, browser }) : null,
   }));
-  const other = groups.filter(({ n }) => n < GROUP_MIN).reduce((all, { n }) => all + n, 0);
-  return <EnvironmentTable rows={rows} other={{ n: other, link: link({ small: true }) }} color={COLOR[metric]} name={`Typical ${metric}`} unit={UNIT[metric]} min={GROUP_MIN} />;
+  const small = groups.filter(({ n }) => n < GROUP_MIN).sort((a, b) => b.n - a.n).map(({ os, browser, n }) => ({
+    label: `${os ?? "Unknown"} ${browser ?? "Unknown"}`, n, link: os && browser ? link({ os, browser }) : null,
+  }));
+  return <EnvironmentTable rows={rows} other={{ rows: small, link: link({ small: true }) }} color={COLOR[metric]} name={`Typical ${metric}`} unit={UNIT[metric]} min={GROUP_MIN} />;
 }
 
 export default function Environment({ range, groups }: { range: Range; groups: Group[] }) {   // The card: metric tabs, then device tabs

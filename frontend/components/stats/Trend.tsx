@@ -60,7 +60,7 @@ function DayFacts({ points, unit }: { points: Point[]; unit: string }) {   // Th
     <div>
       <span className="band-name">{name}</span>
       <Link href={point.link} prefetch={false}><b>{formatReading(point.typical as number)}</b> {unit}</Link>
-      <span className="band-n">{formatShortDay(point.day)} · {formatNumber(point.n)} connections</span>
+      <span className="band-n">{formatShortDay(point.day)} · typical of {formatNumber(point.n)} connections</span>
     </div>
   );
   return <div className="fps-bands day-facts">{fact("Latest whole day", whole[whole.length - 1])}{fact("Lowest day", by((a, b) => b.typical! < a.typical!))}{fact("Highest day", by((a, b) => b.typical! > a.typical!))}</div>;

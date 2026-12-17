@@ -288,6 +288,8 @@ a.row:hover { background: var(--surface-2); }
 .env-bar { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; }
 .env-bar i { display: block; height: 8px; border-radius: 4px; justify-self: start; }
 .env-bar b { font-weight: 600; }
+.env-toggle { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.env-small td:first-child { padding-left: 32px; color: var(--text-2); }
 
 /* fps: one bar, each range's share as a segment */
 .day-facts b { font-size: 22px; }
