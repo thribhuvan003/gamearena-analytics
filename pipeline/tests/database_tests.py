@@ -25,10 +25,12 @@ SOURCE, DERIVED, RESTRICTED_USER = (
     f"gamearena_test_derived_{RUN}",
     f"gamearena_test_user_{RUN}",
 )
-EVENTS, CONNECTIONS, STATS = (
+EVENTS, CONNECTIONS, STATS, HOSTS, ORGS = (
     f"{SOURCE}.public.session_telemetry_events",
     f"{SOURCE}.public.session_client_connections",
     f"{SOURCE}.public.session_telemetry_stats",
+    f"{SOURCE}.public.host_sessions",
+    f"{SOURCE}.public.third_party_organization",
 )
 
 # Set before the pipeline is imported, because config.py reads them then.
@@ -40,6 +42,8 @@ os.environ.update(
     ANALYTICS_EVENTS_TABLE=EVENTS,
     ANALYTICS_CONNECTIONS_TABLE=CONNECTIONS,
     ANALYTICS_STATS_TABLE=STATS,
+    ANALYTICS_HOST_SESSIONS_TABLE=HOSTS,
+    ANALYTICS_ORGS_TABLE=ORGS,
     ANALYTICS_WAIT_SECONDS="1",
 )
 
@@ -76,7 +80,20 @@ CREATE TABLE {CONNECTIONS} (
     id UUID PRIMARY KEY,
     session_id UUID NOT NULL,
     user_agent STRING NOT NULL,
+    auth_type STRING DEFAULT 'external',
     INDEX (session_id)
+);
+CREATE TABLE {HOSTS} (
+    id UUID PRIMARY KEY,
+    org_id UUID,
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ,
+    end_reason STRING
+);
+CREATE TABLE {ORGS} (
+    id UUID PRIMARY KEY,
+    name STRING NOT NULL,
+    deleted_at TIMESTAMPTZ
 );
 CREATE TABLE {STATS} (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -175,6 +192,20 @@ def add_events(events):
         """,
         [rows],
     )
+
+
+# Save the host session of a session: its organization, start an hour ago, end (None = not ended).
+def add_host(session, org, end_reason, ended=True):
+    test_db.execute(
+        f"INSERT INTO {HOSTS} VALUES (%s, %s, now() - INTERVAL '1 hour', %s, %s)",
+        [session, org, datetime.now(timezone.utc) if ended else None, end_reason],
+    )
+
+
+# The saved sessions rows, by session.
+def sessions_rows():
+    rows = test_db.execute("SELECT * FROM sessions").fetchall()
+    return {row["session_id"]: row for row in rows}
 
 
 # Save a session of one client and return its (session, connection).
@@ -287,11 +318,15 @@ class PipelineOnADatabase(unittest.TestCase):
             "client_events",
             "client_connection_summary",
             "connection_stats",
+            "sessions",
+            "organizations",
             "processed_sessions",
             "pipeline_rounds",
             EVENTS,
             CONNECTIONS,
             STATS,
+            HOSTS,
+            ORGS,
         ):
             test_db.execute(f"DELETE FROM {table} WHERE true")
 
@@ -303,6 +338,8 @@ class PipelineOnADatabase(unittest.TestCase):
             sql.replace("gamearena_analytics.public.session_telemetry_events", EVENTS)
             .replace("gamearena_source.public.session_client_connections", CONNECTIONS)
             .replace("gamearena_analytics.public.session_telemetry_stats", STATS)
+            .replace("gamearena_source.public.host_sessions", HOSTS)
+            .replace("gamearena_source.public.third_party_organization", ORGS)
         )
         cursor = test_db.execute(sql)
         while True:
@@ -472,6 +509,71 @@ class PipelineOnADatabase(unittest.TestCase):
             self.assertEqual((run_round(), run_round(full=True)), (0, 0))
         self.assertEqual((outcome_of(connection), count("client_events")), saved)
         self.assertEqual(test_db.execute(status.EXPIRED_SQL).fetchone()["count"], 1)
+
+    # Organizations and host sessions
+
+    def test_sessions_and_organizations_come_from_the_host_tables(self):
+        client, own = uuid4(), uuid4()
+        test_db.execute(
+            f"INSERT INTO {ORGS} VALUES (%s, 'Org A', NULL), (%s, 'Gamearena', now())",
+            [client, own],
+        )
+        with_org, internal, without_org, still_open, no_host = (
+            add_session()[0] for _ in range(5)
+        )
+        add_host(with_org, client, "Manually by - Someone")
+        add_host(internal, own, "Ended by user")
+        add_host(without_org, None, "Not in use")
+        add_host(still_open, client, None, ended=False)
+        self.assertEqual(run_round(), 5)
+
+        rows = sessions_rows()
+        self.assertEqual(
+            [
+                (rows[s]["org_id"], rows[s]["end_reason"])
+                for s in (with_org, internal, without_org, still_open, no_host)
+            ],
+            [
+                (client, "manual"),
+                (own, "ended_by_user"),
+                (None, "not_in_use"),
+                (client, "unknown"),
+                (None, "unknown"),
+            ],
+        )
+        self.assertIsNone(rows[still_open]["ended_at"])
+        self.assertIsNone(rows[no_host]["started_at"])
+        organizations = test_db.execute(
+            "SELECT name, internal, deleted FROM organizations ORDER BY name"
+        ).fetchall()
+        self.assertEqual(
+            [tuple(row.values()) for row in organizations],
+            [("Gamearena", True, True), ("Org A", False, False)],
+        )
+        self.assert_check_sql_finds_nothing()
+
+    def test_a_session_saved_before_its_host_ended_gets_its_end(self):
+        session, _ = add_session()
+        add_host(session, None, None, ended=False)
+        self.assertEqual(run_round(), 1)
+        test_db.execute(
+            f"UPDATE {HOSTS} SET ended_at = now(), end_reason = 'Device deleted' WHERE id = %s",
+            [session],
+        )
+        self.assertEqual(run_round(), 0)
+        row = sessions_rows()[session]
+        self.assertIsNotNone(row["ended_at"])
+        self.assertEqual(row["end_reason"], "device_deleted")
+        self.assert_check_sql_finds_nothing()
+
+        # Saved by older rules, raw events expired since: the round still gives it its row and auth type.
+        test_db.execute("DELETE FROM sessions WHERE true")
+        test_db.execute(
+            "UPDATE client_connection_summary SET auth_type = NULL WHERE true"
+        )
+        self.assertEqual(run_round(), 0)
+        self.assertEqual(sessions_rows()[session]["end_reason"], "device_deleted")
+        self.assert_check_sql_finds_nothing()
 
     # Failures, restarts and a second pipeline
 
@@ -728,7 +830,7 @@ class PipelineOnADatabase(unittest.TestCase):
         _, connection = add_session()
         test_db.execute(f"CREATE USER {RESTRICTED_USER}")
         test_db.execute(
-            f"GRANT SELECT ON TABLE {EVENTS}, {CONNECTIONS}, {STATS} TO {RESTRICTED_USER}"
+            f"GRANT SELECT ON TABLE {EVENTS}, {CONNECTIONS}, {STATS}, {HOSTS}, {ORGS} TO {RESTRICTED_USER}"
         )
         test_db.execute(
             f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {DERIVED}.public.* TO {RESTRICTED_USER}"

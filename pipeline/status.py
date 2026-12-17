@@ -153,6 +153,8 @@ def run_check(conn):
         .replace(
             "gamearena_analytics.public.session_telemetry_stats", config.STATS_TABLE
         )
+        .replace("gamearena_source.public.host_sessions", config.HOST_SESSIONS_TABLE)
+        .replace("gamearena_source.public.third_party_organization", config.ORGS_TABLE)
     )
 
     failed = []

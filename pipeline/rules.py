@@ -6,7 +6,7 @@ import re
 from collections import namedtuple
 
 # Raise this when results change; the next round reclassifies every session.
-RULES_VERSION = 16
+RULES_VERSION = 17
 
 # Connections this short (seconds) are not stored or counted.
 SHORT_CONNECTION_SECONDS = 2
@@ -302,3 +302,13 @@ def mask_text(text):
     text = UUID.sub("<id>", text)
     text = LONG_NUMBER.sub("<n>", text)
     return SPACES.sub(" ", text).strip()
+
+
+# host_sessions.end_reason, as stored in sessions.end_reason. "Manually by - <staff name>"
+# is stored as manual (classify.end_reason_of): a name is never stored. Anything else: unknown.
+END_REASONS = {
+    "Device deleted": "device_deleted",
+    "Not in use": "not_in_use",
+    "Ended by user": "ended_by_user",
+}
+MANUAL_END = "Manually by - "

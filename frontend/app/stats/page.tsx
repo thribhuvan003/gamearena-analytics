@@ -26,7 +26,7 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
   await requireDashboardAccess();   // before any database read
   const chosen = readRange(await searchParams);
   const steady = chosen.from || chosen.to ? null : await getSteadyRange();
-  const range = steady ? { from: steady.from, to: null } : chosen;   // open-ended: always up to the newest data
+  const range = steady ? { from: steady.from, to: null, org: chosen.org } : chosen;   // open-ended: always up to the newest data
   const badRange = range.from !== null && range.to !== null && range.from > range.to;
   const days = await getDataDays();
   const partial = partialDays(days);

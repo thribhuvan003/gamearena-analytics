@@ -1,8 +1,8 @@
 // links.ts: the URL holds everything (dates, which list is open, which connection). Used by app/page.tsx, every component that links, and backend/verify.ts.
 
-import { AGENT_DIMS, DURATIONS, ERROR_TYPES, FAMILIES, FPS_BANDS, GROUP_DIMS, METRICS, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
+import { AGENT_DIMS, DURATIONS, END_REASONS, ERROR_TYPES, FAMILIES, FPS_BANDS, GROUP_DIMS, METRICS, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
 
-const LISTS = ["all", "video", "outcome", "step", "errors", "type", "when", "agent", "stats"] as const;
+const LISTS = ["all", "video", "outcome", "step", "errors", "type", "when", "agent", "stats", "session"] as const;
 
 // What the side sheet shows: a list (list + its filters + page) or one connection from it (sess + conn + epage). Empty = closed.
 export type View = {
@@ -22,11 +22,17 @@ export type View = {
   short?: "1";        // stats: readings of the metric span under 30 s
   small?: "1";        // stats: only OS · browser groups with under GROUP_MIN connections measuring the metric ("Other")
   band?: string;      // stats: index into FPS_BANDS (fps only)
-  day?: string;       // stats: UTC start day
+  day?: string;       // stats: UTC start day; session: UTC start day of the session
   week?: string;      // stats: UTC start week (the week's Monday)
-  dev?: string;       // stats: device type, OS, browser
+  dev?: string;       // stats and session: device type; stats: OS, browser
   os?: string;
   br?: string;
+  none?: "1";         // session: sessions without an organization
+  ext?: "1";          // session: not of an internal organization
+  end?: string;       // session: end reason
+  open?: "1" | "0";   // session: not ended, or ended
+  err?: string;       // session: "any" or an error type
+  fps?: "1";          // session: median fps under 30
   page?: number;
   sess?: string;
   conn?: string;
@@ -46,8 +52,9 @@ function realDay(value: unknown): string | null {   // A real "YYYY-MM-DD" day, 
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? value : null;
 }
 
-export function readRange(params: Record<string, string | string[] | undefined>): Range {   // The from/to days from the URL; anything that isn't a real day is ignored
-  return { from: realDay(params.from), to: realDay(params.to) };
+export function readRange(params: Record<string, string | string[] | undefined>): Range {   // The from/to days and organization from the URL; anything that isn't a real day or id is ignored
+  const org = typeof params.org === "string" && isUuid(params.org) ? params.org : null;
+  return { from: realDay(params.from), to: realDay(params.to), org };
 }
 
 function oneOf<T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {   // The value if it is one of the allowed ones, else undefined
@@ -60,7 +67,8 @@ export function readView(params: Record<string, string | string[] | undefined>):
   return {
     list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
     fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), msg: text("msg"),
-    has: text("has"), short: oneOf(text("short"), ["1"] as const), small: oneOf(text("small"), ["1"] as const), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    has: text("has"), short: oneOf(text("short"), ["1"] as const), small: oneOf(text("small"), ["1"] as const), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"),
+    none: oneOf(text("none"), ["1"] as const), ext: oneOf(text("ext"), ["1"] as const), end: text("end"), open: oneOf(text("open"), ["1", "0"] as const), err: text("err"), fps: oneOf(text("fps"), ["1"] as const), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
 
@@ -89,6 +97,8 @@ export function toCohort(view: View): Cohort | null {   // The connection list a
       return agentCohort(view);
     case "stats":
       return statsCohort(view);
+    case "session":
+      return sessionCohort(view);
     default:
       return null;
   }
@@ -135,6 +145,15 @@ function statsCohort(view: View): Cohort | null {   // A /stats list, or null if
   };
 }
 
+function sessionCohort(view: View): Cohort | null {   // A /clients list, or null if a part is invalid
+  const end = oneOf(view.end, END_REASONS), err = oneOf(view.err, ["any", ...ERROR_TYPES] as const);
+  if ((view.end !== undefined && !end) || (view.err !== undefined && !err)) return null;
+  if ((view.day !== undefined && !realDay(view.day)) || (view.dev !== undefined && (view.dev.length === 0 || view.dev.length > 200))) return null;   // reaches SQL only as a parameter
+  return {
+    kind: "session", none: view.none ? true : undefined, external: view.ext ? true : undefined, day: view.day, end, open: view.open === undefined ? undefined : view.open === "1", errors: err, fps: view.fps ? true : undefined, device: view.dev,
+  };
+}
+
 export function cohortView(cohort: Cohort): View {   // The URL part that opens a cohort's list
   switch (cohort.kind) {
     case "all":
@@ -157,11 +176,15 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
       return {
         list: "stats", has: cohort.has, short: cohort.short ? "1" : undefined, small: cohort.small ? "1" : undefined, band: cohort.band?.toString(), day: cohort.day, week: cohort.week, dev: cohort.device, os: cohort.os, br: cohort.browser,
       };
+    case "session":
+      return {
+        list: "session", none: cohort.none ? "1" : undefined, ext: cohort.external ? "1" : undefined, day: cohort.day, end: cohort.end, open: cohort.open === undefined ? undefined : cohort.open ? "1" : "0", err: cohort.errors, fps: cohort.fps ? "1" : undefined, dev: cohort.device,
+      };
   }
 }
 
 export function href(range: Range, view: View = {}): { pathname: "/"; query: Record<string, string> } {   // A dashboard link with these dates and sheet state (unset parts and page 0 left out)
-  const parts: Record<string, string | number | null | undefined> = { from: range.from, to: range.to, ...view };
+  const parts: Record<string, string | number | null | undefined> = { from: range.from, to: range.to, org: range.org, ...view };
   const query: Record<string, string> = {};
   for (const [key, value] of Object.entries(parts)) {
     if (value === undefined || value === null) continue;

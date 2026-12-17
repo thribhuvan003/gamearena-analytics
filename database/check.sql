@@ -268,6 +268,7 @@ SELECT
     count(*) AS connections,
     count(*) FILTER (WHERE s.id IS NULL) AS not_in_connection_table,
     count(*) FILTER (WHERE o.user_agent IS DISTINCT FROM s.user_agent) AS user_agent_wrong,
+    count(*) FILTER (WHERE o.auth_type IS DISTINCT FROM s.auth_type::STRING) AS auth_type_wrong,
     count(*) FILTER (
         WHERE o.device_type IS NULL
            OR o.os_name IS NULL
@@ -334,3 +335,39 @@ WHERE category = 'uncategorized'
 GROUP BY kind, event_family, signature
 ORDER BY events DESC
 LIMIT 20;
+
+
+-- Check 7, sessions: each processed session has one row, as in its host_sessions row (end reason as rules.END_REASONS).
+-- ended_since = its host session ended after it was saved; the next round fills it in.
+SELECT
+    count(*) AS sessions,
+    count(*) FILTER (WHERE x.session_id IS NULL) AS sessions_missing,
+    (SELECT count(*) FROM sessions y LEFT JOIN processed_sessions q ON q.session_id = y.session_id AND q.processed_at IS NOT NULL
+      WHERE q.session_id IS NULL) AS sessions_extra,
+    count(*) FILTER (WHERE x.session_id IS NOT NULL AND x.ended_at IS NULL AND h.ended_at IS NOT NULL) AS ended_since,
+    count(*) FILTER (
+        WHERE x.session_id IS NOT NULL AND NOT (x.ended_at IS NULL AND h.ended_at IS NOT NULL)
+          AND (x.org_id IS DISTINCT FROM h.org_id
+            OR x.started_at IS DISTINCT FROM h.started_at
+            OR x.ended_at IS DISTINCT FROM h.ended_at
+            OR x.end_reason <> CASE
+            WHEN h.end_reason = 'Device deleted' THEN 'device_deleted'
+            WHEN h.end_reason = 'Not in use' THEN 'not_in_use'
+            WHEN h.end_reason = 'Ended by user' THEN 'ended_by_user'
+            WHEN h.end_reason LIKE 'Manually by - %' THEN 'manual'
+            ELSE 'unknown'
+        END)
+    ) AS session_fields_wrong
+FROM processed_sessions p
+LEFT JOIN sessions x ON x.session_id = p.session_id
+LEFT JOIN gamearena_source.public.host_sessions h ON h.id = p.session_id
+WHERE p.processed_at IS NOT NULL;
+
+
+-- Check 8, organizations: every raw organization is copied with its name and deleted flag.
+SELECT
+    count(*) AS organizations,
+    count(*) FILTER (WHERE x.org_id IS NULL) AS organizations_missing,
+    count(*) FILTER (WHERE x.name IS DISTINCT FROM r.name OR x.deleted <> (r.deleted_at IS NOT NULL)) AS organization_fields_wrong
+FROM gamearena_source.public.third_party_organization r
+LEFT JOIN organizations x ON x.org_id = r.id;

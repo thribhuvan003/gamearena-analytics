@@ -80,6 +80,9 @@ def run(args):
     # Monotonic clock, so changing the system time cannot break the schedule.
     next_full_check = time.monotonic()
 
+    with db.connect() as conn:
+        read.check_raw_tables(conn)
+
     # docker stop is handled like Ctrl+C.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
 
@@ -119,6 +122,7 @@ def run_one_round(conn, limit, full):
     conn.commit()
 
     try:
+        in_transaction(conn, lambda: store.refresh_from_hosts(conn))
         sessions_processed = classify_ready_sessions(conn, round_id, limit, full)
     except BaseException as error:
         # Also on Ctrl+C, so the round is not left as "running".
@@ -180,17 +184,23 @@ def classify_batch(conn, batch, round_id):
     session_ids = [session.session_id for session in batch]
     events_by_session = read.read_events(conn, session_ids)
     stats_by_connection = read.read_stats(conn, session_ids)
-    user_agents = read.read_user_agents(conn, session_ids)
+    user_agents, auth_types = read.read_user_agents(conn, session_ids)
+    hosts = read.read_host_sessions(conn, session_ids)
 
     client_events = []
     outcomes = []
     for events in events_by_session.values():
-        new_events, new_outcomes = classify.classify_session(events, user_agents)
+        new_events, new_outcomes = classify.classify_session(
+            events, user_agents, auth_types
+        )
         client_events += new_events
         outcomes += new_outcomes
 
     stats = classify.summarize_stats(stats_by_connection, outcomes)
-    return store.save_sessions(conn, batch, client_events, outcomes, stats, round_id)
+    sessions = [classify.session_row(id, hosts.get(id)) for id in session_ids]
+    return store.save_sessions(
+        conn, batch, client_events, outcomes, stats, sessions, round_id
+    )
 
 
 # Run work() in one transaction and commit. When CockroachDB asks for a retry,

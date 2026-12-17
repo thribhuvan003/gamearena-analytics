@@ -1,15 +1,23 @@
-// DateFilter.tsx: from/to day pickers (UTC) that pick connections by their first event. Used by app/page.tsx and app/summary/page.tsx.
+// DateFilter.tsx: from/to day pickers (UTC) that pick connections by their first event, and an organization. Used by every page.
 
 import Link from "next/link";
-import type { Range } from "@backend/queries";
+import { getOrganizations, type Range } from "@backend/queries";
 
-export default function DateFilter({ range, first, last, path = "/" }: { range: Range; first: string | null; last: string | null; path?: string }) {   // A plain GET form on the given page, so the range lives in the URL
+export default async function DateFilter({ range, first, last, path = "/", internal = false }: { range: Range; first: string | null; last: string | null; path?: string; internal?: boolean }) {   // A plain GET form on the given page, so the range lives in the URL
+  const organizations = await getOrganizations();
   return (
     <form className="date-filter" action={path} method="get">
       <label>From<input type="date" name="from" defaultValue={range.from ?? ""} min={first ?? undefined} max={last ?? undefined} /></label>
       <label>To<input type="date" name="to" defaultValue={range.to ?? ""} min={first ?? undefined} max={last ?? undefined} /></label>
+      <label>Organization
+        <select name="org" defaultValue={range.org ?? ""}>
+          <option value="">All</option>
+          {organizations.map((org) => <option key={org.id} value={org.id}>{org.name}{org.internal ? " (internal)" : ""}{org.deleted ? " (deleted)" : ""}</option>)}
+        </select>
+      </label>
+      {internal && <input type="hidden" name="internal" value="1" />}
       <button type="submit">Apply</button>
-      {(range.from || range.to) && <Link href={path} className="reset">All data</Link>}
+      {(range.from || range.to || range.org) && <Link href={path} className="reset">All data</Link>}
     </form>
   );
 }

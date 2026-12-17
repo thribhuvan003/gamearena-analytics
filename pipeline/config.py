@@ -38,6 +38,26 @@ CONNECTIONS_TABLE = os.environ.get(
     "gamearena_source.public.session_client_connections",
 )
 
+# Raw host sessions (id = the telemetry session_id: its organization, start and end) and
+# organizations (read only).
+HOST_SESSIONS_TABLE = os.environ.get(
+    "ANALYTICS_HOST_SESSIONS_TABLE",
+    "gamearena_source.public.host_sessions",
+)
+ORGS_TABLE = os.environ.get(
+    "ANALYTICS_ORGS_TABLE",
+    "gamearena_source.public.third_party_organization",
+)
+
+# Names of our own organizations; /clients hides them unless asked.
+INTERNAL_ORGS = [
+    name.strip()
+    for name in os.environ.get(
+        "ANALYTICS_INTERNAL_ORGS", "Gamearena,Gamearena Dev"
+    ).split(",")
+    if name.strip()
+]
+
 # Sessions per transaction, and seconds between rounds in just live.
 BATCH_SIZE = int(os.environ.get("ANALYTICS_BATCH_SIZE", "200"))
 WAIT_SECONDS = int(os.environ.get("ANALYTICS_WAIT_SECONDS", "300"))
@@ -72,6 +92,8 @@ PROTECTED_DATABASES = {
     EVENTS_TABLE.split(".")[0].lower(),
     STATS_TABLE.split(".")[0].lower(),
     CONNECTIONS_TABLE.split(".")[0].lower(),
+    HOST_SESSIONS_TABLE.split(".")[0].lower(),
+    ORGS_TABLE.split(".")[0].lower(),
 }
 
 
@@ -102,6 +124,8 @@ def validate_config():
         ("ANALYTICS_EVENTS_TABLE", EVENTS_TABLE),
         ("ANALYTICS_STATS_TABLE", STATS_TABLE),
         ("ANALYTICS_CONNECTIONS_TABLE", CONNECTIONS_TABLE),
+        ("ANALYTICS_HOST_SESSIONS_TABLE", HOST_SESSIONS_TABLE),
+        ("ANALYTICS_ORGS_TABLE", ORGS_TABLE),
     ):
         if not re.fullmatch(table_name, table):
             raise SystemExit(

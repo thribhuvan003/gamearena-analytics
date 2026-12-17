@@ -6,7 +6,7 @@
 
 from datetime import timedelta
 
-from pipeline import config, read, rules
+from pipeline import classify, config, read, rules
 
 START_ROUND_SQL = """
 INSERT INTO pipeline_rounds (status)
@@ -108,7 +108,31 @@ DELETE_SQL = (
     "DELETE FROM client_events WHERE session_id = ANY(%(ids)s::UUID[])",
     "DELETE FROM client_connection_summary WHERE session_id = ANY(%(ids)s::UUID[])",
     "DELETE FROM connection_stats WHERE session_id = ANY(%(ids)s::UUID[])",
+    "DELETE FROM sessions WHERE session_id = ANY(%(ids)s::UUID[])",
 )
+
+# Every organization, deleted ones too, so old sessions keep their name.
+ORGANIZATIONS_SQL = f"""
+UPSERT INTO organizations (org_id, name, internal, deleted)
+SELECT id, name, name = ANY(%(internal)s::STRING[]), deleted_at IS NOT NULL
+FROM {config.ORGS_TABLE}
+"""
+
+# Saved sessions with no sessions row (saved by older rules, raw events since expired) or not ended when saved.
+SESSIONS_TO_REFRESH_SQL = """
+SELECT p.session_id, x.session_id IS NULL AS missing, x.started_at
+FROM processed_sessions p
+LEFT JOIN sessions x ON x.session_id = p.session_id
+WHERE p.processed_at IS NOT NULL AND (x.session_id IS NULL OR x.ended_at IS NULL)
+"""
+
+# The auth type of the connections of sessions saved before it was stored.
+AUTH_TYPES_SQL = f"""
+UPDATE client_connection_summary AS o
+SET auth_type = r.auth_type::STRING
+FROM {config.CONNECTIONS_TABLE} AS r
+WHERE o.session_id = ANY(%(ids)s::UUID[]) AND r.id = o.connection_id
+"""
 
 # Columns and SQL types of each table, as in database/setup.sql.
 CONNECTION_COLUMNS = {
@@ -134,6 +158,7 @@ CONNECTION_COLUMNS = {
     "os_name": "TEXT",
     "browser_name": "TEXT",
     "browser_engine": "TEXT",
+    "auth_type": "TEXT",
 }
 EVENT_COLUMNS = {
     "id": "UUID",
@@ -148,6 +173,14 @@ EVENT_COLUMNS = {
     "event_family": "TEXT",
     "category": "TEXT",
     "signature": "TEXT",
+}
+
+SESSION_COLUMNS = {
+    "session_id": "UUID",
+    "org_id": "UUID",
+    "started_at": "TIMESTAMPTZ",
+    "ended_at": "TIMESTAMPTZ",
+    "end_reason": "TEXT",
 }
 
 STATS_COLUMNS = {
@@ -187,7 +220,7 @@ def pick_sessions(conn, ready_sessions, round_id):
 # Replace the results of the sessions this round still has, and mark them saved.
 # A session another round took over (after CLAIM_TIMEOUT_MINUTES) is left alone.
 # The caller commits, so readers never see a mix. Returns (sessions, connections, events) saved.
-def save_sessions(conn, batch, client_events, outcomes, stats, round_id):
+def save_sessions(conn, batch, client_events, outcomes, stats, sessions, round_id):
     parameters = session_parameters(batch, round_id)
     saved = {row[0] for row in conn.execute(MARK_SAVED_SQL, parameters)}
 
@@ -196,12 +229,33 @@ def save_sessions(conn, batch, client_events, outcomes, stats, round_id):
     client_events = [row for row in client_events if row["session_id"] in saved]
     outcomes = [row for row in outcomes if row["session_id"] in saved]
     stats = [row for row in stats if row["session_id"] in saved]
+    sessions = [row for row in sessions if row["session_id"] in saved]
     insert_rows(conn, "client_events", EVENT_COLUMNS, client_events)
     insert_rows(conn, "client_connection_summary", CONNECTION_COLUMNS, outcomes)
     insert_rows(conn, "connection_stats", STATS_COLUMNS, stats)
+    insert_rows(conn, "sessions", SESSION_COLUMNS, sessions)
 
     conn.execute(COUNT_SAVED_SQL, {"saved": len(saved), "round_id": round_id})
     return len(saved), len(outcomes), len(client_events)
+
+
+# Copy the organizations; give saved sessions without a sessions row theirs (and their connections' auth type),
+# and fill in those whose host session has ended (or appeared) since. The caller commits. Returns how many sessions changed.
+def refresh_from_hosts(conn):
+    conn.execute(ORGANIZATIONS_SQL, {"internal": config.INTERNAL_ORGS})
+    saved = conn.execute(SESSIONS_TO_REFRESH_SQL).fetchall()
+    hosts = read.read_host_sessions(conn, [session_id for session_id, _, _ in saved])
+    missing = [session_id for session_id, is_missing, _ in saved if is_missing]
+    rows = [
+        classify.session_row(session_id, hosts.get(session_id))
+        for session_id, is_missing, started_at in saved
+        if is_missing
+        or (session_id in hosts and (hosts[session_id]["ended_at"] or not started_at))
+    ]
+    insert_rows(conn, "sessions", SESSION_COLUMNS, rows, "UPSERT")
+    if missing:
+        conn.execute(AUTH_TYPES_SQL, {"ids": missing})
+    return len(rows)
 
 
 # Give back the sessions of a batch that failed.
@@ -224,7 +278,7 @@ def session_parameters(sessions, round_id):
 
 
 # Insert all rows in one statement: one array per column, unnest turns them into rows.
-def insert_rows(conn, table, columns, rows):
+def insert_rows(conn, table, columns, rows, verb="INSERT"):
     if not rows:
         return
 
@@ -233,7 +287,7 @@ def insert_rows(conn, table, columns, rows):
         f"%({name})s::{sql_type}[]" for name, sql_type in columns.items()
     )
     sql = f"""
-        INSERT INTO {table} ({names})
+        {verb} INTO {table} ({names})
         SELECT {names}
         FROM unnest({arrays}) AS new_rows({names})
     """

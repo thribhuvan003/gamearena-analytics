@@ -70,6 +70,34 @@ CREATE TABLE IF NOT EXISTS client_connection_summary (
 -- derived tables and makes them again from the raw telemetry.
 SELECT ice_gathering_complete_at, first_decode_at, reconnect_count FROM client_connection_summary LIMIT 0;
 
+-- The connection's auth type from the raw connections table: regular, external, external_session or share.
+ALTER TABLE client_connection_summary ADD COLUMN IF NOT EXISTS auth_type STRING NULL;
+
+
+-- One row per processed session, from the raw host_sessions row with its id, saved with the session's other rows.
+-- No host row: organization and times null, end_reason unknown. A row saved before its host session ended
+-- is filled in by a later round (store.refresh_from_hosts).
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id UUID PRIMARY KEY,
+    org_id UUID NULL,                    -- the organization (organizations.org_id); null = none
+    started_at TIMESTAMPTZ NULL,         -- the host session's start: /clients filters by it
+    ended_at TIMESTAMPTZ NULL,           -- null = not ended (or no host row)
+    end_reason STRING NOT NULL CHECK (   -- rules.END_REASONS; never a staff name
+        end_reason IN ('device_deleted', 'not_in_use', 'ended_by_user', 'manual', 'unknown')
+    ),
+    INDEX sessions_org (org_id),
+    INDEX sessions_started (started_at) STORING (org_id, ended_at, end_reason)
+);
+
+
+-- Every organization in the raw table, copied each round. Deleted ones are kept, so old sessions keep their name.
+CREATE TABLE IF NOT EXISTS organizations (
+    org_id UUID PRIMARY KEY,
+    name STRING NOT NULL,
+    internal BOOL NOT NULL,              -- its name is in ANALYTICS_INTERNAL_ORGS (our own organizations)
+    deleted BOOL NOT NULL                -- deleted_at is set
+);
+
 
 -- One row per event of a client connection that is not plain information.
 -- Events without a connection ID are not stored.

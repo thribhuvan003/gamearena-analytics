@@ -5,6 +5,7 @@
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 
+import psycopg
 from psycopg.rows import dict_row
 
 from pipeline import config, rules
@@ -146,12 +147,28 @@ WHERE session_id = ANY(%(ids)s::UUID[])
   AND created_at <= now()
 """
 
-# User agent of each connection. id here = connection_id in the events.
+# User agent and auth type of each connection. id here = connection_id in the events.
 USER_AGENTS_SQL = f"""
-SELECT id, user_agent
+SELECT id, user_agent, auth_type::STRING
 FROM {config.CONNECTIONS_TABLE}
 WHERE session_id = ANY(%(ids)s::UUID[])
 """
+
+# Host session of each session (primary key lookup). id here = session_id.
+HOST_SESSIONS_SQL = f"""
+SELECT id, org_id, started_at, ended_at, end_reason
+FROM {config.HOST_SESSIONS_TABLE}
+WHERE id = ANY(%(ids)s::UUID[])
+"""
+
+# Every raw table the pipeline reads, with its setting.
+RAW_TABLES = {
+    "ANALYTICS_EVENTS_TABLE": config.EVENTS_TABLE,
+    "ANALYTICS_STATS_TABLE": config.STATS_TABLE,
+    "ANALYTICS_CONNECTIONS_TABLE": config.CONNECTIONS_TABLE,
+    "ANALYTICS_HOST_SESSIONS_TABLE": config.HOST_SESSIONS_TABLE,
+    "ANALYTICS_ORGS_TABLE": config.ORGS_TABLE,
+}
 
 
 # Return the finished sessions that need classifying, oldest first.
@@ -203,7 +220,23 @@ def read_stats(conn, session_ids):
     return stats_by_connection
 
 
-# Return {connection_id: user agent}.
+# Return ({connection_id: user agent}, {connection_id: auth type}).
 def read_user_agents(conn, session_ids):
     rows = conn.execute(USER_AGENTS_SQL, {"ids": session_ids}).fetchall()
-    return dict(rows)
+    return {id: agent for id, agent, _ in rows}, {id: auth for id, _, auth in rows}
+
+
+# Return {session_id: its host_sessions row}; a session without one is left out.
+def read_host_sessions(conn, session_ids):
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(HOST_SESSIONS_SQL, {"ids": session_ids}).fetchall()
+    return {row["id"]: row for row in rows}
+
+
+# Stop with the setting's name when a raw table cannot be read.
+def check_raw_tables(conn):
+    for setting, table in RAW_TABLES.items():
+        try:
+            conn.execute(f"SELECT 1 FROM {table} LIMIT 0")
+        except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidCatalogName):
+            raise SystemExit(f"{setting}: table {table} not found")

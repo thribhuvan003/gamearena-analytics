@@ -29,17 +29,17 @@ function highestDay(days: Day[]): number {   // The position of the day with the
   return days.findIndex(({ errors }) => errors === most);
 }
 
-function Square({ count, most, view }: { count: Day; most: number; view: View }) {   // One day; it opens its connections
+function Square({ count, most, view, org }: { count: Day; most: number; view: View; org: string | null }) {   // One day; it opens its connections
   if (count.total === 0) return <span className="day none" data-tip={`${formatDay(count.day)}: no connections`} />;
   const tip = `${formatDay(count.day)}: ${describe(count)}`;
   const hasErrors = count.errors > 0;
   return (
-    <Link href={href({ from: count.day, to: count.day }, view)} prefetch={false} className={hasErrors ? "day" : "day zero"}
+    <Link href={href({ from: count.day, to: count.day, org }, view)} prefetch={false} className={hasErrors ? "day" : "day zero"}
       style={hasErrors ? blueFor(count.errors, most, STEPS) : undefined} data-tip={tip} aria-label={tip} />
   );
 }
 
-function Calendar({ weeks, months, days, most, view }: { weeks: Week[]; months: string[]; days: Day[]; most: number; view: View }) {   // One column per week; most = the highest day's errors, view = the list a day opens
+function Calendar({ weeks, months, days, most, view, org }: { weeks: Week[]; months: string[]; days: Day[]; most: number; view: View; org: string | null }) {   // One column per week; most = the highest day's errors, view = the list a day opens
   const byDay = new Map(days.map((count) => [count.day, count]));
   return (
     <div className="calendar">
@@ -47,14 +47,14 @@ function Calendar({ weeks, months, days, most, view }: { weeks: Week[]; months: 
       {weeks.map((week, i) => (
         <div key={i} className={i < weeks.length / 2 ? "calendar-week" : "calendar-week right"}>
           <i>{months[i]}</i>
-          {week.map((day, weekday) => <span key={weekday}>{day && <Square count={byDay.get(day)!} most={most} view={view} />}</span>)}
+          {week.map((day, weekday) => <span key={weekday}>{day && <Square count={byDay.get(day)!} most={most} view={view} org={org} />}</span>)}
         </div>
       ))}
     </div>
   );
 }
 
-export default function DailyErrors({ counts, days, types, partial }: { counts: DayCount[]; days: Days; types: ErrorType[]; partial: string[] }) {   // partial = days that are not whole   // The card, or nothing for a single day
+export default function DailyErrors({ counts, days, types, partial, org }: { counts: DayCount[]; days: Days; types: ErrorType[]; partial: string[]; org: string | null }) {   // partial = days that are not whole   // The card, or nothing for a single day
   if (days.first === days.last) return null;
   const weeks = weeksOf(days);
   const months = monthNames(weeks);
@@ -76,7 +76,7 @@ export default function DailyErrors({ counts, days, types, partial }: { counts: 
       <>
         <p className="takeaway">Highest day: <b>{formatDay(perDay[highest].day)}</b>, {describe(perDay[highest])}.</p>
         <TrendChart days={perDay} highest={highest} label={`Connections per day, ${name}`} partial={partial} />
-        <Calendar weeks={weeks} months={months} days={perDay} most={perDay[highest].errors} view={view} />
+        <Calendar weeks={weeks} months={months} days={perDay} most={perDay[highest].errors} view={view} org={org} />
       </>
     ) };
   };

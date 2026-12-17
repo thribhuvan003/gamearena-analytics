@@ -58,7 +58,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
         <div className="summary-page">
           <Health range={range} total={total} errors={errors} after={sum(withErrors, "after")} noVideo={sum(withErrors, "noVideo")} />
           {errors > 0 && <ErrorTypes range={range} types={types} errors={errors} total={total} />}
-          {errors > 0 && <DailyErrors counts={counts} days={shown} types={typeNames} partial={partialDays(days)} />}
+          {errors > 0 && <DailyErrors counts={counts} days={shown} types={typeNames} partial={partialDays(days)} org={range.org} />}
           {errors > 0 && durations && <Durations range={range} data={durations} types={typeNames} />}
           {errors > 0 && <AffectedDevices range={range} types={typeNames} />}
         </div>

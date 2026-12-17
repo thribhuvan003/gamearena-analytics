@@ -148,6 +148,42 @@ Columns: `started_at`, `finished_at`, `status` (`running` / `ok` / `failed`), `s
 
 Links: `session_id` and `connection_id` join the tables. There are no foreign keys.
 
+## Client analytics (organizations, /clients)
+
+**Question.** Which client organizations use streaming, how much, and how well: Sravya compares clients; KC opens a client's connections when its numbers look wrong.
+
+**Facts (production, read from the data).** Telemetry `session_id` = `host_sessions.id`. `host_sessions`: id, org_id (nullable → `third_party_organization.id`), started_at, ended_at, end_reason. `end_reason` is "Device deleted", "Not in use", "Ended by user", "Manually by - <staff name>" or null. `session_client_connections.auth_type`: regular, external, external_session, share. Clients send a new auth_id per session and some create a new host per session, so there are no returning users and no hosts per organization. `tenants` is not linked to sessions and is not used.
+
+**Raw tables (read only, settings):** `ANALYTICS_HOST_SESSIONS_TABLE`, `ANALYTICS_ORGS_TABLE`; `ANALYTICS_INTERNAL_ORGS` = names of our own organizations (default "Gamearena,Gamearena Dev"). No client name is in the code. A missing raw table stops the run with its setting's name.
+
+**Derived tables (database/setup.sql, create / add column only):**
+
+| Table | Grain | Columns | Written |
+|---|---|---|---|
+| `sessions` | one row per processed session | session_id PK, org_id, started_at, ended_at, end_reason | with the session's other rows, same transaction |
+| `organizations` | one row per organization, deleted ones kept | org_id PK, name, internal, deleted (deleted_at set) | upsert at the start of each round, own transaction |
+| `client_connection_summary` | + `auth_type` | | as now |
+
+`end_reason` is stored as device_deleted, not_in_use, ended_by_user, manual or unknown; a staff name is never stored. A session with no `host_sessions` row: org, times null, end_reason unknown. A host session can end after its session was saved: each round re-reads the saved sessions that have not ended (primary key lookup) and fills in the end. `RULES_VERSION` 16 → 17 fills existing sessions; the expired-data guard stays. Indexes: sessions(org_id), sessions(started_at).
+
+**Org filter.** `?org=<id>` on every page, next to the dates: a connection is in it when its session's org_id is that id. Every count and its list use the same filter. The other pages keep connection start dates.
+
+**/clients: one row per organization** (internal ones hidden unless shown; "No organization" when sessions have none). One base: the sessions started in the range (host started_at); every connection number counts the connections of those sessions, whenever each started, so connections per session is exact. Sessions without a host row have no start; their count is shown under the table.
+
+| Number | Grain and denominator | Opens |
+|---|---|---|
+| Sessions, not ended, end reasons | sessions started in the range (host started_at) | connections of those sessions |
+| Session hours, median length | ended sessions only: ended_at − started_at; not-ended ones are counted, never in hours | connections of those sessions |
+| Connections, per session | connections of those sessions | that list |
+| % with errors, top error type | of those connections | connections with errors |
+| % under 30 fps | of those connections with fps readings | that list |
+| Device mix | connections per device type | that device's list |
+| Sessions per day | sessions per UTC start day; same scroll and partial days as the other charts | that day's connections |
+
+Session numbers count sessions; their lists show those sessions' connections, and the list says so. Note on the page: users can't be tracked across sessions (clients send a new ID per session); data starts Oct 17.
+
+**Checks.** check.sql recounts `sessions` and `organizations` from the raw tables (0 mismatches). verify.ts: each connection number = its list; session numbers recounted from raw `host_sessions`. Local testing uses `database/dev_clients_fixture.sql` (local Docker only: made-up organization names on the local org ids).
+
 ## Rules
 
 | Rule | Where |

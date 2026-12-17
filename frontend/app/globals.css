@@ -46,7 +46,7 @@ h1 { font-size: 48px; font-weight: 700; letter-spacing: -0.035em; margin: 0; }
 .sign-out { background: none; border: 1px solid var(--line); color: var(--text-2); padding: 9px 16px; font-size: 14px; }
 .sign-out:hover { background: var(--surface-2); color: var(--text); }
 .date-filter label { display: grid; gap: 6px; font-size: 12px; color: var(--text-2); }
-.date-filter input { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; font: inherit; font-size: 14px; }
+.date-filter input, .date-filter select { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; font: inherit; font-size: 14px; }
 .date-filter button { background: var(--text); color: #fff; border: 0; border-radius: 980px; padding: 10px 18px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .date-filter button:hover { background: #000; }
 .date-filter .reset { color: var(--blue); font-size: 14px; padding: 10px 4px; }
@@ -329,3 +329,9 @@ a.row:hover { background: var(--surface-2); }
 .stats-page .coverage b, .stats-page .coverage .num-link { font-size: 48px; font-weight: 800; color: var(--text); }
 .stats-page .split { height: 14px; margin: 16px 0 12px; border-radius: 7px; background: #d2d2d7; overflow: hidden; }
 .stats-page .split span { display: block; height: 100%; background: #0071e3; }
+
+/* /clients */
+.client-card { overflow-x: auto; padding: 8px 16px; }
+.clients th, .clients td { padding: 10px 12px; text-align: left; vertical-align: top; white-space: nowrap; }
+.client-small { display: block; font-size: 12px; color: var(--text-2); }
+.client-toggle { justify-self: start; font-size: 14px; color: var(--blue); }

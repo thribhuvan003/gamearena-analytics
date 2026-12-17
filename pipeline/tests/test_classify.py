@@ -887,3 +887,17 @@ class StatsSummary(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EndReasons(unittest.TestCase):
+    def test_each_host_end_reason_has_one_value_and_no_staff_name(self):
+        cases = {
+            "Device deleted": "device_deleted",
+            "Not in use": "not_in_use",
+            "Ended by user": "ended_by_user",
+            "Manually by - Jane Doe": "manual",
+            None: "unknown",
+            "Something new": "unknown",
+        }
+        for text, expected in cases.items():
+            self.assertEqual(classify.end_reason_of(text), expected, text)

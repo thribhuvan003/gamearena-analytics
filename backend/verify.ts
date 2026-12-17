@@ -4,10 +4,11 @@
 // it opens (paged to the end, no duplicates), its link reopens the same list, the outcomes add up, on each side the union of the
 // family lists is exactly the connections with errors, in each family the union of its common errors is exactly the family, and each
 // device / OS / browser distribution adds up to the total, with its error counts and errors matching their lists. The error rules themselves are re-derived in SQL by database/check.sql.
-// (3) /stats, when its table is built: every count equals its list and the splits add up. Exits 1 on any mismatch.
+// (3) /stats, when its table is built: every count equals its list and the splits add up. (4) The organization filter, and /clients:
+// sessions per organization against the raw host_sessions, every connection number against its list. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDeviceCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getStats, getTypeDetail, GROUP_DIMS, GROUP_MIN, listCohort, METRICS, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type ErrorType, type Range, type StatsCohort } from "./queries.ts";
+import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getClients, getDataDays, getDayCounts, getDeviceCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getStats, getTypeDetail, GROUP_DIMS, GROUP_MIN, listCohort, METRICS, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type ErrorType, type Range, type StatsCohort } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 import { partialDays } from "../frontend/lib/weeks.ts";
 
@@ -15,6 +16,7 @@ import { partialDays } from "../frontend/lib/weeks.ts";
 const raw = new pg.Client({ ...CONNECTION, database: EVENTS_TABLE.split(".")[0] });
 const derived = new pg.Client({ ...CONNECTION, database: DERIVED_DATABASE });
 const SOURCE_TABLE = EVENTS_TABLE.split(".").slice(1).join(".");
+const HOST_SESSIONS_TABLE = process.env.ANALYTICS_HOST_SESSIONS_TABLE ?? "gamearena_source.public.host_sessions";
 let failures = 0;
 let checks = 0;
 
@@ -26,8 +28,15 @@ function check(label: string, actual: unknown, expected: unknown) {   // Records
   }
 }
 
-async function independent(range: Range) {   // From raw rows: client connections in classified sessions that started in the range, those with video, and those with a complete lifecycle
+async function classifiedSessions(org: string | null): Promise<string[]> {   // Classified session ids; with an organization, only its sessions by the raw host_sessions
   const { rows: processed } = await derived.query<{ id: string }>(`SELECT session_id::STRING AS id FROM processed_sessions WHERE processed_at IS NOT NULL`);
+  if (!org) return processed.map((row) => row.id);
+  const { rows } = await raw.query<{ id: string }>(`SELECT id::STRING AS id FROM ${HOST_SESSIONS_TABLE} WHERE org_id = $1`, [org]);
+  const ofOrg = new Set(rows.map((row) => row.id));
+  return processed.map((row) => row.id).filter((id) => ofOrg.has(id));
+}
+
+async function independent(range: Range) {   // From raw rows: client connections in classified sessions (of the organization) that started in the range, those with video, and those with a complete lifecycle
   const { rows: all } = await raw.query<{ id: string; started: Date; video: boolean; complete: boolean; short: boolean }>(`
     SELECT id, started, decoded IS NOT NULL AS video, coalesce(connected <= decoded AND decoded <= disconnected, false) AS complete,
            coalesce(disconnected - connected <= INTERVAL '2 seconds', false) AS short
@@ -40,7 +49,7 @@ async function independent(range: Range) {   // From raw rows: client connection
                       ELSE max(recorded_at) FILTER (WHERE event_type::STRING = 'client_disconnected') END AS disconnected
           FROM ${SOURCE_TABLE}
           WHERE connection_role::STRING = 'client' AND connection_id IS NOT NULL AND session_id = ANY($1::UUID[]) AND recorded_at <= now()
-          GROUP BY connection_id) t`, [processed.map((row) => row.id)]);
+          GROUP BY connection_id) t`, [await classifiedSessions(range.org)]);
   const rows = all.filter((row) => !row.short);   // connected and finally disconnected within 2 seconds: not counted (pipeline/rules.py SHORT_CONNECTION_SECONDS)
   const from = range.from ? Date.parse(range.from + "T00:00:00Z") : -Infinity;
   const to = range.to ? Date.parse(range.to + "T00:00:00Z") + 86_400_000 : Infinity;
@@ -76,7 +85,7 @@ function same(label: string, actual: Set<string>, expected: Set<string>) {   // 
 }
 
 async function verifyRange(range: Range) {   // Every number on the page for one date range, against raw and against its list
-  console.log(`\n=== Range ${range.from ?? "start"} to ${range.to ?? "end"}`);
+  console.log(`\n=== Range ${range.from ?? "start"} to ${range.to ?? "end"}${range.org ? `, organization ${range.org}` : ""}`);
   const ind = await independent(range);
   const [overview, families, errors] = await Promise.all([getOverview(range), getFamilies(range), getErrors(range)]);
 
@@ -226,13 +235,42 @@ async function verifyStats(range: Range, total: string) {   // /stats: each coun
   console.log(`Stats: ${coverage.withStats} of ${coverage.total} with stats; ${period.map((row) => `${row.metric} ${row.n}`).join(", ")}`);
 }
 
+async function verifyClients(range: Range) {   // /clients: sessions and not ended against raw host_sessions; each connection number equals its list
+  const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
+  const from = range.from && `${range.from}T00:00:00Z`, to = range.to && new Date(Date.parse(range.to) + 86_400_000).toISOString();
+  const { rows: expected } = await raw.query<{ org: string | null; sessions: string; open: string }>(`
+    SELECT org_id::STRING AS org, count(*) AS sessions, count(*) FILTER (WHERE ended_at IS NULL) AS open FROM ${HOST_SESSIONS_TABLE}
+    WHERE id = ANY($1::UUID[]) AND ($2::TIMESTAMPTZ IS NULL OR started_at >= $2) AND ($3::TIMESTAMPTZ IS NULL OR started_at < $3) GROUP BY 1`, [await classifiedSessions(null), from, to]);
+  const clients = await getClients(range);
+  check("clients: organizations vs raw", clients.sessions.length, expected.length);
+  for (const row of clients.sessions) {
+    const name = `clients ${row.org ?? "none"}`, want = expected.find((one) => one.org === row.org);
+    check(`${name} sessions vs raw`, row.sessions, want?.sessions ?? 0);
+    check(`${name} not ended vs raw`, row.open, want?.open ?? 0);
+    check(`${name} end reasons add up`, sum(row.ends), row.sessions);
+    const at: Range = { ...range, org: row.org }, base = row.org ? {} : { none: true };
+    const rows = clients.connections.filter((one) => one.org === row.org);
+    await sameCount(at, { kind: "session", ...base }, sum(rows.map((one) => one.connections)), `${name} connections`);
+    await sameCount(at, { kind: "session", ...base, errors: "any" }, sum(rows.map((one) => one.errors)), `${name} with errors`);
+    await sameCount(at, { kind: "session", ...base, fps: true }, sum(rows.map((one) => one.low_fps)), `${name} under 30 fps`);
+    for (const device of new Set(rows.map((one) => one.device))) await sameCount(at, { kind: "session", ...base, device }, sum(rows.filter((one) => one.device === device).map((one) => one.connections)), `${name} ${device}`);
+    for (const type of ERROR_TYPES) await sameCount(at, { kind: "session", ...base, errors: type }, sum(rows.filter((one) => one.type === type).map((one) => one.connections)), `${name} ${type}`);
+  }
+  console.log(`Clients: ${clients.sessions.map((row) => `${row.org?.slice(0, 8) ?? "none"} ${row.sessions} sessions`).join(", ")}`);
+}
+
 async function main() {   // Runs the checks for all data, its last ten days and an empty range, then exits with the result
   await raw.connect();
   await derived.connect();
-  await verifyRange({ from: null, to: null });
   const { last } = await getDataDays();
-  if (last) await verifyRange({ from: new Date(Date.parse(last) - 9 * 86_400_000).toISOString().slice(0, 10), to: last });
-  await verifyRange({ from: "2030-01-01", to: "2030-01-02" });
+  const ranges: Range[] = [{ from: null, to: null, org: null }, { from: "2030-01-01", to: "2030-01-02", org: null }];
+  if (last) ranges.splice(1, 0, { from: new Date(Date.parse(last) - 9 * 86_400_000).toISOString().slice(0, 10), to: last, org: null });
+  for (const range of ranges) {
+    await verifyRange(range);
+    await verifyClients(range);
+  }
+  const { rows: [largest] } = await derived.query<{ org: string }>("SELECT org_id::STRING AS org FROM sessions WHERE org_id IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 1");
+  if (largest) await verifyRange({ from: null, to: null, org: largest.org });
   await raw.end();
   await derived.end();
   await closePool();

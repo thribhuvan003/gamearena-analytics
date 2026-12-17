@@ -12,7 +12,7 @@ STATS_METRICS = ("fps", "latency", "jitter", "bitrate")
 
 # Classify each client connection of one session.
 # Returns (client_events rows, client_connection_summary rows).
-def classify_session(events, user_agents):
+def classify_session(events, user_agents, auth_types=None):
     events_by_connection = {}
     for event in events:
         # role = whose connection it is; source = who logged the event.
@@ -40,6 +40,7 @@ def classify_session(events, user_agents):
         user_agent = user_agents.get(connection_id)
         connection["user_agent"] = user_agent
         connection.update(useragent.parse(user_agent))
+        connection["auth_type"] = (auth_types or {}).get(connection_id)
 
         connection["lifecycle_complete"] = is_lifecycle_complete(connection)
         connection["outcome"] = decide_outcome(connection)
@@ -242,3 +243,22 @@ def as_list(value):
 # True for a JSON number (true and false are not numbers).
 def is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+# The host session's end reason as one of rules.END_REASONS' values, manual or unknown.
+def end_reason_of(text):
+    if text is not None and text.startswith(rules.MANUAL_END):
+        return "manual"
+    return rules.END_REASONS.get(text, "unknown")
+
+
+# The sessions row of one session. No host row: organization and times unknown.
+def session_row(session_id, host):
+    host = host or {}
+    return {
+        "session_id": session_id,
+        "org_id": host.get("org_id"),
+        "started_at": host.get("started_at"),
+        "ended_at": host.get("ended_at"),
+        "end_reason": end_reason_of(host.get("end_reason")),
+    }

@@ -1,6 +1,6 @@
 // format.ts: turns database values into screen text. Used by every component.
 
-import type { AgentDim, Cohort, ErrorType, Outcome, Step } from "@backend/queries";
+import type { AgentDim, Cohort, EndReason, ErrorType, Outcome, Step } from "@backend/queries";
 
 export function formatNumber(value: string | number): string {   // "6501" -> "6,501"
   return Number(value).toLocaleString("en-US");
@@ -94,6 +94,8 @@ export const ERROR_LOGGED: Record<ErrorType, string> = {
 // The three user-agent distributions.
 export const AGENT_TITLES: Record<AgentDim, string> = { device: "Device type", os: "Operating system", browser: "Browser" };
 
+export const END_LABELS: Record<EndReason, string> = { device_deleted: "Device deleted", not_in_use: "Not in use", ended_by_user: "Ended by user", manual: "Ended by staff", unknown: "Unknown" };
+
 export function cohortTitle(cohort: Cohort): string {   // The sheet title for a list, e.g. "No video, with errors · WebSocket · ws_error · client websocket read failed: …"
   switch (cohort.kind) {
     case "all":
@@ -124,6 +126,11 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       const small = cohort.small ? "Other OS · browser groups" : undefined;
       const band = cohort.band === undefined ? undefined : `median fps ${fpsBandLabel(cohort.band)}`;
       return [what, small, cohort.short && "measured under 30 s", band, cohort.device, cohort.os && cohort.browser ? `${cohort.os} · ${cohort.browser}` : cohort.os ?? cohort.browser, cohort.day && formatShortDay(cohort.day), cohort.week && `week of ${formatShortDay(cohort.week)}`].filter(Boolean).join(" · ");
+    }
+    case "session": {
+      const sessions = cohort.open === undefined ? "sessions" : cohort.open ? "sessions not ended" : "ended sessions";
+      const errors = cohort.errors === "any" ? "with errors" : cohort.errors && ERROR_NAMES[cohort.errors];
+      return [`Connections of ${sessions}`, cohort.none && "no organization", cohort.end && `ended: ${END_LABELS[cohort.end].toLowerCase()}`, cohort.day && `started ${formatShortDay(cohort.day)}`, errors, cohort.fps && "median fps under 30", cohort.device].filter(Boolean).join(" · ");
     }
   }
 }

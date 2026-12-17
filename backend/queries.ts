@@ -43,7 +43,7 @@ export async function closePool(): Promise<void> {   // Closes the pool so a scr
 
 // ---------- Types ----------
 
-export type Range = { from: string | null; to: string | null };   // "YYYY-MM-DD" UTC days, both included; null = no limit
+export type Range = { from: string | null; to: string | null; org: string | null };   // "YYYY-MM-DD" UTC days, both included, and an organization id; null = no limit
 // The five outcomes (pipeline/classify.py decide_outcome), in page order; every connection has exactly one.
 export const OUTCOMES = ["completed_without_errors", "video_with_errors", "video_incomplete_without_errors", "no_video_with_errors", "no_video_without_errors"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
@@ -72,7 +72,8 @@ export type Cohort =
   | { kind: "type"; type: ErrorType; group?: { dim: GroupDim; name: string }; lasted?: Duration; message?: string }   // one error type of /summary, optionally only one device group, one duration or one logged error (MESSAGE_TEXT)
   | { kind: "when"; after: boolean }                                        // with errors and video: the first error came after video started, or before
   | { kind: "agent"; dim: AgentDim; group: string; family?: string; signature?: string }   // one device type, OS or browser, or those of its connections with one error
-  | StatsCohort;   // /stats
+  | StatsCohort    // /stats
+  | SessionCohort; // /clients
 
 export type Overview = Record<"total" | "video" | "no_video" | Outcome | Step, string>;
 export type FamilyRow = { video: boolean; family: string; connections: string; occurrences: string };
@@ -88,15 +89,20 @@ type Round = { finished_at: Date | null; status: string; error: string | null };
 // ---------- Shared SQL pieces ----------
 
 // The date filter on a timestamp column: $1 = first day, $2 = last day (included); each is skipped when null.
-const IN_RANGE = (column: string) =>
+const IN_DAYS = (column: string) =>
   `($1::DATE IS NULL OR ${column} >= ($1::DATE::TIMESTAMP AT TIME ZONE 'UTC')) AND ($2::DATE IS NULL OR ${column} < (($2::DATE + 1)::TIMESTAMP AT TIME ZONE 'UTC'))`;
+// The range on client_connection_summary (alias prefix p): started in the days, and $3 = the session's organization (skipped when null).
+const IN_RANGE = (p = "") =>
+  `${IN_DAYS(p + "started_at")} AND ($3::UUID IS NULL OR ${p}session_id IN (SELECT session_id FROM sessions WHERE org_id = $3::UUID))`;
+// The parameters $1–$3 of every range query.
+const args = (range: Range) => [range.from, range.to, range.org];
 
 // Every client connection that started in the range (alias c), read through the started_at index, which stores these columns.
 const CONNS = `(
   SELECT connection_id, session_id, started_at, connected_at, first_decode_at, disconnected_at, outcome, has_errors, error_type, error_type_at, first_error_at,
          client_logged_events, ice_gathering_complete_at, device_type, os_name, browser_name
   FROM client_connection_summary
-  WHERE ${IN_RANGE("started_at")}) c`;
+  WHERE ${IN_RANGE()}) c`;
 
 // The linked events of those connections (alias e joined to c).
 const LINKED = `${CONNS} JOIN client_events e ON e.connection_id = c.connection_id`;
@@ -132,9 +138,9 @@ const MESSAGE_TEXT = "concat_ws(' · ', CASE WHEN strpos(e.signature, e.event) <
 
 // ---------- Cohorts: one condition per number, for its count and its list ----------
 
-function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   // The WHERE on alias c and its extra parameters ($3…)
+function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   // The WHERE on alias c and its extra parameters ($4…)
   const params: unknown[] = [];
-  const next = (value: unknown) => `$${params.push(value) + 2}`;   // adds a parameter and returns its placeholder
+  const next = (value: unknown) => `$${params.push(value) + 3}`;   // adds a parameter and returns its placeholder
   switch (cohort.kind) {
     case "all":
       return { where: "true", params };
@@ -164,24 +170,29 @@ function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   /
     }
     case "stats":
       return { where: statsWhere(cohort, next), params };
+    case "session":
+      return { where: sessionWhere(cohort, next), params };
   }
 }
+
+// The connections a list counts: started in the range, or (/clients) of the sessions started in the range.
+const connsOf = (cohort: Cohort) => (cohort.kind === "session" ? SESSION_CONNS : CONNS);
 
 export const PAGE_SIZE = 50;
 
 export async function countCohort(range: Range, cohort: Cohort): Promise<string> {   // How many connections a list holds
   const { where, params } = cohortWhere(cohort);
-  const rows = await query<{ n: string }>(`SELECT count(*) AS n FROM ${CONNS} WHERE ${where}`, [range.from, range.to, ...params]);
+  const rows = await query<{ n: string }>(`SELECT count(*) AS n FROM ${connsOf(cohort)} WHERE ${where}`, [...args(range), ...params]);
   return rows[0].n;
 }
 
 export async function listCohort(range: Range, cohort: Cohort, page: number): Promise<ConnectionRow[]> {   // One page of a list, newest first
   const { where, params } = cohortWhere(cohort);
-  const all = [range.from, range.to, ...params];
+  const all = [...args(range), ...params];
   return query<ConnectionRow>(`
     SELECT c.session_id::STRING AS session_id, c.connection_id::STRING AS connection_id, c.started_at, c.first_decode_at IS NOT NULL AS video, c.outcome, o.error_count::STRING AS error_count,
            extract(epoch FROM o.disconnected_at - o.connected_at)::FLOAT8 AS seconds
-    FROM ${CONNS}
+    FROM ${connsOf(cohort)}
     JOIN client_connection_summary o ON o.connection_id = c.connection_id
     WHERE ${where}
     ORDER BY c.started_at DESC, c.connection_id
@@ -195,7 +206,7 @@ export async function getOverview(range: Range): Promise<Overview> {   // Total,
   const steps = STEPS.map((step) => `count(*) FILTER (WHERE c.outcome = 'no_video_without_errors' AND ${STEP_SQL[step]}) AS ${step}`).join(", ");
   const rows = await query<Overview>(`
     SELECT count(*) AS total, count(c.first_decode_at) AS video, count(*) - count(c.first_decode_at) AS no_video, ${outcomes}, ${steps}
-    FROM ${CONNS}`, [range.from, range.to]);
+    FROM ${CONNS}`, args(range));
   return rows[0];
 }
 
@@ -205,7 +216,7 @@ export async function getFamilies(range: Range): Promise<FamilyRow[]> {   // Con
     FROM ${LINKED}
     WHERE e.kind = 'error'
     GROUP BY 1, 2
-    ORDER BY 3 DESC`, [range.from, range.to]);
+    ORDER BY 3 DESC`, args(range));
 }
 
 export async function getErrors(range: Range): Promise<ErrorRow[]> {   // Connections per exact error (event · state · code · message, as logged) within each family, video or not
@@ -214,7 +225,7 @@ export async function getErrors(range: Range): Promise<ErrorRow[]> {   // Connec
     FROM ${LINKED}
     WHERE e.kind = 'error'
     GROUP BY 1, 2, 3
-    ORDER BY 4 DESC`, [range.from, range.to]);
+    ORDER BY 4 DESC`, args(range));
 }
 
 export async function getAgents(range: Range): Promise<AgentRow[]> {   // Per device type, OS and browser: connections and how many had errors
@@ -222,7 +233,7 @@ export async function getAgents(range: Range): Promise<AgentRow[]> {   // Per de
     SELECT '${dim}' AS dim, ${GROUP_COLUMNS[dim]} AS grp, count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS with_errors
     FROM ${CONNS}
     GROUP BY 2`);
-  return query<AgentRow>(`${parts.join(" UNION ALL ")} ORDER BY connections DESC, grp`, [range.from, range.to]);
+  return query<AgentRow>(`${parts.join(" UNION ALL ")} ORDER BY connections DESC, grp`, args(range));
 }
 
 export async function getAgentErrors(range: Range): Promise<AgentErrorRow[]> {   // Per device type, OS and browser: connections per exact error, most first
@@ -231,7 +242,7 @@ export async function getAgentErrors(range: Range): Promise<AgentErrorRow[]> {  
     FROM ${LINKED}
     WHERE e.kind = 'error'
     GROUP BY 2, 3, 4`);
-  return query<AgentErrorRow>(`${parts.join(" UNION ALL ")} ORDER BY connections DESC, event_family, signature`, [range.from, range.to]);
+  return query<AgentErrorRow>(`${parts.join(" UNION ALL ")} ORDER BY connections DESC, event_family, signature`, args(range));
 }
 
 export async function getStepSeconds(range: Range): Promise<Partial<Record<Step, number>>> {   // Median time from connect to final disconnect for each no-video, no-error step
@@ -242,7 +253,7 @@ export async function getStepSeconds(range: Range): Promise<Partial<Record<Step,
           FROM ${CONNS}
           JOIN client_connection_summary o ON o.connection_id = c.connection_id
           WHERE c.outcome = 'no_video_without_errors' AND o.connected_at IS NOT NULL AND o.disconnected_at IS NOT NULL)
-    GROUP BY step`, [range.from, range.to]);
+    GROUP BY step`, args(range));
   return Object.fromEntries(rows.map((row) => [row.step, Number(row.seconds)]));
 }
 
@@ -280,12 +291,12 @@ export async function getDayCounts(range: Range): Promise<DayCount[]> {   // Per
            count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.first_decode_at IS NULL) AS no_video
     FROM ${CONNS}
     GROUP BY 1, 2
-    ORDER BY 1`, [range.from, range.to]);
+    ORDER BY 1`, args(range));
   return rows.map(({ day, type, ...row }) => ({ day, type, connections: Number(row.connections), after: Number(row.after), noVideo: Number(row.no_video) }));
 }
 
 export async function getDurations(range: Range): Promise<Durations> {   // Connections per duration and error type, and each type's median and errors near the end
-  const params = [range.from, range.to];
+  const params = args(range);
   const [counts, types] = await Promise.all([
     query<{ duration: Duration | null; type: ErrorType | null; connections: string }>(`
       SELECT ${DURATION_SQL} AS duration, c.error_type AS type, count(*) AS connections
@@ -309,18 +320,18 @@ export async function getGroups(range: Range): Promise<Group[]> {   // Per OS, d
   const rows = await query<{ dim: GroupDim; name: string; total: string; errors: string[] }>(`
     WITH base AS (SELECT c.os_name, c.device_type, c.browser_name, c.error_type FROM ${CONNS})
     ${GROUP_DIMS.map((dim) => `SELECT '${dim}' AS dim, ${GROUP_COLUMNS[dim]} AS name, count(*) AS total, ARRAY[${perType}] AS errors FROM base c GROUP BY 2`).join("\n    UNION ALL\n    ")}`,
-    [range.from, range.to]);
+    args(range));
   return rows.map(({ dim, name, total, errors }) => ({ dim, name, total: Number(total), errors: Object.fromEntries(ERROR_TYPES.map((type, i) => [type, Number(errors[i])])) as Record<ErrorType, number> }));
 }
 
 export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ after: number; noVideo: number; messages: { text: string; connections: string }[] }> {   // One error type's connections: how many had their first error after video started, how many have no video, and every error they logged
-  const params = [range.from, range.to, type];
+  const params = [...args(range), type];
   const [counts, messages] = await Promise.all([
-    query<{ after: string; no_video: string }>(`SELECT count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.first_decode_at IS NULL) AS no_video FROM ${CONNS} WHERE c.error_type = $3`, params),
+    query<{ after: string; no_video: string }>(`SELECT count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.first_decode_at IS NULL) AS no_video FROM ${CONNS} WHERE c.error_type = $4`, params),
     // The signature of a pipeline error is only its code, so its reason comes from the raw event.
     query<{ text: string; connections: string }>(`
       SELECT ${MESSAGE_TEXT} AS text, count(DISTINCT e.connection_id) AS connections
-      FROM (SELECT c.connection_id FROM ${CONNS} WHERE c.error_type = $3) t
+      FROM (SELECT c.connection_id FROM ${CONNS} WHERE c.error_type = $4) t
       JOIN ${MESSAGE_EVENTS} ON e.connection_id = t.connection_id
       WHERE e.kind = 'error'
       GROUP BY 1
@@ -331,7 +342,7 @@ export async function getTypeDetail(range: Range, type: ErrorType): Promise<{ af
 
 // Connections per device type (Unknown included). Grain: connection; denominator: every connection that started in the range.
 export async function getDeviceCounts(range: Range): Promise<{ device: string; connections: number }[]> {
-  const rows = await query<{ device: string; connections: string }>(`SELECT ${GROUP_COLUMNS.device} AS device, count(*) AS connections FROM ${CONNS} GROUP BY 1 ORDER BY 2 DESC, 1`, [range.from, range.to]);
+  const rows = await query<{ device: string; connections: string }>(`SELECT ${GROUP_COLUMNS.device} AS device, count(*) AS connections FROM ${CONNS} GROUP BY 1 ORDER BY 2 DESC, 1`, args(range));
   return rows.map(({ device, connections }) => ({ device, connections: Number(connections) }));
 }
 
@@ -433,7 +444,7 @@ function statsWhere(cohort: StatsCohort, next: (value: unknown) => string): stri
       const device = cohort.device ? `AND g.device_type = ${next(cohort.device)}` : "";
       parts.push(`EXISTS (SELECT 1 FROM (
           SELECT g.os_name, g.browser_name FROM client_connection_summary g JOIN connection_stats gs ON gs.connection_id = g.connection_id AND gs.metric = ${metric}
-          WHERE ${IN_RANGE("g.started_at")} ${device} GROUP BY 1, 2 HAVING count(*) < ${GROUP_MIN}) few
+          WHERE ${IN_RANGE("g.")} ${device} GROUP BY 1, 2 HAVING count(*) < ${GROUP_MIN}) few
         WHERE few.os_name IS NOT DISTINCT FROM c.os_name AND few.browser_name IS NOT DISTINCT FROM c.browser_name)`);
     }
   }
@@ -471,14 +482,14 @@ export async function getSteadyRange(): Promise<Range | null> {
     const rows = await query<{ day: string }>(`
       SELECT day::STRING AS day FROM (
         SELECT ${START_DAY} AS day, s.metric, count(*) AS n FROM ${MEASURED} GROUP BY 1, 2
-      ) GROUP BY day HAVING count(*) FILTER (WHERE n >= ${DAY_MIN}) = ${METRICS.length} ORDER BY day DESC`, [null, null]);
+      ) GROUP BY day HAVING count(*) FILTER (WHERE n >= ${DAY_MIN}) = ${METRICS.length} ORDER BY day DESC`, [null, null, null]);
     if (!rows.length) return null;
     let from = rows[0].day;
     for (const { day } of rows.slice(1)) {
       if (Date.parse(from) - Date.parse(day) !== 86_400_000) break;
       from = day;
     }
-    return { from, to: rows[0].day };
+    return { from, to: rows[0].day, org: null };
   } catch (error) {
     if (TABLE_MISSING.includes((error as { code?: string }).code ?? "")) return null;
     throw error;
@@ -490,26 +501,26 @@ type Coverage = { total: number; withStats: number };
 async function getCoverage(range: Range): Promise<Coverage> {
   const [row] = await query<Record<string, string>>(`
     SELECT count(*) AS total, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM connection_stats s WHERE s.connection_id = c.connection_id)) AS with_stats
-    FROM ${CONNS}`, [range.from, range.to]);
+    FROM ${CONNS}`, args(range));
   return { total: Number(row.total), withStats: Number(row.with_stats) };
 }
 
 // Per metric over the range, and per metric and UTC start day. partial = start days that are not whole (first and last day of the data, today).
 async function getPeriod(range: Range, partial: string[]): Promise<Typical[]> {
-  const reference = `percentile_cont(0.5) WITHIN GROUP (ORDER BY CASE WHEN ${START_DAY} <> ALL($3::DATE[]) THEN s.median END) AS reference`;
-  return (await query<Record<string, unknown>>(`SELECT s.metric, ${TYPICAL}, ${SHORT}, ${reference}, ${BANDS} FROM ${MEASURED} GROUP BY 1`, [range.from, range.to, partial])).map(typical);
+  const reference = `percentile_cont(0.5) WITHIN GROUP (ORDER BY CASE WHEN ${START_DAY} <> ALL($4::DATE[]) THEN s.median END) AS reference`;
+  return (await query<Record<string, unknown>>(`SELECT s.metric, ${TYPICAL}, ${SHORT}, ${reference}, ${BANDS} FROM ${MEASURED} GROUP BY 1`, [...args(range), partial])).map(typical);
 }
 
 type StatsDay = Typical & { day: string };
 async function getStatsDays(range: Range): Promise<StatsDay[]> {
-  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_DAY}::STRING AS day, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, [range.from, range.to]);
+  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_DAY}::STRING AS day, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, args(range));
   return rows.map((row) => ({ ...typical(row), day: String(row.day) }));
 }
 
 // Per metric and UTC start week (the week's Monday); used by the /stats Weekly view.
 type StatsWeek = Typical & { week: string };
 async function getStatsWeeks(range: Range): Promise<StatsWeek[]> {
-  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_WEEK}::STRING AS week, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, [range.from, range.to]);
+  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_WEEK}::STRING AS week, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, args(range));
   return rows.map((row) => ({ ...typical(row), week: String(row.week) }));
 }
 
@@ -518,7 +529,7 @@ export type Environment = Typical & { device: string | null; os: string | null; 
 async function getEnvironments(range: Range): Promise<Environment[]> {
   const selects = ["NULL::STRING", "c.device_type"].map((device) =>
     `SELECT s.metric, ${device} AS device, c.os_name AS os, c.browser_name AS browser, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2, 3, 4`);
-  const rows = await query<Record<string, unknown>>(selects.join("\n    UNION ALL\n    "), [range.from, range.to]);
+  const rows = await query<Record<string, unknown>>(selects.join("\n    UNION ALL\n    "), args(range));
   return rows.map((row) => ({ ...typical(row), device: row.device as string | null, os: row.os as string | null, browser: row.browser as string | null }));
 }
 
@@ -533,4 +544,74 @@ export async function getStats(range: Range, partial: string[]): Promise<Stats |
     if (TABLE_MISSING.includes((error as { code?: string }).code ?? "")) return null;
     throw error;
   }
+}
+
+// ---------- /clients: organizations ----------
+
+// sessions.end_reason (pipeline/rules.py END_REASONS, then manual and unknown).
+export const END_REASONS = ["device_deleted", "not_in_use", "ended_by_user", "manual", "unknown"] as const;
+export type EndReason = (typeof END_REASONS)[number];
+export type Organization = { id: string; name: string; internal: boolean; deleted: boolean };
+
+// Sessions started in the range (alias x, by the host session's start) of the organization $3 (all when null).
+// A session without a host row has no start and is not on /clients.
+const SESSIONS_IN_RANGE = `x.started_at IS NOT NULL AND ${IN_DAYS("x.started_at")} AND ($3::UUID IS NULL OR x.org_id = $3::UUID)`;
+// Every connection of those sessions (alias c), whenever it started.
+const SESSION_CONNS = `client_connection_summary c JOIN sessions x ON x.session_id = c.session_id AND ${SESSIONS_IN_RANGE}`;
+const INTERNAL = "EXISTS (SELECT 1 FROM organizations o WHERE o.org_id = x.org_id AND o.internal)";
+const LOW_FPS = FPS_BANDS[0][1];   // "under 30 fps": the first fps band of /stats
+
+// A /clients list: connections of the sessions in the range; none = without an organization, external = not of an internal one.
+export type SessionCohort = { kind: "session"; none?: boolean; external?: boolean; day?: string; end?: EndReason; open?: boolean; errors?: "any" | ErrorType; fps?: boolean; device?: string };
+
+function sessionWhere(cohort: SessionCohort, next: (value: unknown) => string): string {   // A /clients list as SQL on aliases c and x
+  const parts = ["true"];
+  if (cohort.none) parts.push("x.org_id IS NULL");
+  if (cohort.external) parts.push(`NOT ${INTERNAL}`);
+  if (cohort.day) parts.push(`(x.started_at AT TIME ZONE 'UTC')::DATE = ${next(cohort.day)}::DATE`);
+  if (cohort.end) parts.push(`x.end_reason = ${next(cohort.end)}`);
+  if (cohort.open !== undefined) parts.push(cohort.open ? "x.ended_at IS NULL" : "x.ended_at IS NOT NULL");
+  if (cohort.errors === "any") parts.push("c.has_errors");
+  else if (cohort.errors) parts.push(`c.error_type = ${next(cohort.errors)}`);
+  if (cohort.fps) parts.push(`EXISTS (SELECT 1 FROM connection_stats s WHERE s.connection_id = c.connection_id AND s.metric = 'fps' AND s.median < ${LOW_FPS})`);
+  if (cohort.device) parts.push(`${GROUP_COLUMNS.device} = ${next(cohort.device)}`);
+  return parts.join(" AND ");
+}
+
+export async function getOrganizations(): Promise<Organization[]> {   // Every organization, for the filter and the /clients names
+  return query<Organization>("SELECT org_id::STRING AS id, name, internal, deleted FROM organizations ORDER BY name");
+}
+
+// Grain: organization (null = none). Sessions: denominator = sessions started in the range; hours and median = ended ones only.
+// Connections: every connection of those sessions, per device and error type; fps = with an fps row.
+export type ClientSessions = { org: string | null; sessions: number; open: number; hours: number; median: number | null; ends: number[] };
+export type ClientConnections = { org: string | null; device: string; type: ErrorType | null; connections: number; errors: number; with_fps: number; low_fps: number };
+export async function getClients(range: Range): Promise<{ sessions: ClientSessions[]; connections: ClientConnections[]; noStart: number }> {
+  const length = "extract(epoch FROM x.ended_at - x.started_at)";
+  const ends = END_REASONS.map((reason) => `count(*) FILTER (WHERE x.end_reason = '${reason}')`).join(", ");
+  const [sessions, connections, [noStart]] = await Promise.all([
+    query<{ org: string | null; sessions: string; open: string; hours: number; median: number | null; ends: string[] }>(`
+      SELECT x.org_id::STRING AS org, count(*) AS sessions, count(*) FILTER (WHERE x.ended_at IS NULL) AS open,
+             coalesce(sum(${length}), 0)::FLOAT8 / 3600 AS hours, percentile_cont(0.5) WITHIN GROUP (ORDER BY ${length})::FLOAT8 AS median, ARRAY[${ends}] AS ends
+      FROM sessions x WHERE ${SESSIONS_IN_RANGE} GROUP BY 1`, args(range)),
+    query<Record<"connections" | "errors" | "with_fps" | "low_fps", string> & { org: string | null; device: string; type: ErrorType | null }>(`
+      SELECT x.org_id::STRING AS org, ${GROUP_COLUMNS.device} AS device, c.error_type AS type, count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS errors,
+             count(f.connection_id) AS with_fps, count(*) FILTER (WHERE f.median < ${LOW_FPS}) AS low_fps
+      FROM ${SESSION_CONNS} LEFT JOIN connection_stats f ON f.connection_id = c.connection_id AND f.metric = 'fps'
+      GROUP BY 1, 2, 3`, args(range)),
+    query<{ n: string }>("SELECT count(*) AS n FROM sessions WHERE started_at IS NULL"),
+  ]);
+  return {
+    sessions: sessions.map((row) => ({ ...row, sessions: Number(row.sessions), open: Number(row.open), ends: row.ends.map(Number) })),
+    connections: connections.map((row) => ({ ...row, connections: Number(row.connections), errors: Number(row.errors), with_fps: Number(row.with_fps), low_fps: Number(row.low_fps) })),
+    noStart: Number(noStart.n),
+  };
+}
+
+// Grain: UTC start day of the sessions in the range; internal organizations left out unless shown.
+export async function getSessionDays(range: Range, internal: boolean): Promise<{ day: string; sessions: number }[]> {
+  const rows = await query<{ day: string; sessions: string }>(`
+    SELECT (x.started_at AT TIME ZONE 'UTC')::DATE::STRING AS day, count(*) AS sessions
+    FROM sessions x WHERE ${SESSIONS_IN_RANGE} AND ($4 OR NOT ${INTERNAL}) GROUP BY 1 ORDER BY 1`, [...args(range), internal]);
+  return rows.map(({ day, sessions }) => ({ day, sessions: Number(sessions) }));
 }
