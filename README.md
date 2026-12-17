@@ -54,7 +54,7 @@ Dashboard: http://127.0.0.1:3000. Sign-in is off locally; see [docs/authenticati
 | `just reset` | **Delete** the derived tables |
 | `just rebuild` | **Delete** the derived tables, create them again and process every session |
 
-`just reset` and `just rebuild` touch only the derived tables, never the raw telemetry. Stop every pipeline first: they do not check.
+`just reset` and `just rebuild` touch only the derived tables, never the raw telemetry. Stop every pipeline first: they do not check. Local only: on a server, upgrade instead (docs/deployment.md), because raw data expires.
 
 ## Database
 

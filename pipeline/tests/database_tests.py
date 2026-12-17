@@ -459,6 +459,20 @@ class PipelineOnADatabase(unittest.TestCase):
         )
         self.assert_check_sql_finds_nothing()
 
+    def test_a_session_whose_oldest_raw_events_expired_keeps_its_rows(self):
+        session, connection = add_session(errors=[WEBRTC_FAILED])
+        self.assertEqual(run_round(), 1)
+        saved = outcome_of(connection), count("client_events")
+        test_db.execute(
+            f"DELETE FROM {EVENTS} WHERE session_id = %s AND recorded_at = "
+            f"(SELECT min(recorded_at) FROM {EVENTS} WHERE session_id = %s)",
+            [session, session],
+        )
+        with mock.patch.object(rules, "RULES_VERSION", rules.RULES_VERSION + 1):
+            self.assertEqual((run_round(), run_round(full=True)), (0, 0))
+        self.assertEqual((outcome_of(connection), count("client_events")), saved)
+        self.assertEqual(test_db.execute(status.EXPIRED_SQL).fetchone()["count"], 1)
+
     # Failures, restarts and a second pipeline
 
     def test_a_failure_in_the_middle_of_saving_keeps_the_old_rows(self):

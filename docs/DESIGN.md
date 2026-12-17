@@ -89,6 +89,7 @@ Stats rows with no `connection_id`, and rows reported by the host, are never rea
 | `pipeline/__main__.py` | Runs rounds and batches, retries, `run` / `status` / `check` |
 | `pipeline/config.py` | Settings (`ANALYTICS_*`): table names, batch size, timings |
 | `database/setup.sql` | Creates the 5 derived tables |
+| `database/upgrade_from_v15.sql` | Upgrades a database of the version before in place, keeping its history (docs/deployment.md) |
 | `database/check.sql` | Recounts connections, events and sessions from raw in plain SQL; must find 0 mismatches |
 | `database/check_stats.sql` | Recounts `connection_stats` from raw, about 3,000 raw rows at a time |
 | `backend/queries.ts` | Every dashboard query |
@@ -157,7 +158,7 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 | Outcome: no video ± errors; video with errors; video, no errors, complete or incomplete | `classify.decide_outcome` |
 | Stats: value[i] pairs with ts[i]; non-numbers are skipped, never 0; readings after the final disconnect are dropped; rows with no `connection_id` are never assigned | `classify.summarize_stats` |
 | Median = `statistics.median` (equal to SQL `percentile_cont(0.5)`) | `classify.summarize_stats`, `check_stats.sql` |
-| Change `RULES_VERSION` and every session is redone | `rules.RULES_VERSION` |
+| Change `RULES_VERSION` and every session is redone, except one whose raw data expired (fewer raw events or stats rows than saved): its rows are kept | `rules.RULES_VERSION`, `read.READY_SESSIONS_SQL`, `store.PICK_SQL` |
 
 ## Checks
 
@@ -178,5 +179,6 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 - `disconnected_at` is empty when the client connected again after its last disconnect.
 - Missed until `just rebuild`: a raw edit that keeps a session's counts and newest times, a deleted session, a user agent that
   arrives after its session was processed.
+- `just check` recounts from the raw telemetry: once raw rows expire, it reports the kept rows of those sessions as extra or wrong.
 - Device, OS and browser come from the user agent; versions are not kept (Windows 10 and 11 look the same, Brave says Chrome).
 - `error_type` is a reporting priority, not a proven cause.

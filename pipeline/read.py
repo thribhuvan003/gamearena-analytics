@@ -83,6 +83,10 @@ FROM summary s
 LEFT JOIN stats st ON st.session_id = s.session_id
 LEFT JOIN processed_sessions p ON p.session_id = s.session_id
 WHERE (p.session_id IS NULL OR p.rules_version <= %(rules_version)s)
+  -- Raw data expired: fewer raw events or stats rows than were saved. Redoing it would replace the
+  -- saved rows with a truncated session, so its rows stay as they are (just status counts it).
+  AND (p.processed_at IS NULL
+       OR (s.event_count >= p.event_count AND coalesce(st.stats_count, 0) >= p.stats_count))
   AND CASE
         WHEN p.session_id IS NULL THEN true
         WHEN p.picked_up_at IS NULL OR p.processed_at IS NULL

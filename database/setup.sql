@@ -8,8 +8,11 @@
 --   pipeline_rounds            one row per round of the pipeline
 
 
--- Tables made before client_outcomes was renamed.
-ALTER TABLE IF EXISTS client_outcomes RENAME TO client_connection_summary;
+-- A database of the version before (table client_outcomes) must be upgraded first, or this would make new empty tables
+-- next to its history: stop here.
+-- (The error reads: could not parse "client_outcomes exists: run database/upgrade_from_v15.sql first". No row, no error.)
+SELECT (table_name || ' exists: run database/upgrade_from_v15.sql first')::INT8
+FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'client_outcomes';
 
 -- One row per client connection. A time is null when its event was not logged.
 CREATE TABLE IF NOT EXISTS client_connection_summary (

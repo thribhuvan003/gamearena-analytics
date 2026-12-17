@@ -56,6 +56,9 @@ ON CONFLICT (session_id) DO UPDATE
 SET round_id = excluded.round_id,
     picked_up_at = excluded.picked_up_at
 WHERE p.rules_version <= excluded.rules_version
+  -- Never a saved session whose raw data expired (see READY_SESSIONS_SQL).
+  AND (p.processed_at IS NULL
+       OR (excluded.event_count >= p.event_count AND excluded.stats_count >= p.stats_count))
   AND CASE
         WHEN p.picked_up_at IS NULL OR p.processed_at IS NULL
             OR p.processed_at < p.picked_up_at

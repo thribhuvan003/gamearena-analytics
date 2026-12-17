@@ -55,8 +55,31 @@ FROM raw_sessions r
 LEFT JOIN processed_sessions p
     ON p.session_id = r.session_id AND p.processed_at IS NOT NULL
 WHERE p.session_id IS NULL
-   OR r.event_count <> p.event_count
-   OR r.last_event_at <> p.last_event_at
+   OR (r.event_count >= p.event_count
+       AND (r.event_count <> p.event_count OR r.last_event_at <> p.last_event_at))
+"""
+
+# Saved sessions the pipeline skips because their raw data expired: fewer raw events or stats rows
+# than were saved (also when none are left). Their saved rows are kept as they are.
+EXPIRED_SQL = f"""
+WITH events AS (
+    SELECT session_id, count(*) AS n
+    FROM {config.EVENTS_TABLE}
+    WHERE recorded_at <= now()
+    GROUP BY session_id
+),
+stats AS (
+    SELECT session_id, count(*) AS n
+    FROM {config.STATS_TABLE}
+    WHERE created_at <= now() AND source::TEXT = 'client' AND connection_id IS NOT NULL
+    GROUP BY session_id
+)
+SELECT count(*)
+FROM processed_sessions p
+LEFT JOIN events e ON e.session_id = p.session_id
+LEFT JOIN stats s ON s.session_id = p.session_id
+WHERE p.processed_at IS NOT NULL
+  AND (coalesce(e.n, 0) < p.event_count OR coalesce(s.n, 0) < p.stats_count)
 """
 
 # The last 5 rounds that processed something or did not succeed.
@@ -94,6 +117,10 @@ def show_status(conn):
     new_or_changed = {row[0] for row in conn.execute(NEW_OR_CHANGED_SQL)}
     print(f"Sessions ready to classify: {len(ready):,}")
     print(f"Sessions still open or just ended: {len(new_or_changed - ready):,}")
+    expired = conn.execute(EXPIRED_SQL).fetchone()[0]
+    print(
+        f"Sessions skipped: raw data expired: {expired:,} (their saved rows are kept)"
+    )
 
     print("Last rounds:")
     rounds = conn.execute(LAST_ROUNDS_SQL).fetchall()
