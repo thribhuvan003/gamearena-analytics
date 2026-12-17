@@ -82,7 +82,7 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
             </div>
           </section>
 
-          <Environment range={range} groups={stats.environments} overall={Object.fromEntries(stats.period.map((row) => [row.metric, row.typical]))} />
+          <Environment range={range} groups={stats.environments} />
 
         </div>
       )}

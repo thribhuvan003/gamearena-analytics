@@ -7,7 +7,7 @@
 // (3) /stats, when its table is built: every count equals its list and the splits add up. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDeviceCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getStats, getTypeDetail, GROUP_DIMS, barGroups, ENVIRONMENT_DIMS, listCohort, METRICS, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type ErrorType, type Range, type StatsCohort } from "./queries.ts";
+import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getDataDays, getDayCounts, getDeviceCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getStats, getTypeDetail, GROUP_DIMS, GROUP_MIN, listCohort, METRICS, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type ErrorType, type Range, type StatsCohort } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 import { partialDays } from "../frontend/lib/weeks.ts";
 
@@ -188,13 +188,13 @@ async function verifySummary(range: Range, total: string, anyErrors: Set<string>
   }
 }
 
-async function verifyStats(range: Range, total: string) {   // /stats: each count equals its list; days, and groups plus Other, add up per metric
+async function verifyStats(range: Range, total: string) {   // /stats: each count equals its list; days, weeks and heatmap cells add up per metric
   const stats = await getStats(range, partialDays(await getDataDays()));
   if (!stats) return console.log("  (no stats table: /stats not checked)");
   const { coverage, period, days, weeks, environments } = stats;
   const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
   // The parser's own key order, so the link check compares like with like.
-  const cohort = (c: Omit<StatsCohort, "kind">): StatsCohort => ({ kind: "stats", has: c.has, small: c.small, by: c.by, short: c.short, band: c.band, day: c.day, week: c.week, device: c.device, os: c.os, browser: c.browser });
+  const cohort = (c: Omit<StatsCohort, "kind">): StatsCohort => ({ kind: "stats", has: c.has, small: c.small, short: c.short, band: c.band, day: c.day, week: c.week, device: c.device, os: c.os, browser: c.browser });
   check("stats: total", coverage.total, total);
   await sameCount(range, cohort({ has: "stats" }), coverage.withStats, "stats with stats");
   await sameCount(range, cohort({ has: "none" }), coverage.total - coverage.withStats, "stats none");
@@ -209,24 +209,20 @@ async function verifyStats(range: Range, total: string) {   // /stats: each coun
     const metricWeeks = weeks.filter((row) => row.metric === metric);
     check(`stats ${metric}: weeks add up`, sum(metricWeeks.map((row) => row.n)), n);
     for (const row of metricWeeks) await sameCount(range, cohort({ has: metric, week: row.week }), row.n, `stats ${metric} week ${row.week}`);
-    for (const dim of ENVIRONMENT_DIMS) {
-      const groups = environments.filter((row) => row.metric === metric && row.dim === dim);
-      for (const device of [null, ...new Set(groups.flatMap((row) => (row.device === null ? [] : [row.device])))]) {
-        const tab = groups.filter((row) => row.device === device), label = `stats ${metric} ${dim} ${device ?? "all"}`;
-        const where = { has: metric, device: device ?? undefined };
-        if (device === null) check(`${label}: groups add up`, sum(tab.map((row) => row.n)), n);
-        const bars = barGroups(tab);
-        for (const row of bars) await sameCount(range, cohort({ ...where, os: row.os ?? undefined, browser: row.browser ?? undefined }), row.n, `${label} ${row.os} · ${row.browser}`);
-        const other = sum(tab.map((r) => r.n)) - sum(bars.map((r) => r.n));
-        if (other > 0) await sameCount(range, cohort({ ...where, small: true, by: dim === "combo" ? undefined : dim }), other, `${label} Other`);
-      }
-      check(`stats ${metric} ${dim}: devices add up`, sum(groups.filter((row) => row.device !== null).map((row) => row.n)), n);
+    const cells = environments.filter((row) => row.metric === metric);
+    check(`stats ${metric}: heatmap cells add up`, sum(cells.filter((row) => row.device === null).map((row) => row.n)), n);
+    check(`stats ${metric}: device heatmaps add up`, sum(cells.filter((row) => row.device !== null).map((row) => row.n)), n);
+    for (const device of [null, ...new Set(cells.flatMap((row) => (row.device === null ? [] : [row.device])))]) {
+      const other = sum(cells.filter((row) => row.device === device && row.n < GROUP_MIN).map((row) => row.n));
+      if (other > 0) await sameCount(range, cohort({ has: metric, small: true, device: device ?? undefined }), other, `stats ${metric} ${device ?? "all"} Other`);
+    }
+    for (const row of cells.filter((row) => row.os !== null && row.browser !== null && row.n >= GROUP_MIN)) {
+      await sameCount(range, cohort({ has: metric, device: row.device ?? undefined, os: row.os ?? undefined, browser: row.browser ?? undefined }), row.n, `stats ${metric} ${row.device ?? "all"} ${row.os} · ${row.browser}`);
     }
   }
   const fps = period.find((row) => row.metric === "fps");
   check("stats fps: ranges add up", sum(fps?.bands ?? []), fps?.n ?? 0);
   for (const [band, n] of (fps?.bands ?? []).entries()) await sameCount(range, cohort({ has: "fps", band }), n, `stats fps range ${band}`);
-  for (const row of [...days, ...weeks].filter((row) => row.metric === "fps")) check(`stats fps ranges of ${"day" in row ? row.day : row.week} add up`, sum(row.bands), row.n);
   console.log(`Stats: ${coverage.withStats} of ${coverage.total} with stats; ${period.map((row) => `${row.metric} ${row.n}`).join(", ")}`);
 }
 

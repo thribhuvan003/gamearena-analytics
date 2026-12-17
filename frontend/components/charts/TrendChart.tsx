@@ -1,11 +1,12 @@
 "use client";
 // TrendChart.tsx: the connections with an error per day, as a curve. The highest day has its number on it, the others show theirs on hover.
-// Opens on the latest 30 days (zoom with the slider or the mouse); partial days are dashed. Used by DailyErrors.tsx.
+// Opens on the latest 30 days, with a scrollbar for earlier ones; partial days are dashed. Used by DailyErrors.tsx.
 
 import { useMemo } from "react";
 import { formatDay, formatNumber, formatShortDay, percent } from "@/lib/format";
 import { CURVE } from "../summary/colors";
-import { BARE_AXIS, dayAxis, GREY_INK, INK, partialSplit, useChart, ZOOM_ROOM, type ChartOption } from "./useChart";
+import DayScroll from "./DayScroll";
+import { BARE_AXIS, dayAxis, GREY_INK, INK, partialSplit, useChart, useDayWindow, ZOOM_ROOM, type ChartOption } from "./useChart";
 
 export type Day = { day: string; total: number; errors: number };   // day = "2026-10-01"; total = all its connections, errors = those with the error
 
@@ -36,7 +37,13 @@ function chartOption(days: Day[], highest: number, partial: string[]): ChartOpti
 }
 
 export default function TrendChart({ days, highest, label, partial }: { days: Day[]; highest: number; label: string; partial: string[] }) {   // The chart; label = what a screen reader says it is
-  const box = useChart(useMemo(() => chartOption(days, highest, partial), [days, highest, partial]));
+  const [start, setStart] = useDayWindow(days.length);
+  const box = useChart(useMemo(() => chartOption(days, highest, partial), [days, highest, partial]), undefined, start);
   const spoken = days.map(({ day, errors }) => `${formatShortDay(day)} ${errors}`).join(", ");
-  return <div ref={box} role="img" aria-label={`${label}: ${spoken}`} style={{ height: 260 }} />;
+  return (
+    <>
+      <div ref={box} role="img" aria-label={`${label}: ${spoken}`} style={{ height: 260 }} />
+      <DayScroll count={days.length} start={start} onChange={setStart} />
+    </>
+  );
 }

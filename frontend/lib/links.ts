@@ -19,9 +19,8 @@ export type View = {
   lasted?: string;
   msg?: string;       // type: only the connections that logged this error, as the side panel words it
   has?: string;       // stats: "stats", "none" or a metric
-  small?: "1";        // stats: only the groups without a dot of their own ("Other")
-  by?: string;        // stats, with small: the groups are by "os", by "browser", or both when unset
   short?: "1";        // stats: readings of the metric span under 30 s
+  small?: "1";        // stats: only OS · browser groups with under GROUP_MIN connections measuring the metric ("Other")
   band?: string;      // stats: index into FPS_BANDS (fps only)
   day?: string;       // stats: UTC start day
   week?: string;      // stats: UTC start week (the week's Monday)
@@ -61,7 +60,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
   return {
     list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
     fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), msg: text("msg"),
-    has: text("has"), small: oneOf(text("small"), ["1"] as const), by: text("by"), short: oneOf(text("short"), ["1"] as const), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    has: text("has"), short: oneOf(text("short"), ["1"] as const), small: oneOf(text("small"), ["1"] as const), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
   };
 }
 
@@ -125,16 +124,14 @@ function agentCohort(view: View): Cohort | null {   // A device type, OS or brow
 function statsCohort(view: View): Cohort | null {   // A /stats list, or null if a part is invalid
   const has = oneOf(view.has, ["stats", "none", ...METRICS] as const);
   const fits = (value: string | undefined) => value === undefined || (value.length > 0 && value.length <= 200);   // reaches SQL only as a parameter
-  if ((view.has !== undefined && !has) || ((view.small || view.short) && !METRICS.some((metric) => metric === has))) return null;
-  const by = oneOf(view.by, ["os", "browser"] as const);
-  if ((view.by !== undefined && !by) || (by && !view.small)) return null;
+  if ((view.has !== undefined && !has) || ((view.short || view.small) && !METRICS.some((metric) => metric === has))) return null;
   if (view.day !== undefined && !realDay(view.day)) return null;
   if (view.week !== undefined && !realDay(view.week)) return null;
   const band = view.band === undefined ? undefined : FPS_BANDS.findIndex((_, index) => String(index) === view.band);
   if (band === -1 || (band !== undefined && has !== "fps")) return null;
   if (!fits(view.dev) || !fits(view.os) || !fits(view.br)) return null;
   return {
-    kind: "stats", has, small: view.small ? true : undefined, by, short: view.short ? true : undefined, band, day: view.day, week: view.week, device: view.dev, os: view.os, browser: view.br,
+    kind: "stats", has, short: view.short ? true : undefined, small: view.small ? true : undefined, band, day: view.day, week: view.week, device: view.dev, os: view.os, browser: view.br,
   };
 }
 
@@ -158,7 +155,7 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
       return { list: "agent", dim: cohort.dim, grp: cohort.group, fam: cohort.family, sig: cohort.signature };
     case "stats":
       return {
-        list: "stats", has: cohort.has, small: cohort.small ? "1" : undefined, by: cohort.by, short: cohort.short ? "1" : undefined, band: cohort.band?.toString(), day: cohort.day, week: cohort.week, dev: cohort.device, os: cohort.os, br: cohort.browser,
+        list: "stats", has: cohort.has, short: cohort.short ? "1" : undefined, small: cohort.small ? "1" : undefined, band: cohort.band?.toString(), day: cohort.day, week: cohort.week, dev: cohort.device, os: cohort.os, br: cohort.browser,
       };
   }
 }

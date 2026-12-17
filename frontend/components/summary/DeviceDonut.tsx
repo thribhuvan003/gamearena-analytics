@@ -35,7 +35,7 @@ export default function DeviceDonut({ slices }: { slices: Slice[] }) {
     <section className="card panel donut-card" aria-label="Connections by device">
       <div className="panel-head"><h2>Connections by device</h2></div>
       <div className="donut">
-        <div ref={box} role="img" aria-label="Connections by device type" style={{ height: 160, cursor: "pointer" }} />
+        <div ref={box} role="img" aria-label="Connections by device type" style={{ height: 260, cursor: "pointer" }} />
         <ul className="donut-key">
           {slices.map(({ device, connections, link }) => (
             <li key={device}>

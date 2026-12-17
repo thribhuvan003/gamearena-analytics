@@ -409,17 +409,15 @@ export async function countTimeline(sessionId: string, connectionId: string): Pr
 export const METRICS = ["fps", "latency", "jitter", "bitrate"] as const;
 export type Metric = (typeof METRICS)[number];
 export const DAY_MIN = 30;     // a start day is plotted, and counts toward the steady run, from this many connections measuring the metric (tentative, for KC)
-export const GROUP_MIN = 50;   // an OS · browser needs this many connections measuring the metric for a bar of its own
-export const GROUP_TOP = 10;   // and only the largest this many get one, so the chart keeps its size as data grows; the rest is "Other"
+export const GROUP_MIN = 50;   // an OS · browser gets a row of its own from this many connections measuring the metric; the rest is "Other" (tentative, for KC)
 
 // FPS ranges of the connections' own median fps: [from, to), a description, not good or bad (the target fps is not confirmed).
 export const FPS_BANDS = [[null, 30], [30, 45], [45, 55], [55, null]] as const;
 
-// A list of /stats: connections started in the range (alias c); has = with any stats row, with none, or with that metric; small = only
-// those whose group (by = OS, browser, or both when unset; within the device, when set) is not one of barGroups' groups for that metric in
-// the range ("Other");
-// short = measured under 30 s; band = an FPS_BANDS index; day / week = UTC start day / start week; plus device, OS, browser.
-export type StatsCohort = { kind: "stats"; has?: "stats" | "none" | Metric; small?: boolean; by?: "os" | "browser"; short?: boolean; band?: number; day?: string; week?: string; device?: string; os?: string; browser?: string };
+// A list of /stats: connections started in the range (alias c); has = with any stats row, with none, or with that metric;
+// short = measured under 30 s; small = its OS · browser group (within the device, when set) has under GROUP_MIN connections
+// measuring the metric in the range ("Other"); band = an FPS_BANDS index; day / week = UTC start day / start week; plus device, OS, browser.
+export type StatsCohort = { kind: "stats"; has?: "stats" | "none" | Metric; short?: boolean; small?: boolean; band?: number; day?: string; week?: string; device?: string; os?: string; browser?: string };
 
 function statsWhere(cohort: StatsCohort, next: (value: unknown) => string): string {   // A stats list as SQL on alias c
   const parts: string[] = [];
@@ -433,12 +431,10 @@ function statsWhere(cohort: StatsCohort, next: (value: unknown) => string): stri
     parts.push(row(`s.metric = ${metric}${cohort.short ? " AND s.last_ts - s.first_ts < '30 s'::INTERVAL" : ""}${band}`));
     if (cohort.small) {
       const device = cohort.device ? `AND g.device_type = ${next(cohort.device)}` : "";
-      const columns = cohort.by === "os" ? ["os_name"] : cohort.by === "browser" ? ["browser_name"] : ["os_name", "browser_name"];
-      parts.push(`NOT EXISTS (SELECT 1 FROM (
-          SELECT ${columns.map((column) => `g.${column}`).join(", ")} FROM client_connection_summary g JOIN connection_stats gs ON gs.connection_id = g.connection_id AND gs.metric = ${metric}
-          WHERE ${IN_RANGE("g.started_at")} ${device} GROUP BY ${columns.map((_, i) => i + 1).join(", ")} HAVING count(*) >= ${GROUP_MIN}
-          ORDER BY count(*) DESC, ${columns.map((_, i) => i + 1).join(", ")} LIMIT ${GROUP_TOP}) bar
-        WHERE ${columns.map((column) => `bar.${column} IS NOT DISTINCT FROM c.${column}`).join(" AND ")})`);
+      parts.push(`EXISTS (SELECT 1 FROM (
+          SELECT g.os_name, g.browser_name FROM client_connection_summary g JOIN connection_stats gs ON gs.connection_id = g.connection_id AND gs.metric = ${metric}
+          WHERE ${IN_RANGE("g.started_at")} ${device} GROUP BY 1, 2 HAVING count(*) < ${GROUP_MIN}) few
+        WHERE few.os_name IS NOT DISTINCT FROM c.os_name AND few.browser_name IS NOT DISTINCT FROM c.browser_name)`);
     }
   }
   if (cohort.day) parts.push(`${START_DAY} = ${next(cohort.day)}::DATE`);
@@ -506,38 +502,24 @@ async function getPeriod(range: Range, partial: string[]): Promise<Typical[]> {
 
 type StatsDay = Typical & { day: string };
 async function getStatsDays(range: Range): Promise<StatsDay[]> {
-  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_DAY}::STRING AS day, ${TYPICAL}, ${BANDS} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, [range.from, range.to]);
+  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_DAY}::STRING AS day, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, [range.from, range.to]);
   return rows.map((row) => ({ ...typical(row), day: String(row.day) }));
 }
 
 // Per metric and UTC start week (the week's Monday); used by the /stats Weekly view.
 type StatsWeek = Typical & { week: string };
 async function getStatsWeeks(range: Range): Promise<StatsWeek[]> {
-  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_WEEK}::STRING AS week, ${TYPICAL}, ${BANDS} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, [range.from, range.to]);
+  const rows = await query<Record<string, unknown>>(`SELECT s.metric, ${START_WEEK}::STRING AS week, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2 ORDER BY 2`, [range.from, range.to]);
   return rows.map((row) => ({ ...typical(row), week: String(row.week) }));
 }
 
-// Per metric, device (null = all devices) and group: by OS (browser null), by browser (os null) or both ("combo"). The page draws
-// barGroups' groups and puts the rest in "Other".
-export const ENVIRONMENT_DIMS = ["os", "browser", "combo"] as const;
-export type Environment = Typical & { dim: (typeof ENVIRONMENT_DIMS)[number]; device: string | null; os: string | null; browser: string | null };
-
-// The groups of one metric and device that get a bar: GROUP_MIN+ connections, the largest GROUP_TOP, ties by OS then browser
-// (the same order as the "small" list's SQL).
-export function barGroups(groups: Environment[]): Environment[] {
-  const text = (group: Environment) => [group.os ?? "", group.browser ?? ""];
-  const order = (a: Environment, b: Environment) => {
-    const [aOs, aBrowser] = text(a), [bOs, bBrowser] = text(b);
-    return b.n - a.n || (aOs < bOs ? -1 : aOs > bOs ? 1 : aBrowser < bBrowser ? -1 : aBrowser > bBrowser ? 1 : 0);
-  };
-  return groups.filter(({ n }) => n >= GROUP_MIN).sort(order).slice(0, GROUP_TOP);
-}
+// Per metric, device (null = all devices), OS and browser (null = unknown): the /stats heatmap.
+export type Environment = Typical & { device: string | null; os: string | null; browser: string | null };
 async function getEnvironments(range: Range): Promise<Environment[]> {
-  const columns = { os: ["c.os_name", "NULL::STRING"], browser: ["NULL::STRING", "c.browser_name"], combo: ["c.os_name", "c.browser_name"] };
-  const selects = ENVIRONMENT_DIMS.flatMap((dim) => ["NULL::STRING", "c.device_type"].map((device) =>
-    `SELECT s.metric, '${dim}' AS dim, ${device} AS device, ${columns[dim][0]} AS os, ${columns[dim][1]} AS browser, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2, 3, 4, 5`));
+  const selects = ["NULL::STRING", "c.device_type"].map((device) =>
+    `SELECT s.metric, ${device} AS device, c.os_name AS os, c.browser_name AS browser, ${TYPICAL} FROM ${MEASURED} GROUP BY 1, 2, 3, 4`);
   const rows = await query<Record<string, unknown>>(selects.join("\n    UNION ALL\n    "), [range.from, range.to]);
-  return rows.map((row) => ({ ...typical(row), dim: row.dim as Environment["dim"], device: row.device as string | null, os: row.os as string | null, browser: row.browser as string | null }));
+  return rows.map((row) => ({ ...typical(row), device: row.device as string | null, os: row.os as string | null, browser: row.browser as string | null }));
 }
 
 export type Stats = { coverage: Coverage; period: Typical[]; days: StatsDay[]; weeks: StatsWeek[]; environments: Environment[] };

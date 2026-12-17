@@ -166,9 +166,9 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 
 ## Open questions for KC
 
-- Units of latency, jitter and bitrate; the page says "unit pending" until they are confirmed.
+- Units: no unit is stored. The page shows latency and jitter in ms (the team's reading, to confirm) and bitrate as stored, with no unit.
 - A day is plotted, and counts toward the default range, from 30 connections per metric (`DAY_MIN`, tentative).
-- An OS · browser gets its own bar from 50 connections (`GROUP_MIN`), the largest 10 at most; the rest is one "Other" count.
+- An OS · browser shows its typical value from 50 connections (`GROUP_MIN`); under that the table shows "—" and the count.
 - FPS ranges under 30, 30–45, 45–55 and 55+: are these the right cut points?
 - Readings after the final disconnect are dropped (196,437 locally); keep dropping them, or count them separately?
 
