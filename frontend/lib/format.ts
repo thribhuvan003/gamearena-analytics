@@ -129,9 +129,10 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       return [what, small, cohort.short && "measured under 30 s", band, cohort.device, cohort.os && cohort.browser ? `${cohort.os} · ${cohort.browser}` : cohort.os ?? cohort.browser, cohort.day && formatShortDay(cohort.day), cohort.week && `week of ${formatShortDay(cohort.week)}`].filter(Boolean).join(" · ");
     }
     case "session": {
-      const sessions = cohort.open === undefined ? "sessions" : cohort.open ? "sessions not ended" : "ended sessions";
+      const sessions = cohort.open === undefined ? "sessions" : cohort.open ? "sessions with missing end time" : "completed sessions";
       const errors = cohort.errors === "any" ? "with errors" : cohort.errors && ERROR_NAMES[cohort.errors];
-      return [cohort.sessionId ? `Connections of session ${shortId(cohort.sessionId)}` : `Connections of ${sessions}`, cohort.none && "no organization", cohort.end && `end reason: ${END_LABELS[cohort.end].toLowerCase()}`, cohort.day && `started ${formatShortDay(cohort.day)}`, errors, cohort.fps && "median fps under 30", cohort.device, cohort.auth && AUTH_LABELS[cohort.auth], cohort.metric && `with ${cohort.metric} readings`].filter(Boolean).join(" · ");
+      const health = cohort.health && { affected: "affected by errors", observed: "with classified connections", without_errors: "observed with no recorded errors", no_connections: "without classified connections" }[cohort.health];
+      return [cohort.sessionId ? `Connections of session ${shortId(cohort.sessionId)}` : `Connections of ${sessions}`, health, cohort.none && "no organization", cohort.end && `end reason: ${END_LABELS[cohort.end].toLowerCase()}`, cohort.day && `started ${formatShortDay(cohort.day)}`, errors, cohort.fps && "median fps under 30", cohort.device, cohort.auth && AUTH_LABELS[cohort.auth], cohort.metric && `with ${cohort.metric} readings`].filter(Boolean).join(" · ");
     }
   }
 }

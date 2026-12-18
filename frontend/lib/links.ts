@@ -1,6 +1,6 @@
 // links.ts: the URL holds everything (dates, which list is open, which connection). Used by app/page.tsx, every component that links, and backend/verify.ts.
 
-import { AGENT_DIMS, AUTH_TYPES, DURATIONS, END_REASONS, ERROR_TYPES, FAMILIES, FPS_BANDS, GROUP_DIMS, METRICS, OUTCOMES, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
+import { AGENT_DIMS, AUTH_TYPES, DURATIONS, END_REASONS, ERROR_TYPES, FAMILIES, FPS_BANDS, GROUP_DIMS, METRICS, OUTCOMES, SESSION_HEALTH, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
 
 const LISTS = ["all", "video", "outcome", "step", "errors", "type", "when", "agent", "stats", "session"] as const;
 
@@ -35,6 +35,7 @@ export type View = {
   fps?: "1";          // session: median fps under 30
   auth?: string;      // session: connection auth type
   metric?: string;    // session: connections with a metric
+  health?: string;    // session: session health and connection coverage
   host?: "1";         // session: list host sessions instead of connections
   sid?: string;       // session: connections of a single host session
   hostPage?: number;  // session: page to return to from a single session
@@ -74,7 +75,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
     fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), msg: text("msg"),
     has: text("has"), short: oneOf(text("short"), ["1"] as const), small: oneOf(text("small"), ["1"] as const), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"),
     none: oneOf(text("none"), ["1"] as const), ext: oneOf(text("ext"), ["1"] as const), end: text("end"), open: oneOf(text("open"), ["1", "0"] as const), err: text("err"), fps: oneOf(text("fps"), ["1"] as const), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
-    auth: text("auth"), metric: text("metric"), host: oneOf(text("host"), ["1"] as const), sid: text("sid"), hostPage: page("hostPage"),
+    auth: text("auth"), metric: text("metric"), health: text("health"), host: oneOf(text("host"), ["1"] as const), sid: text("sid"), hostPage: page("hostPage"),
   };
 }
 
@@ -153,13 +154,14 @@ function statsCohort(view: View): Cohort | null {   // A /stats list, or null if
 
 function sessionCohort(view: View): Cohort | null {   // A /clients list, or null if a part is invalid
   const end = oneOf(view.end, END_REASONS), err = oneOf(view.err, ["any", ...ERROR_TYPES] as const);
-  const auth = oneOf(view.auth, AUTH_TYPES), metric = oneOf(view.metric, METRICS);
+  const auth = oneOf(view.auth, AUTH_TYPES), metric = oneOf(view.metric, METRICS), health = oneOf(view.health, SESSION_HEALTH);
   if ((view.end !== undefined && !end) || (view.err !== undefined && !err)) return null;
   if ((view.auth !== undefined && !auth) || (view.metric !== undefined && !metric) || (view.sid !== undefined && !isUuid(view.sid))) return null;
+  if (view.health !== undefined && !health) return null;
   if (view.host && (view.err || view.fps || view.dev || view.auth || view.metric || view.sid)) return null;
   if ((view.day !== undefined && !realDay(view.day)) || (view.dev !== undefined && (view.dev.length === 0 || view.dev.length > 200))) return null;   // reaches SQL only as a parameter
   return {
-    kind: "session", none: view.none ? true : undefined, external: view.ext ? true : undefined, day: view.day, end, open: view.open === undefined ? undefined : view.open === "1", errors: err, fps: view.fps ? true : undefined, device: view.dev, auth, metric, sessionId: view.sid,
+    kind: "session", none: view.none ? true : undefined, external: view.ext ? true : undefined, day: view.day, end, open: view.open === undefined ? undefined : view.open === "1", errors: err, fps: view.fps ? true : undefined, device: view.dev, auth, metric, health, sessionId: view.sid,
   };
 }
 
@@ -187,7 +189,7 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
       };
     case "session":
       return {
-        list: "session", none: cohort.none ? "1" : undefined, ext: cohort.external ? "1" : undefined, day: cohort.day, end: cohort.end, open: cohort.open === undefined ? undefined : cohort.open ? "1" : "0", err: cohort.errors, fps: cohort.fps ? "1" : undefined, dev: cohort.device, auth: cohort.auth, metric: cohort.metric, sid: cohort.sessionId,
+        list: "session", none: cohort.none ? "1" : undefined, ext: cohort.external ? "1" : undefined, day: cohort.day, end: cohort.end, open: cohort.open === undefined ? undefined : cohort.open ? "1" : "0", err: cohort.errors, fps: cohort.fps ? "1" : undefined, dev: cohort.device, auth: cohort.auth, metric: cohort.metric, health: cohort.health, sid: cohort.sessionId,
       };
   }
 }

@@ -94,7 +94,7 @@ async function hostPart(range: Range, view: View, cohort: SessionCohort): Promis
                 <Link href={href(range, { ...view, host: undefined, sid: row.session_id, hostPage: view.page, page: undefined })} prefetch={false} scroll={false} className="row">
                   <span className="row-main">
                     <span className="mono">{shortId(row.session_id)}</span>
-                    <small>{formatClock(row.started_at)} · {row.ended_at === null ? "Not ended" : `${formatSeconds(row.seconds)} · ${END_LABELS[row.end_reason]}`} · {formatNumber(row.connections)} classified {row.connections === "1" ? "connection" : "connections"}</small>
+                    <small>{formatClock(row.started_at)} · {row.ended_at === null ? "Missing end time" : `${formatSeconds(row.seconds)} · ${END_LABELS[row.end_reason]}`} · {formatNumber(row.connections)} classified {row.connections === "1" ? "connection" : "connections"}</small>
                   </span>
                   <span className="chevron" aria-hidden="true">›</span>
                 </Link>

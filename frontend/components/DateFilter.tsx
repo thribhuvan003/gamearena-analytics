@@ -3,21 +3,22 @@
 import Link from "next/link";
 import { getOrganizations, type Range } from "@backend/queries";
 
-export default async function DateFilter({ range, first, last, path = "/", internal = false }: { range: Range; first: string | null; last: string | null; path?: string; internal?: boolean }) {   // A plain GET form on the given page, so the range lives in the URL
+export default async function DateFilter({ range, first, last, path = "/", internal = false, unassigned }: { range: Range; first: string | null; last: string | null; path?: string; internal?: boolean; unassigned?: boolean }) {   // A plain GET form on the given page, so the range lives in the URL
   const organizations = await getOrganizations();
   return (
     <form className="date-filter" action={path} method="get">
       <label>From<input type="date" name="from" defaultValue={range.from ?? ""} min={first ?? undefined} max={last ?? undefined} /></label>
       <label>To<input type="date" name="to" defaultValue={range.to ?? ""} min={first ?? undefined} max={last ?? undefined} /></label>
       <label>Organization
-        <select name="org" defaultValue={range.org ?? ""}>
+        <select name="org" defaultValue={unassigned ? "none" : range.org ?? ""}>
           <option value="">All</option>
+          {unassigned !== undefined && <option value="none">No organization</option>}
           {organizations.map((org) => <option key={org.id} value={org.id}>{org.name}{org.internal ? " (internal)" : ""}{org.deleted ? " (deleted)" : ""}</option>)}
         </select>
       </label>
       {internal && <input type="hidden" name="internal" value="1" />}
       <button type="submit">Apply</button>
-      {(range.from || range.to || range.org) && <Link href={path} className="reset">All data</Link>}
+      {(range.from || range.to || range.org || unassigned) && <Link href={path} className="reset">All data</Link>}
     </form>
   );
 }

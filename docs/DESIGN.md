@@ -168,14 +168,16 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 
 **Org filter.** `?org=<id>` on every page, next to the dates: a connection is in it when its session's org_id is that id. Every count and its list use the same filter. The other pages keep connection start dates.
 
-**/clients: one row per organization** (internal ones hidden unless shown; "No organization" when sessions have none). One base: the sessions started in the range (host started_at); every connection number counts the connections of those sessions, whenever each started, so connections per session is exact. Sessions without a host row have no start; their count is shown under the table.
+**/clients: organization overview and selected organization detail** (internal organizations hidden unless shown; "No organization" when sessions have none). Overview totals use the visible organization rows; the organization count excludes the unassigned group. One base: sessions started in the range (host started_at). Every connection number counts the classified connections of those sessions, whenever each started. Sessions without a host row have no start; their count is shown separately.
 
 | Number | Grain and denominator | Opens |
 |---|---|---|
-| Sessions, not ended, end reasons | sessions started in the range (host started_at) | host sessions, including those without classified connections |
+| Sessions, missing end time | sessions started in the range (host started_at); missing end time means ended_at is null | host sessions, including those without classified connections |
+| Completed sessions and end reasons | host sessions with ended_at recorded | completed host sessions |
 | Completed host hours, median length | ended sessions only: ended_at − started_at; unknown when no session ended | ended host sessions |
 | Connections, per session | connections of those sessions | that list |
-| % with errors, top error type | of those connections | connections with errors |
+| Affected connections, error types | affected connections out of classified connections; assigned error types out of affected connections | connections with those errors |
+| Affected host sessions | distinct sessions with at least one errored classified connection, out of distinct sessions with classified connections; sessions without classified connections shown separately | host sessions in each health or coverage group |
 | % under 30 fps | of those connections with fps readings | that list |
 | Typical FPS, latency, jitter, bitrate | median of each measured connection's median; measured count and share of all classified connections; unknown when none measured | connections with that metric |
 | Device mix | connections per device type | that device's list |

@@ -14,7 +14,7 @@ export type Slice = { device: string; connections: number; link: string };
 const COLORS: Record<string, string> = { Desktop: "#547fa5", Mobile: "#e0963a", Tablet: "#3f9e8f", "Smart TV": "#9a6fb0" };
 const colorOf = (device: string) => COLORS[device] ?? "#b8b8bd";
 
-export default function DeviceDonut({ slices }: { slices: Slice[] }) {
+export default function DeviceDonut({ slices, showDenominator = false }: { slices: Slice[]; showDenominator?: boolean }) {
   const router = useRouter();
   const total = slices.reduce((sum, { connections }) => sum + connections, 0);
   const option = useMemo((): ChartOption => ({
@@ -22,14 +22,14 @@ export default function DeviceDonut({ slices }: { slices: Slice[] }) {
       trigger: "item",
       formatter: (item: unknown) => {
         const { device, connections } = slices[(item as { dataIndex: number }).dataIndex];
-        return `<b>${device}</b><br>${formatNumber(connections)} connections (${percent(connections, total)})<br>Click to open them`;
+        return `<b>${device}</b><br>${formatNumber(connections)}${showDenominator ? ` / ${formatNumber(total)}` : ""} connections (${percent(connections, total)})<br>Click to open them`;
       },
     },
     series: [{
       type: "pie", radius: ["52%", "78%"], label: { show: false }, itemStyle: { borderColor: "#fff", borderWidth: 2 },
       data: slices.map(({ device, connections }) => ({ name: device, value: connections, itemStyle: { color: colorOf(device) } })),
     }],
-  }), [slices, total]);
+  }), [slices, total, showDenominator]);
   const box = useChart(option, ([index]) => router.push(slices[index].link));
   return (
     <section className="card panel donut-card" aria-label="Connections by device">
@@ -40,7 +40,7 @@ export default function DeviceDonut({ slices }: { slices: Slice[] }) {
           {slices.map(({ device, connections, link }) => (
             <li key={device}>
               <i style={{ background: colorOf(device) }} />{device}
-              <Link href={link} prefetch={false} className="num-link">{formatNumber(connections)}</Link>
+              <Link href={link} prefetch={false} className="num-link">{formatNumber(connections)}{showDenominator && ` / ${formatNumber(total)}`}</Link>
               <span>{percent(connections, total)}</span>
             </li>
           ))}

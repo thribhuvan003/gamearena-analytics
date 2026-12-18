@@ -4,7 +4,7 @@
 import Link from "next/link";
 import AutoRefresh from "@/components/AutoRefresh";
 import SignOutButton from "@/components/auth/SignOutButton";
-import ClientsTable, { clientRows } from "@/components/clients/ClientsTable";
+import ClientsTable, { ClientDetails, ClientOverview, clientRows } from "@/components/clients/ClientsTable";
 import SessionsChart from "@/components/clients/SessionsChart";
 import DateFilter from "@/components/DateFilter";
 import Freshness from "@/components/Freshness";
@@ -34,15 +34,18 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
   await requireDashboardAccess();   // before any database read
   const params = await searchParams;
   const range = readRange(params);
+  const unassigned = params.org === "none";
+  const selected = range.org !== null || unassigned;
   const internal = params.internal === "1" || range.org !== null;
   const badRange = range.from !== null && range.to !== null && range.from > range.to;
   const [days, organizations, clients, sessionDays, performance] = await Promise.all([
-    getSessionDataDays(), getOrganizations(), badRange ? null : getClients(range), badRange ? [] : getSessionDays(range, internal), badRange ? [] : getClientPerformance(range),
+    getSessionDataDays(), getOrganizations(), badRange ? null : getClients(range), badRange || unassigned ? [] : getSessionDays(range, internal), badRange || !selected ? [] : getClientPerformance(range),
   ]);
   const all = clients ? clientRows(clients.sessions, clients.connections, organizations, performance) : [];
-  const rows = all.filter((row) => internal || !row.internal);
+  const rows = all.filter((row) => (internal || !row.internal) && (!unassigned || row.org === null));
   const chartDays = everyDay(sessionDays).map((d) => ({ ...d, link: hrefString(range, { ...cohortView({ kind: "session", day: d.day, external: internal ? undefined : true }), host: "1" }) }));
   const toggle = { pathname: "/clients", query: { ...href(range).query, ...(params.internal === "1" ? {} : { internal: "1" }) } };
+  const back = { pathname: "/clients", query: { ...href({ ...range, org: null }).query, ...(params.internal === "1" ? { internal: "1" } : {}) } };
 
   return (
     <main>
@@ -51,25 +54,30 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
         <div>
           <PageNav current="/clients" range={range} />
           <h1>Clients</h1>
-          <p className="subtitle">{days.first && days.last ? `${formatDay(days.first)} – ${formatDay(days.last)} (UTC) · classified host sessions by start day` : "No classified host sessions yet"}. Users can&apos;t be tracked across sessions.</p>
+          <p className="subtitle">{days.first && days.last ? `Data coverage: ${formatDay(days.first)} – ${formatDay(days.last)} (UTC)` : "No classified host sessions yet"} · by host session start day</p>
+          {localPreview() && <p className="client-fixture">Development data · Organization names are fixtures</p>}
           <Freshness />
         </div>
         <div className="head-actions">
-          <DateFilter range={range} first={days.first} last={days.last} path="/clients" internal={params.internal === "1"} />
+          <DateFilter range={range} first={days.first} last={days.last} path="/clients" internal={params.internal === "1"} unassigned={unassigned} />
           {!localPreview() && <SignOutButton />}
         </div>
       </header>
+      {selected && <div className="client-selected"><Link className="client-toggle" href={back}>‹ All organizations</Link><h2>{rows[0]?.name ?? (unassigned ? "No organization" : organizations.find((org) => org.id === range.org)?.name ?? "Selected organization")}</h2></div>}
       {badRange ? <p className="empty">From date is later than To date. Choose a valid range.</p>
         : !rows.length ? <p className="empty">No sessions in this period.</p> : (
         <div className="summary-page">
-          {range.org === null && all.some((row) => row.internal) && <Link className="client-toggle" href={toggle}>{params.internal === "1" ? "Hide internal organizations" : `Show internal organizations (${all.length - rows.length})`}</Link>}
-          <ClientsTable rows={rows} range={range} />
-          <p className="note">Hours and median length use ended host sessions. Each performance metric shows the median of measured connection medians, measured count and share of classified connections. Under 30 FPS is the share of FPS-measured connections. Latency, jitter and bitrate use recorded values (units pending confirmation).</p>
+          {selected ? <ClientDetails row={rows[0]} range={range} /> : <>
+            {all.some((row) => row.internal) && <Link className="client-toggle" href={toggle}>{params.internal === "1" ? "Hide internal organizations" : `Show internal organizations (${all.length - rows.length})`}</Link>}
+            <ClientOverview rows={rows} range={range} internal={internal} />
+            <ClientsTable rows={rows} range={range} internal={internal} />
+          </>}
           {clients!.noStart > 0 && <p className="muted">{formatNumber(clients!.noStart)} sessions have no host session record and are not counted here.</p>}
-          <section className="card">
-            <h2>Sessions per day</h2>
+          {!unassigned && <section className="card panel">
+            <div className="panel-head"><h2>Sessions per day</h2></div>
             <SessionsChart days={chartDays} partial={partialDays(days)} />
-          </section>
+          </section>}
+          <p className="panel-sub">Completed host hours measure ended host runtime. Actual streaming hours remain unmeasured. Connections are classified connection records.</p>
         </div>
       )}
     </main>

@@ -8,7 +8,7 @@
 // sessions per organization against the raw host_sessions, every connection number against its list. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { AGENT_DIMS, AUTH_TYPES, closePool, CONNECTION, countCohort, countHostSessions, DERIVED_DATABASE, DURATIONS, END_REASONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getClientPerformance, getClients, getDataDays, getDayCounts, getDeviceCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getSessionDataDays, getSessionDays, getStats, getTypeDetail, GROUP_DIMS, GROUP_MIN, listCohort, listHostSessions, METRICS, OUTCOMES, PAGE_SIZE, STEPS, type ClientConnections, type ClientPerformance, type Cohort, type ErrorType, type Range, type SessionCohort, type StatsCohort } from "./queries.ts";
+import { AGENT_DIMS, AUTH_TYPES, closePool, CONNECTION, countCohort, countHostSessions, DERIVED_DATABASE, DURATIONS, END_REASONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getClientPerformance, getClients, getDataDays, getDayCounts, getDeviceCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getSessionDataDays, getSessionDays, getStats, getTypeDetail, GROUP_DIMS, GROUP_MIN, listCohort, listHostSessions, METRICS, OUTCOMES, PAGE_SIZE, STEPS, type ClientConnections, type ClientPerformance, type ClientSessions, type Cohort, type ErrorType, type Range, type SessionCohort, type StatsCohort } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 import { partialDays } from "../frontend/lib/weeks.ts";
 
@@ -298,6 +298,23 @@ async function verifyClientConnections(range: Range, cohort: SessionCohort, rows
   for (const type of ERROR_TYPES) await sameCount(range, { ...cohort, errors: type }, sum(rows.filter((one) => one.type === type).map((one) => one.connections)), `${name} ${type}`);
 }
 
+async function verifySessionHealth(range: Range, cohort: SessionCohort, row: ClientSessions, ids: string[], name: string) {
+  const { rows: connections } = await derived.query<{ session_id: string; has_errors: boolean }>(`
+    SELECT c.session_id::STRING AS session_id, c.has_errors FROM client_connection_summary c JOIN ${HOST_SESSIONS_TABLE} h ON h.id = c.session_id
+    WHERE ${HOST_DATE_FILTER} AND h.org_id IS NOT DISTINCT FROM $3::UUID`, [range.from, range.to, range.org]);
+  const observed = new Set(connections.map((c) => c.session_id)), affected = new Set(connections.filter((c) => c.has_errors).map((c) => c.session_id));
+  check(`${name} observed sessions`, row.observed, observed.size);
+  check(`${name} distinct affected sessions`, row.affected, affected.size);
+  const groups = {
+    affected: [...affected], observed: [...observed], without_errors: [...observed].filter((id) => !affected.has(id)), no_connections: ids.filter((id) => !observed.has(id)),
+  };
+  for (const [health, members] of Object.entries(groups)) {
+    const memberIds = new Set(members);
+    const n = connections.filter((c) => memberIds.has(c.session_id)).length;
+    await verifyHostList(range, { ...cohort, health: health as SessionCohort["health"] }, members, n, `${name} ${health}`);
+  }
+}
+
 async function verifyClients(range: Range) {   // /clients: sessions from raw, connection counts and performance by the same session cohort
   const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
   const { rows: expected } = await raw.query<{ org: string | null; id: string; seconds: number | null; day: string }>(`
@@ -315,7 +332,7 @@ async function verifyClients(range: Range) {   // /clients: sessions from raw, c
     check(`${name} not ended vs raw`, row.open, want.length - durations.length);
     check(`${name} hours vs raw`, row.hours?.toFixed(6) ?? null, durations.length ? (sum(durations) / 3600).toFixed(6) : null);
     check(`${name} median vs raw`, row.median?.toFixed(6) ?? null, medianOf(durations)?.toFixed(6) ?? null);
-    check(`${name} end reasons add up`, sum(row.ends), row.sessions);
+    check(`${name} completed session end reasons add up`, sum(row.ends), row.sessions - row.open);
     const at: Range = { ...range, org: row.org }, base = row.org ? {} : { none: true };
     const rows = clients.connections.filter((one) => one.org === row.org);
     const cohort = { kind: "session" as const, ...base };
@@ -323,7 +340,8 @@ async function verifyClients(range: Range) {   // /clients: sessions from raw, c
     await verifyHostList(at, cohort, ids, sum(rows.map((one) => one.connections)), name);
     check(`${name} open host list`, await countHostSessions(at, { ...cohort, open: true }), row.open);
     check(`${name} ended host list`, await countHostSessions(at, { ...cohort, open: false }), row.sessions - row.open);
-    for (const [i, end] of END_REASONS.entries()) check(`${name} ${end} host list`, await countHostSessions(at, { ...cohort, end }), row.ends[i]);
+    for (const [i, end] of END_REASONS.entries()) check(`${name} completed ${end} host list`, await countHostSessions(at, { ...cohort, end, open: false }), row.ends[i]);
+    await verifySessionHealth(at, cohort, row, ids, name);
     await verifyClientConnections(at, cohort, rows, performance.filter((p) => p.org === row.org), name);
   }
   console.log(`Clients: ${clients.sessions.map((row) => `${row.org?.slice(0, 8) ?? "none"} ${row.sessions} sessions`).join(", ")}`);

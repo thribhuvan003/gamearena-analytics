@@ -562,10 +562,12 @@ const INTERNAL = "EXISTS (SELECT 1 FROM organizations o WHERE o.org_id = x.org_i
 const LOW_FPS = FPS_BANDS[0][1];   // "under 30 fps": the first fps band of /stats
 export const AUTH_TYPES = ["regular", "external", "external_session", "share", "unknown"] as const;
 export type AuthType = (typeof AUTH_TYPES)[number];
+export const SESSION_HEALTH = ["affected", "observed", "without_errors", "no_connections"] as const;
+type SessionHealth = (typeof SESSION_HEALTH)[number];
 const AUTH_TYPE = "coalesce(c.auth_type, 'unknown')";
 
 // A /clients list: connections of the sessions in the range; none = without an organization, external = not of an internal one.
-export type SessionCohort = { kind: "session"; none?: boolean; external?: boolean; day?: string; end?: EndReason; open?: boolean; errors?: "any" | ErrorType; fps?: boolean; device?: string; auth?: AuthType; metric?: Metric; sessionId?: string };
+export type SessionCohort = { kind: "session"; none?: boolean; external?: boolean; day?: string; end?: EndReason; open?: boolean; errors?: "any" | ErrorType; fps?: boolean; device?: string; auth?: AuthType; metric?: Metric; health?: SessionHealth; sessionId?: string };
 
 function hostSessionWhere(cohort: SessionCohort, next: (value: unknown) => string): string {
   const parts = ["true"];
@@ -574,6 +576,12 @@ function hostSessionWhere(cohort: SessionCohort, next: (value: unknown) => strin
   if (cohort.day) parts.push(`(x.started_at AT TIME ZONE 'UTC')::DATE = ${next(cohort.day)}::DATE`);
   if (cohort.end) parts.push(`x.end_reason = ${next(cohort.end)}`);
   if (cohort.open !== undefined) parts.push(cohort.open ? "x.ended_at IS NULL" : "x.ended_at IS NOT NULL");
+  const observed = "EXISTS (SELECT 1 FROM client_connection_summary hc WHERE hc.session_id = x.session_id)";
+  const affected = "EXISTS (SELECT 1 FROM client_connection_summary hc WHERE hc.session_id = x.session_id AND hc.has_errors)";
+  if (cohort.health === "affected") parts.push(affected);
+  if (cohort.health === "observed" || cohort.health === "without_errors") parts.push(observed);
+  if (cohort.health === "without_errors") parts.push(`NOT ${affected}`);
+  if (cohort.health === "no_connections") parts.push(`NOT ${observed}`);
   if (cohort.sessionId) parts.push(`x.session_id = ${next(cohort.sessionId)}::UUID`);
   return parts.join(" AND ");
 }
@@ -595,16 +603,18 @@ export async function getOrganizations(): Promise<Organization[]> {   // Every o
 
 // Grain: organization (null = none). Sessions: denominator = sessions started in the range; hours and median = ended ones only.
 // Connections: every connection of those sessions, per device, error type and auth type.
-export type ClientSessions = { org: string | null; sessions: number; open: number; hours: number | null; median: number | null; ends: number[] };
+export type ClientSessions = { org: string | null; sessions: number; open: number; observed: number; affected: number; hours: number | null; median: number | null; ends: number[] };
 export type ClientConnections = { org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: number; errors: number };
 export async function getClients(range: Range): Promise<{ sessions: ClientSessions[]; connections: ClientConnections[]; noStart: number }> {
   const length = "extract(epoch FROM x.ended_at - x.started_at)";
-  const ends = END_REASONS.map((reason) => `count(*) FILTER (WHERE x.end_reason = '${reason}')`).join(", ");
+  const ends = END_REASONS.map((reason) => `count(*) FILTER (WHERE x.ended_at IS NOT NULL AND x.end_reason = '${reason}')`).join(", ");
   const [sessions, connections, [noStart]] = await Promise.all([
-    query<{ org: string | null; sessions: string; open: string; hours: number | null; median: number | null; ends: string[] }>(`
+    query<{ org: string | null; sessions: string; open: string; observed: string; affected: string; hours: number | null; median: number | null; ends: string[] }>(`
       SELECT x.org_id::STRING AS org, count(*) AS sessions, count(*) FILTER (WHERE x.ended_at IS NULL) AS open,
+             count(h.session_id) AS observed, count(*) FILTER (WHERE h.affected) AS affected,
              sum(${length})::FLOAT8 / 3600 AS hours, percentile_cont(0.5) WITHIN GROUP (ORDER BY ${length})::FLOAT8 AS median, ARRAY[${ends}] AS ends
-      FROM sessions x WHERE ${SESSIONS_IN_RANGE} GROUP BY 1`, args(range)),
+      FROM sessions x LEFT JOIN (SELECT session_id, bool_or(has_errors) AS affected FROM client_connection_summary GROUP BY session_id) h
+        ON h.session_id = x.session_id WHERE ${SESSIONS_IN_RANGE} GROUP BY 1`, args(range)),
     query<{ org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: string; errors: string }>(`
       SELECT x.org_id::STRING AS org, ${GROUP_COLUMNS.device} AS device, c.error_type AS type, ${AUTH_TYPE} AS auth,
              count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS errors
@@ -612,7 +622,7 @@ export async function getClients(range: Range): Promise<{ sessions: ClientSessio
     query<{ n: string }>("SELECT count(*) AS n FROM sessions WHERE started_at IS NULL"),
   ]);
   return {
-    sessions: sessions.map((row) => ({ ...row, sessions: Number(row.sessions), open: Number(row.open), ends: row.ends.map(Number) })),
+    sessions: sessions.map((row) => ({ ...row, sessions: Number(row.sessions), open: Number(row.open), observed: Number(row.observed), affected: Number(row.affected), ends: row.ends.map(Number) })),
     connections: connections.map((row) => ({ ...row, connections: Number(row.connections), errors: Number(row.errors) })),
     noStart: Number(noStart.n),
   };
