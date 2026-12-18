@@ -7,9 +7,9 @@ import CloseOnEscape from "./CloseOnEscape";
 import ConnectionView from "./ConnectionView";
 import Pager from "./Pager";
 import TypeDetail from "./TypeDetail";
-import { cohortTitle, formatNumber, formatSeconds, OUTCOME_LABELS, shortId } from "@/lib/format";
+import { cohortTitle, END_LABELS, formatClock, formatNumber, formatSeconds, OUTCOME_LABELS, shortId } from "@/lib/format";
 import { href, hrefString, isUuid, toCohort, type View } from "@/lib/links";
-import { countCohort, listCohort, PAGE_SIZE, type Range } from "@backend/queries";
+import { countCohort, countHostSessions, listCohort, listHostSessions, PAGE_SIZE, type Range, type SessionCohort } from "@backend/queries";
 
 export default async function Sheet({ range, view }: { range: Range; view: View }) {   // Picks what to show and frames it with title, back and close. Shown when the URL opens the sheet
   const part = view.conn ? connectionPart(range, view) : await listPart(range, view);
@@ -44,11 +44,13 @@ function connectionPart(range: Range, view: View): SheetPart {   // One connecti
 async function listPart(range: Range, view: View): Promise<SheetPart> {   // The count and one page of the connections behind a clicked number (same WHERE as the number)
   const cohort = toCohort(view);
   if (!cohort) return { title: "List", body: <p className="empty">Unknown list.</p> };
+  if (cohort.kind === "session" && view.host) return hostPart(range, view, cohort);
   const page = view.page ?? 0;
   const [total, rows] = await Promise.all([countCohort(range, cohort), listCohort(range, cohort, page)]);
 
   return {
     title: cohortTitle(cohort),
+    back: cohort.kind === "session" && cohort.sessionId ? href(range, { ...view, sid: undefined, page: view.hostPage, hostPage: undefined, host: "1" }) : undefined,
     body: (
       <div className="sheet-body">
         <div className="sheet-total">
@@ -64,6 +66,35 @@ async function listPart(range: Range, view: View): Promise<SheetPart> {   // The
                   <span className="row-main">
                     <span className="mono">{shortId(row.connection_id)}</span>
                     <small>{OUTCOME_LABELS[row.outcome]} · connected for {formatSeconds(row.seconds)}{Number(row.error_count) > 0 && ` · ${formatNumber(row.error_count)} ${row.error_count === "1" ? "error" : "errors"} logged`}</small>
+                  </span>
+                  <span className="chevron" aria-hidden="true">›</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Pager page={page} size={PAGE_SIZE} shown={rows.length} total={Number(total)} pageHref={(to) => href(range, { ...view, page: to })} />
+      </div>
+    ),
+  };
+}
+
+async function hostPart(range: Range, view: View, cohort: SessionCohort): Promise<SheetPart> {
+  const page = view.page ?? 0;
+  const [total, rows] = await Promise.all([countHostSessions(range, cohort), listHostSessions(range, cohort, page)]);
+  return {
+    title: cohortTitle(cohort).replace("Connections of ", "Host "),
+    body: (
+      <div className="sheet-body">
+        <div className="sheet-total"><strong>{formatNumber(total)}</strong><span>host sessions</span></div>
+        {rows.length === 0 ? <p className="empty">No host sessions match.</p> : (
+          <ul className="rows">
+            {rows.map((row) => (
+              <li key={row.session_id}>
+                <Link href={href(range, { ...view, host: undefined, sid: row.session_id, hostPage: view.page, page: undefined })} prefetch={false} scroll={false} className="row">
+                  <span className="row-main">
+                    <span className="mono">{shortId(row.session_id)}</span>
+                    <small>{formatClock(row.started_at)} · {row.ended_at === null ? "Not ended" : `${formatSeconds(row.seconds)} · ${END_LABELS[row.end_reason]}`} · {formatNumber(row.connections)} classified {row.connections === "1" ? "connection" : "connections"}</small>
                   </span>
                   <span className="chevron" aria-hidden="true">›</span>
                 </Link>

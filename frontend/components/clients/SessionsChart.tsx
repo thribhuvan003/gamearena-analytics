@@ -1,6 +1,6 @@
 "use client";
 // SessionsChart.tsx: sessions per UTC start day, as a curve. Opens on the latest 30 days with a scrollbar, partial days dashed;
-// clicking a day opens the connections of its sessions. Used by app/clients/page.tsx.
+// clicking a day opens its host sessions. Used by app/clients/page.tsx.
 
 import { useRouter } from "next/navigation";
 import { useMemo } from "react";

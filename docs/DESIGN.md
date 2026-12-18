@@ -172,15 +172,17 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 
 | Number | Grain and denominator | Opens |
 |---|---|---|
-| Sessions, not ended, end reasons | sessions started in the range (host started_at) | connections of those sessions |
-| Session hours, median length | ended sessions only: ended_at − started_at; not-ended ones are counted, never in hours | connections of those sessions |
+| Sessions, not ended, end reasons | sessions started in the range (host started_at) | host sessions, including those without classified connections |
+| Completed host hours, median length | ended sessions only: ended_at − started_at; unknown when no session ended | ended host sessions |
 | Connections, per session | connections of those sessions | that list |
 | % with errors, top error type | of those connections | connections with errors |
 | % under 30 fps | of those connections with fps readings | that list |
+| Typical FPS, latency, jitter, bitrate | median of each measured connection's median; measured count and share of all classified connections; unknown when none measured | connections with that metric |
 | Device mix | connections per device type | that device's list |
-| Sessions per day | sessions per UTC start day; same scroll and partial days as the other charts | that day's connections |
+| Auth type mix | connections per auth type, including unknown | that auth type's connections |
+| Sessions per day | sessions per UTC start day; same scroll and partial days as the other charts | that day's host sessions |
 
-Session numbers count sessions; their lists show those sessions' connections, and the list says so. Note on the page: users can't be tracked across sessions (clients send a new ID per session); data starts Oct 17.
+Session lists have a row per host session and open that session's classified connections. The date picker and displayed bounds use host session starts in the saved history. Users can't be tracked across sessions (clients send a new ID per session). Host runtime is known for ended sessions; active video streaming hours still need a telemetry definition. Latency, jitter and bitrate are displayed as recorded while units are confirmed.
 
 **Checks.** check.sql recounts `sessions` and `organizations` from the raw tables (0 mismatches). verify.ts: each connection number = its list; session numbers recounted from raw `host_sessions`. Local testing uses `database/dev_clients_fixture.sql` (local Docker only: made-up organization names on the local org ids).
 

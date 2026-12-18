@@ -11,10 +11,10 @@ import Freshness from "@/components/Freshness";
 import PageNav from "@/components/PageNav";
 import { requireDashboardAccess } from "@/lib/auth/access";
 import { localPreview } from "@/lib/auth/policy";
-import { formatNumber } from "@/lib/format";
+import { formatDay, formatNumber } from "@/lib/format";
 import { cohortView, href, hrefString, readRange } from "@/lib/links";
 import { partialDays } from "@/lib/weeks";
-import { getClients, getDataDays, getOrganizations, getSessionDays } from "@backend/queries";
+import { getClientPerformance, getClients, getSessionDataDays, getOrganizations, getSessionDays } from "@backend/queries";
 
 export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
 export const metadata = { title: "Clients" };   // The browser tab's title
@@ -36,12 +36,12 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
   const range = readRange(params);
   const internal = params.internal === "1" || range.org !== null;
   const badRange = range.from !== null && range.to !== null && range.from > range.to;
-  const [days, organizations, clients, sessionDays] = await Promise.all([
-    getDataDays(), getOrganizations(), badRange ? null : getClients(range), badRange ? [] : getSessionDays(range, internal),
+  const [days, organizations, clients, sessionDays, performance] = await Promise.all([
+    getSessionDataDays(), getOrganizations(), badRange ? null : getClients(range), badRange ? [] : getSessionDays(range, internal), badRange ? [] : getClientPerformance(range),
   ]);
-  const all = clients ? clientRows(clients.sessions, clients.connections, organizations) : [];
+  const all = clients ? clientRows(clients.sessions, clients.connections, organizations, performance) : [];
   const rows = all.filter((row) => internal || !row.internal);
-  const chartDays = everyDay(sessionDays).map((d) => ({ ...d, link: hrefString(range, cohortView({ kind: "session", day: d.day, external: internal ? undefined : true })) }));
+  const chartDays = everyDay(sessionDays).map((d) => ({ ...d, link: hrefString(range, { ...cohortView({ kind: "session", day: d.day, external: internal ? undefined : true }), host: "1" }) }));
   const toggle = { pathname: "/clients", query: { ...href(range).query, ...(params.internal === "1" ? {} : { internal: "1" }) } };
 
   return (
@@ -51,7 +51,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
         <div>
           <PageNav current="/clients" range={range} />
           <h1>Clients</h1>
-          <p className="subtitle">Users can&apos;t be tracked across sessions (clients send a new ID per session). Data starts Oct 17.</p>
+          <p className="subtitle">{days.first && days.last ? `${formatDay(days.first)} – ${formatDay(days.last)} (UTC) · classified host sessions by start day` : "No classified host sessions yet"}. Users can&apos;t be tracked across sessions.</p>
           <Freshness />
         </div>
         <div className="head-actions">
@@ -64,6 +64,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
         <div className="summary-page">
           {range.org === null && all.some((row) => row.internal) && <Link className="client-toggle" href={toggle}>{params.internal === "1" ? "Hide internal organizations" : `Show internal organizations (${all.length - rows.length})`}</Link>}
           <ClientsTable rows={rows} range={range} />
+          <p className="note">Hours and median length use ended host sessions. Each performance metric shows the median of measured connection medians, measured count and share of classified connections. Under 30 FPS is the share of FPS-measured connections. Latency, jitter and bitrate use recorded values (units pending confirmation).</p>
           {clients!.noStart > 0 && <p className="muted">{formatNumber(clients!.noStart)} sessions have no host session record and are not counted here.</p>}
           <section className="card">
             <h2>Sessions per day</h2>

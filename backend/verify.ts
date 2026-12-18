@@ -8,7 +8,7 @@
 // sessions per organization against the raw host_sessions, every connection number against its list. Exits 1 on any mismatch.
 
 import pg from "pg";
-import { AGENT_DIMS, closePool, CONNECTION, countCohort, DERIVED_DATABASE, DURATIONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getClients, getDataDays, getDayCounts, getDeviceCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getStats, getTypeDetail, GROUP_DIMS, GROUP_MIN, listCohort, METRICS, OUTCOMES, PAGE_SIZE, STEPS, type Cohort, type ErrorType, type Range, type StatsCohort } from "./queries.ts";
+import { AGENT_DIMS, AUTH_TYPES, closePool, CONNECTION, countCohort, countHostSessions, DERIVED_DATABASE, DURATIONS, END_REASONS, ERROR_TYPES, EVENTS_TABLE, getAgentErrors, getAgents, getClientPerformance, getClients, getDataDays, getDayCounts, getDeviceCounts, getDurations, getErrors, getFamilies, getGroups, getOverview, getSessionDataDays, getSessionDays, getStats, getTypeDetail, GROUP_DIMS, GROUP_MIN, listCohort, listHostSessions, METRICS, OUTCOMES, PAGE_SIZE, STEPS, type ClientConnections, type ClientPerformance, type Cohort, type ErrorType, type Range, type SessionCohort, type StatsCohort } from "./queries.ts";
 import { cohortView, href, readView, toCohort } from "../frontend/lib/links.ts";
 import { partialDays } from "../frontend/lib/weeks.ts";
 
@@ -17,6 +17,8 @@ const raw = new pg.Client({ ...CONNECTION, database: EVENTS_TABLE.split(".")[0] 
 const derived = new pg.Client({ ...CONNECTION, database: DERIVED_DATABASE });
 const SOURCE_TABLE = EVENTS_TABLE.split(".").slice(1).join(".");
 const HOST_SESSIONS_TABLE = process.env.ANALYTICS_HOST_SESSIONS_TABLE ?? "gamearena_source.public.host_sessions";
+const CONNECTIONS_TABLE = process.env.ANALYTICS_CONNECTIONS_TABLE ?? "gamearena_source.public.session_client_connections";
+const HOST_DATE_FILTER = "h.started_at IS NOT NULL AND ($1::DATE IS NULL OR h.started_at >= $1::DATE::TIMESTAMP AT TIME ZONE 'UTC') AND ($2::DATE IS NULL OR h.started_at < ($2::DATE + 1)::TIMESTAMP AT TIME ZONE 'UTC')";
 let failures = 0;
 let checks = 0;
 
@@ -235,26 +237,94 @@ async function verifyStats(range: Range, total: string) {   // /stats: each coun
   console.log(`Stats: ${coverage.withStats} of ${coverage.total} with stats; ${period.map((row) => `${row.metric} ${row.n}`).join(", ")}`);
 }
 
-async function verifyClients(range: Range) {   // /clients: sessions and not ended against raw host_sessions; each connection number equals its list
+async function verifyHostList(range: Range, cohort: SessionCohort, ids: string[], connections: number, label: string) {
+  const seen: string[] = [];
+  let listedConnections = 0;
+  const view = readView(href(range, { ...cohortView(cohort), host: "1" }).query);
+  check(`${label} host link`, view.host, "1");
+  check(`${label} host cohort`, JSON.stringify(toCohort(view)), JSON.stringify(cohort));
+  check(`${label} session count`, await countHostSessions(range, cohort), ids.length);
+  for (let page = 0; ; page++) {
+    const rows = await listHostSessions(range, cohort, page);
+    seen.push(...rows.map((row) => row.session_id));
+    listedConnections += rows.reduce((sum, row) => sum + Number(row.connections), 0);
+    if (page === 0) for (const row of [rows.find((one) => one.connections === "0"), rows.find((one) => Number(one.connections) > 0)]) {
+      if (row) await sameCount(range, { ...cohort, sessionId: row.session_id }, row.connections, `${label} single session`);
+    }
+    if (rows.length < PAGE_SIZE) break;
+  }
+  check(`${label} session rows`, seen.length, ids.length);
+  same(`${label} session IDs`, new Set(seen), new Set(ids));
+  check(`${label} connections in host list`, listedConnections, connections);
+}
+
+function medianOf(values: number[]): number | null {
+  values.sort((a, b) => a - b);
+  return values.length ? (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2 : null;
+}
+
+async function verifyClientPerformance(range: Range, cohort: SessionCohort, performance: ClientPerformance[], label: string) {
+  const { rows } = await derived.query<{ metric: string; median: number }>(`
+    SELECT s.metric, s.median FROM connection_stats s JOIN ${HOST_SESSIONS_TABLE} h ON h.id = s.session_id
+    WHERE ${HOST_DATE_FILTER} AND h.org_id IS NOT DISTINCT FROM $3::UUID`, [range.from, range.to, range.org]);
+  for (const metric of METRICS) {
+    const values = rows.filter((row) => row.metric === metric).map((row) => Number(row.median));
+    const p = performance.find((row) => row.metric === metric);
+    check(`${label} ${metric} measured`, p?.n ?? 0, values.length);
+    check(`${label} ${metric} typical`, p?.typical.toFixed(9) ?? null, medianOf(values)?.toFixed(9) ?? null);
+    await sameCount(range, { ...cohort, metric }, p?.n ?? 0, `${label} ${metric} coverage`);
+    if (metric === "fps") {
+      check(`${label} low fps`, p?.low_fps ?? 0, values.filter((value) => value < 30).length);
+      await sameCount(range, { ...cohort, fps: true }, p?.low_fps ?? 0, `${label} under 30 fps`);
+    }
+  }
+}
+
+async function verifyClientConnections(range: Range, cohort: SessionCohort, rows: ClientConnections[], performance: ClientPerformance[], name: string) {
   const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
-  const from = range.from && `${range.from}T00:00:00Z`, to = range.to && new Date(Date.parse(range.to) + 86_400_000).toISOString();
-  const { rows: expected } = await raw.query<{ org: string | null; sessions: string; open: string }>(`
-    SELECT org_id::STRING AS org, count(*) AS sessions, count(*) FILTER (WHERE ended_at IS NULL) AS open FROM ${HOST_SESSIONS_TABLE}
-    WHERE id = ANY($1::UUID[]) AND ($2::TIMESTAMPTZ IS NULL OR started_at >= $2) AND ($3::TIMESTAMPTZ IS NULL OR started_at < $3) GROUP BY 1`, [await classifiedSessions(null), from, to]);
-  const clients = await getClients(range);
-  check("clients: organizations vs raw", clients.sessions.length, expected.length);
+  await sameCount(range, cohort, sum(rows.map((one) => one.connections)), `${name} connections`);
+  await sameCount(range, { ...cohort, errors: "any" }, sum(rows.map((one) => one.errors)), `${name} with errors`);
+  await verifyClientPerformance(range, cohort, performance, name);
+  const { rows: auth } = await derived.query<{ auth: string; n: string }>(`
+    SELECT coalesce(r.auth_type::STRING, 'unknown') AS auth, count(*) AS n FROM client_connection_summary c
+    JOIN ${HOST_SESSIONS_TABLE} h ON h.id = c.session_id LEFT JOIN ${CONNECTIONS_TABLE} r ON r.id = c.connection_id
+    WHERE ${HOST_DATE_FILTER} AND h.org_id IS NOT DISTINCT FROM $3::UUID GROUP BY 1`, [range.from, range.to, range.org]);
+  for (const type of AUTH_TYPES) {
+    const n = sum(rows.filter((one) => one.auth === type).map((one) => one.connections));
+    check(`${name} ${type} vs raw`, n, auth.find((one) => one.auth === type)?.n ?? 0);
+    await sameCount(range, { ...cohort, auth: type }, n, `${name} ${type}`);
+  }
+  for (const device of new Set(rows.map((one) => one.device))) await sameCount(range, { ...cohort, device }, sum(rows.filter((one) => one.device === device).map((one) => one.connections)), `${name} ${device}`);
+  for (const type of ERROR_TYPES) await sameCount(range, { ...cohort, errors: type }, sum(rows.filter((one) => one.type === type).map((one) => one.connections)), `${name} ${type}`);
+}
+
+async function verifyClients(range: Range) {   // /clients: sessions from raw, connection counts and performance by the same session cohort
+  const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
+  const { rows: expected } = await raw.query<{ org: string | null; id: string; seconds: number | null; day: string }>(`
+    SELECT h.org_id::STRING AS org, h.id::STRING AS id, extract(epoch FROM h.ended_at - h.started_at)::FLOAT8 AS seconds, (h.started_at AT TIME ZONE 'UTC')::DATE::STRING AS day
+    FROM ${HOST_SESSIONS_TABLE} h JOIN ${DERIVED_DATABASE}.public.processed_sessions p ON p.session_id = h.id AND p.processed_at IS NOT NULL
+    WHERE ${HOST_DATE_FILTER} AND ($3::UUID IS NULL OR h.org_id = $3::UUID)`, [range.from, range.to, range.org]);
+  const [clients, performance, sessionDays] = await Promise.all([getClients(range), getClientPerformance(range), getSessionDays(range, true)]);
+  check("clients: organizations vs raw", clients.sessions.length, new Set(expected.map((row) => row.org)).size);
+  check("clients: daily sessions", sum(sessionDays.map((row) => row.sessions)), expected.length);
+  for (const day of sessionDays) check(`clients: ${day.day} sessions`, day.sessions, expected.filter((row) => row.day === day.day).length);
   for (const row of clients.sessions) {
-    const name = `clients ${row.org ?? "none"}`, want = expected.find((one) => one.org === row.org);
-    check(`${name} sessions vs raw`, row.sessions, want?.sessions ?? 0);
-    check(`${name} not ended vs raw`, row.open, want?.open ?? 0);
+    const name = `clients ${row.org ?? "none"}`, want = expected.filter((one) => one.org === row.org);
+    const durations = want.flatMap((one) => one.seconds === null ? [] : [one.seconds]);
+    check(`${name} sessions vs raw`, row.sessions, want.length);
+    check(`${name} not ended vs raw`, row.open, want.length - durations.length);
+    check(`${name} hours vs raw`, row.hours?.toFixed(6) ?? null, durations.length ? (sum(durations) / 3600).toFixed(6) : null);
+    check(`${name} median vs raw`, row.median?.toFixed(6) ?? null, medianOf(durations)?.toFixed(6) ?? null);
     check(`${name} end reasons add up`, sum(row.ends), row.sessions);
     const at: Range = { ...range, org: row.org }, base = row.org ? {} : { none: true };
     const rows = clients.connections.filter((one) => one.org === row.org);
-    await sameCount(at, { kind: "session", ...base }, sum(rows.map((one) => one.connections)), `${name} connections`);
-    await sameCount(at, { kind: "session", ...base, errors: "any" }, sum(rows.map((one) => one.errors)), `${name} with errors`);
-    await sameCount(at, { kind: "session", ...base, fps: true }, sum(rows.map((one) => one.low_fps)), `${name} under 30 fps`);
-    for (const device of new Set(rows.map((one) => one.device))) await sameCount(at, { kind: "session", ...base, device }, sum(rows.filter((one) => one.device === device).map((one) => one.connections)), `${name} ${device}`);
-    for (const type of ERROR_TYPES) await sameCount(at, { kind: "session", ...base, errors: type }, sum(rows.filter((one) => one.type === type).map((one) => one.connections)), `${name} ${type}`);
+    const cohort = { kind: "session" as const, ...base };
+    const ids = want.map((one) => one.id);
+    await verifyHostList(at, cohort, ids, sum(rows.map((one) => one.connections)), name);
+    check(`${name} open host list`, await countHostSessions(at, { ...cohort, open: true }), row.open);
+    check(`${name} ended host list`, await countHostSessions(at, { ...cohort, open: false }), row.sessions - row.open);
+    for (const [i, end] of END_REASONS.entries()) check(`${name} ${end} host list`, await countHostSessions(at, { ...cohort, end }), row.ends[i]);
+    await verifyClientConnections(at, cohort, rows, performance.filter((p) => p.org === row.org), name);
   }
   console.log(`Clients: ${clients.sessions.map((row) => `${row.org?.slice(0, 8) ?? "none"} ${row.sessions} sessions`).join(", ")}`);
 }
@@ -266,11 +336,19 @@ async function main() {   // Runs the checks for all data, its last ten days and
   const ranges: Range[] = [{ from: null, to: null, org: null }, { from: "2030-01-01", to: "2030-01-02", org: null }];
   if (last) ranges.splice(1, 0, { from: new Date(Date.parse(last) - 9 * 86_400_000).toISOString().slice(0, 10), to: last, org: null });
   for (const range of ranges) {
+    await verifyClients(range);
+    await verifyRange(range);
+  }
+  const { rows: [largest] } = await derived.query<{ org: string }>("SELECT org_id::STRING AS org FROM sessions WHERE org_id IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 1");
+  if (largest) {
+    const range = { from: null, to: null, org: largest.org };
     await verifyRange(range);
     await verifyClients(range);
   }
-  const { rows: [largest] } = await derived.query<{ org: string }>("SELECT org_id::STRING AS org FROM sessions WHERE org_id IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 1");
-  if (largest) await verifyRange({ from: null, to: null, org: largest.org });
+  const { rows: [bounds] } = await raw.query<{ first: string | null; last: string | null }>(`SELECT min(h.started_at AT TIME ZONE 'UTC')::DATE::STRING AS first, max(h.started_at AT TIME ZONE 'UTC')::DATE::STRING AS last FROM ${HOST_SESSIONS_TABLE} h JOIN ${DERIVED_DATABASE}.public.processed_sessions p ON p.session_id = h.id AND p.processed_at IS NOT NULL`);
+  const sessionBounds = await getSessionDataDays();
+  check("session bounds first", sessionBounds.first, bounds.first);
+  check("session bounds last", sessionBounds.last, bounds.last);
   await raw.end();
   await derived.end();
   await closePool();
