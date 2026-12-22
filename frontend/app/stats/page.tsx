@@ -25,7 +25,7 @@ const mondayOf = (day: string) => new Date(Date.parse(day) - ((new Date(day).get
 export default async function StatsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   await requireDashboardAccess();   // before any database read
   const chosen = readRange(await searchParams);
-  const [steady, days] = await Promise.all([chosen.from || chosen.to ? null : getSteadyRange(), getDataDays()]);
+  const [steady, days] = await Promise.all([chosen.from || chosen.to ? null : getSteadyRange(chosen.org), getDataDays()]);
   const range = steady ? { from: steady.from, to: null, org: chosen.org } : chosen;   // open-ended: always up to the newest data
   const badRange = isReversed(range);
   const partial = partialDays(days);

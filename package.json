@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "predev": "node --experimental-strip-types --no-warnings frontend/scripts/start-database.ts",
+    "predev": "node --experimental-strip-types --no-warnings --env-file-if-exists=frontend/.env.local frontend/scripts/start-database.ts",
     "dev": "next dev frontend -H 127.0.0.1",
     "build": "next build frontend",
     "start": "next start frontend -H 127.0.0.1",

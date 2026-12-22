@@ -475,19 +475,19 @@ const TABLE_MISSING = ["3D000", "42P01"];   // the database or table is not made
 
 // The default range of /stats: the latest unbroken run of UTC start days on which every metric has DAY_MIN+ connections measuring it.
 // Grain: start day, over all data. Null when no day qualifies.
-export async function getSteadyRange(): Promise<Range | null> {
+export async function getSteadyRange(org: string | null = null): Promise<Range | null> {   // org: the run of that organization's data
   try {
     const rows = await query<{ day: string }>(`
       SELECT day::STRING AS day FROM (
         SELECT ${START_DAY} AS day, s.metric, count(*) AS n FROM ${MEASURED} GROUP BY 1, 2
-      ) GROUP BY day HAVING count(*) FILTER (WHERE n >= ${DAY_MIN}) = ${METRICS.length} ORDER BY day DESC`, [null, null, null]);
+      ) GROUP BY day HAVING count(*) FILTER (WHERE n >= ${DAY_MIN}) = ${METRICS.length} ORDER BY day DESC`, [null, null, org]);
     if (!rows.length) return null;
     let from = rows[0].day;
     for (const { day } of rows.slice(1)) {
       if (Date.parse(from) - Date.parse(day) !== 86_400_000) break;
       from = day;
     }
-    return { from, to: rows[0].day, org: null };
+    return { from, to: rows[0].day, org };
   } catch (error) {
     if (TABLE_MISSING.includes((error as { code?: string }).code ?? "")) return null;
     throw error;
