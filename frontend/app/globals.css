@@ -17,6 +17,7 @@
   --blue: #4a6c99;
   --accent: #547fa5;
   --radius: 20px;
+  --nav-width: 200px;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", "Segoe UI", system-ui, sans-serif;
   --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 }
@@ -52,10 +53,18 @@ h1 { font-size: 48px; font-weight: 700; letter-spacing: -0.035em; margin: 0; }
 .sign-out:hover { background: var(--surface-2); color: var(--text); }
 
 /* The nav row between the pages */
-.page-nav { display: flex; gap: 6px; margin-bottom: 14px; font-size: 14px; font-weight: 600; }
-.page-nav a, .page-nav span { padding: 6px 14px; border-radius: 980px; color: var(--text-2); }
+/* The page menu: a fixed column on the left; a row above the title on narrow screens. Below the side sheet (z-index 10). */
+.page-nav { position: fixed; inset: 0 auto 0 0; z-index: 5; width: var(--nav-width); display: flex; flex-direction: column; gap: 4px; padding: 32px 14px; background: var(--surface); border-right: 1px solid var(--line); font-size: 14px; font-weight: 600; }
+.page-nav strong { padding: 0 12px 20px; font-size: 16px; color: var(--text); }
+.page-nav a, .page-nav span { padding: 10px 12px; border-radius: 10px; color: var(--text-2); }
 .page-nav a:hover { background: var(--surface-3); color: var(--text); }
-.page-nav [aria-current="page"] { background: var(--text); color: #fff; }
+.page-nav [aria-current="page"] { background: var(--surface-3); color: var(--text); box-shadow: inset 3px 0 0 var(--blue); }
+body:has(.page-nav) { padding-left: var(--nav-width); }
+@media (max-width: 900px) {
+  .page-nav { position: static; flex-direction: row; flex-wrap: wrap; width: auto; margin-bottom: 14px; padding: 0; border: 0; background: none; }
+  .page-nav strong { display: none; }
+  body:has(.page-nav) { padding-left: 0; }
+}
 
 /* Summary page (/summary) */
 .summary-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
@@ -309,7 +318,7 @@ a.row:hover { background: var(--surface-2); }
 
 /* /clients */
 .client-fixture { font-size: 12px; color: var(--text-2); margin: 8px 0 0; }
-.client-overview-grid, .client-usage-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+.client-overview-grid, .client-usage-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px; }
 .client-usage-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .client-stat { display: flex; flex-direction: column; gap: 8px; padding: 20px; min-width: 0; font-size: 14px; color: var(--text-2); }
 .client-stat:hover { border-color: var(--accent); }
@@ -317,7 +326,6 @@ a.row:hover { background: var(--surface-2); }
 .client-stat small { font-size: 12px; line-height: 1.4; }
 .client-coverage { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 12px 0 0; font-size: 13px; color: var(--text-2); }
 .client-coverage a { color: var(--blue); }
-.client-card { padding: 24px 28px; }
 .client-table-scroll { overflow-x: auto; }
 .clients td:last-child { width: auto; }
 .clients th, .clients td { padding: 14px 12px; vertical-align: middle; text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -349,6 +357,6 @@ a.row:hover { background: var(--surface-2); }
 .client-performance { display: grid; align-content: start; gap: 10px; padding: 16px 0; border-top: 1px solid var(--line); font-size: 14px; color: var(--text-2); }
 .client-performance strong { display: block; font-size: 30px; color: var(--text); font-variant-numeric: tabular-nums; }
 .client-performance small, .client-small { display: block; font-size: 12px; color: var(--text-2); margin-top: 6px; }
-@media (max-width: 1200px) { .client-overview-grid, .client-usage-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .client-detail .donut { grid-template-columns: 1fr; } }
-@media (max-width: 900px) { .client-detail-grid { grid-template-columns: 1fr; } .client-performance-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 1400px) { .client-overview-grid, .client-usage-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .client-detail .donut { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .client-detail-grid { grid-template-columns: 1fr; } .client-performance-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .client-overview-grid, .client-usage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .client-card, .client-detail .panel { padding: 20px 16px; } .client-stat { padding: 14px; } }

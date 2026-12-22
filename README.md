@@ -38,7 +38,7 @@ Dashboard: http://127.0.0.1:3000. Sign-in is off locally; see [docs/authenticati
 
 | Command | Description |
 | --- | --- |
-| `just setup` | Create the derived database and tables (safe to run again) |
+| `just setup` | Create the derived database and tables (safe to run again; `run`, `live` and `dev` run it first) |
 | `just run` | Process the ready sessions once |
 | `just live` | Run the pipeline continuously, a round every 5 minutes |
 | `just full` | Check every session against its saved result and process the changed ones |
@@ -81,11 +81,12 @@ Derived tables (`gamearena_derived`, defined in `database/setup.sql`):
 
 ## Pipeline
 
-1. Find the sessions that are ready: 10 minutes after `session_ended`, or after 2 hours without events. New sessions, changed sessions and sessions processed with an older `RULES_VERSION` are ready.
-2. Split them into batches of up to 200. Pick up each batch before processing it: one statement sets `round_id` and `picked_up_at` in `processed_sessions`, so another pipeline skips those sessions.
-3. Read their events and user agents, and classify each client connection.
-4. Save in one transaction: replace the sessions' rows and set `processed_at`, only for sessions this round still has.
-5. After the last batch, record the round as `ok` or `failed` in `pipeline_rounds`.
+1. Copy the organizations, and fill in saved sessions whose host session ended since (or that have no `sessions` row yet).
+2. Find the sessions that are ready: 10 minutes after `session_ended`, or after 2 hours without events. New sessions, changed sessions and sessions processed with an older `RULES_VERSION` are ready.
+3. Split them into batches of up to 200. Pick up each batch before processing it: one statement sets `round_id` and `picked_up_at` in `processed_sessions`, so another pipeline skips those sessions.
+4. Read their events, stats, user agents and host sessions, and classify each client connection.
+5. Save in one transaction: replace the sessions' rows and set `processed_at`, only for sessions this round still has.
+6. After the last batch, record the round as `ok` or `failed` in `pipeline_rounds`.
 
 A transaction the database asks to retry is tried up to 5 times. If a batch fails, its sessions are given back when the database can still be reached; if not, another pipeline takes them over after the timeout below. Ctrl+C or `docker stop` marks the round `failed`. A round still `running` has no finish recorded: it is running, or its process was killed or lost the database.
 

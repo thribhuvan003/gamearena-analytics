@@ -8,7 +8,8 @@ const PAGES = [{ href: "/", title: "Connections" }, { href: "/summary", title: "
 export default function PageNav({ current, range }: { current: string; range: Range }) {
   const query = { ...(range.from && { from: range.from }), ...(range.to && { to: range.to }), ...(range.org && { org: range.org }) };
   return (
-    <nav className="page-nav">
+    <nav className="page-nav" aria-label="Pages">
+      <strong>GameArena</strong>
       {PAGES.map((page) => page.href === current
         ? <span key={page.href} aria-current="page">{page.title}</span>
         : <Link key={page.href} href={{ pathname: page.href, query }}>{page.title}</Link>)}

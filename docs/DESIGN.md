@@ -1,6 +1,6 @@
 # GameArena analytics: design
 
-Raw telemetry → Python pipeline (every 5 min) → 5 derived tables → dashboard.
+Raw telemetry → Python pipeline (every 5 min) → 7 derived tables → dashboard.
 The pipeline only reads the raw tables. It writes only to `gamearena_derived`.
 
 ```mermaid
@@ -9,6 +9,8 @@ flowchart LR
         E[(session_telemetry_events)]
         S[(session_telemetry_stats)]
         U[(session_client_connections)]
+        H[(host_sessions)]
+        O[(third_party_organization)]
     end
     subgraph pipeline["pipeline/"]
         R[read.py] --> C[classify.py + rules.py] --> W[store.py]
@@ -19,10 +21,12 @@ flowchart LR
         ST[(connection_stats)]
         PS[(processed_sessions)]
         PR[(pipeline_rounds)]
+        SE[(sessions)]
+        OR[(organizations)]
     end
-    E & S & U --> R
-    W --> CS & CE & ST & PS & PR
-    derived --> Q[backend/queries.ts] --> D["/ · /summary · /stats"]
+    E & S & U & H & O --> R
+    W --> CS & CE & ST & PS & PR & SE & OR
+    derived --> Q[backend/queries.ts] --> D["/ · /summary · /stats · /clients"]
 ```
 
 ## What one session becomes
@@ -40,6 +44,7 @@ flowchart TD
     A --> R2["n rows in client_events<br/>errors · warnings · activity (info is skipped)"]
     A --> R3["up to 4 rows in connection_stats<br/>fps · latency · jitter · bitrate"]
     S --> P["1 row in processed_sessions<br/>what was seen · rules version · which round"]
+    S --> SS["1 row in sessions<br/>organization · start · end · end reason (from host_sessions)"]
 ```
 
 ## One round (every 5 min)
@@ -50,16 +55,18 @@ sequenceDiagram
     participant RAW as raw tables
     participant DB as gamearena_derived
     M->>DB: pipeline_rounds: new row, status running
+    M->>DB: store.refresh_from_hosts: copy organizations; fill in sessions that ended since, or have no row
     M->>RAW: read.find_ready_sessions (finished, or changed since saved)
     loop each batch of 200 sessions
         M->>DB: store.pick_sessions: claim them in processed_sessions
-        M->>RAW: read events, stats and user agents of the batch
+        M->>RAW: read events, stats, user agents and host sessions of the batch
         M->>M: classify.classify_session + classify.summarize_stats
-        M->>DB: one transaction: delete the batch's old rows, insert new rows in 4 tables
+        M->>DB: one transaction: delete the batch's old rows, insert new rows in 5 tables
     end
     M->>DB: pipeline_rounds: status ok (or failed with the error)
 ```
 
+- **Before the first round** `read.check_tables` stops with one plain line if a raw table is missing (fix its `ANALYTICS_*_TABLE` setting) or a derived table is missing or out of date (run `just setup`). `just run`, `just live` and `just dev` run `just setup` first.
 - **Finished** means 10 min after `session_ended`, or 2 h with no events.
 - **Changed** means a different event count, last event time, stats rows or rules version from what `processed_sessions` recorded. Such a session is done again from scratch.
 - **The claim** means two pipelines never do the same session. A failed batch rolls back, its old rows stay, and it is given back for the next round.
@@ -82,18 +89,19 @@ Stats rows with no `connection_id`, and rows reported by the host, are never rea
 | File | What it does |
 |---|---|
 | `pipeline/rules.py` | **All rules:** `RULES` (event → kind, family, category), `ERROR_TYPES` (priority), `SHORT_CONNECTION_SECONDS = 2`, `RULES_VERSION` |
-| `pipeline/classify.py` | Applies the rules: connection lifecycle, `decide_outcome`, `summarize_stats` |
+| `pipeline/classify.py` | Applies the rules: connection lifecycle, `decide_outcome`, `summarize_stats`, `end_reason_of`, `session_row` |
 | `pipeline/useragent.py` | User agent → device, OS, browser |
-| `pipeline/read.py` | All SQL that reads the raw tables |
-| `pipeline/store.py` | All SQL that writes: claim, replace, record the round |
+| `pipeline/read.py` | All SQL that reads the raw tables; `check_tables` |
+| `pipeline/store.py` | All SQL that writes: claim, replace, record the round, `refresh_from_hosts` |
 | `pipeline/__main__.py` | Runs rounds and batches, retries, `run` / `status` / `check` |
 | `pipeline/config.py` | Settings (`ANALYTICS_*`): table names, batch size, timings |
-| `database/setup.sql` | Creates the 5 derived tables |
+| `database/setup.sql` | Creates the derived tables (create or add column only; safe to run again) |
 | `database/upgrade_from_v15.sql` | Upgrades a database of the version before in place, keeping its history (docs/deployment.md) |
 | `database/check.sql` | Recounts connections, events and sessions from raw in plain SQL; must find 0 mismatches |
 | `database/check_stats.sql` | Recounts `connection_stats` from raw, about 3,000 raw rows at a time |
 | `backend/queries.ts` | Every dashboard query |
-| `backend/verify.ts` | Checks that every dashboard number equals the list it opens |
+| `backend/verify.ts` | Checks that every dashboard number equals the list it opens, and recounts from raw telemetry |
+| `database/dev_clients_fixture.sql` | Local Docker only: made-up organization names for the local org ids |
 
 ## Tables (`database/setup.sql`)
 
