@@ -38,7 +38,7 @@ Dashboard: http://127.0.0.1:3000. Sign-in is off locally; see [docs/authenticati
 
 | Command | Description |
 | --- | --- |
-| `just setup` | Create the derived database and tables (safe to run again; `run`, `live` and `dev` run it first) |
+| `just setup` | Create the derived database and tables, local Docker only (safe to run again; `dev` runs it first) |
 | `just run` | Process the ready sessions once |
 | `just live` | Run the pipeline continuously, a round every 5 minutes |
 | `just full` | Check every session against its saved result and process the changed ones |

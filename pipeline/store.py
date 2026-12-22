@@ -180,7 +180,7 @@ SESSION_COLUMNS = {
     "org_id": "UUID",
     "started_at": "TIMESTAMPTZ",
     "ended_at": "TIMESTAMPTZ",
-    "end_reason": "TEXT",
+    "host_end_reason": "TEXT",
 }
 
 STATS_COLUMNS = {
@@ -240,6 +240,18 @@ def save_sessions(conn, batch, client_events, outcomes, stats, sessions, round_i
 # Copy the organizations. Add the missing sessions rows of saved sessions (and fill their connections'
 # auth_type), and update those whose host session ended (or appeared) since. The caller commits.
 # Returns how many sessions rows changed.
+# Renames sessions.end_reason to host_end_reason in a database made before; keeps every row.
+# Run by just setup, because CockroachDB allows no ALTER TABLE inside a DO block of setup.sql.
+def rename_old_columns(conn):
+    old = conn.execute(
+        "SELECT 1 FROM information_schema.columns WHERE table_catalog = current_database()"
+        " AND table_name = 'sessions' AND column_name = 'end_reason'"
+    ).fetchone()
+    if old:
+        conn.execute("ALTER TABLE sessions RENAME COLUMN end_reason TO host_end_reason")
+    conn.commit()
+
+
 def refresh_from_hosts(conn):
     conn.execute(ORGANIZATIONS_SQL, {"internal": config.INTERNAL_ORGS})
     saved = conn.execute(SESSIONS_TO_REFRESH_SQL).fetchall()

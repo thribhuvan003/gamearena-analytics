@@ -350,7 +350,7 @@ SELECT
           AND (x.org_id IS DISTINCT FROM h.org_id
             OR x.started_at IS DISTINCT FROM h.started_at
             OR x.ended_at IS DISTINCT FROM h.ended_at
-            OR x.end_reason <> CASE
+            OR x.host_end_reason <> CASE
             WHEN h.end_reason = 'Device deleted' THEN 'device_deleted'
             WHEN h.end_reason = 'Not in use' THEN 'not_in_use'
             WHEN h.end_reason = 'Ended by user' THEN 'ended_by_user'

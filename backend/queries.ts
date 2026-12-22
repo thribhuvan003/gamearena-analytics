@@ -545,7 +545,7 @@ export async function getStats(range: Range, partial: string[]): Promise<Stats |
 
 // ---------- /clients: organizations ----------
 
-// sessions.end_reason (pipeline/rules.py END_REASONS, then manual and unknown).
+// sessions.host_end_reason (pipeline/rules.py END_REASONS, then manual and unknown).
 export const END_REASONS = ["device_deleted", "not_in_use", "ended_by_user", "manual", "unknown"] as const;
 export type EndReason = (typeof END_REASONS)[number];
 export type Organization = { id: string; name: string; internal: boolean; deleted: boolean };
@@ -555,6 +555,9 @@ export type Organization = { id: string; name: string; internal: boolean; delete
 const SESSIONS_IN_RANGE = `x.started_at IS NOT NULL AND ${IN_DAYS("x.started_at")} AND ($3::UUID IS NULL OR x.org_id = $3::UUID)`;
 // Every connection of those sessions (alias c), whenever it started.
 const SESSION_CONNS = `client_connection_summary c JOIN sessions x ON x.session_id = c.session_id AND ${SESSIONS_IN_RANGE}`;
+// Recorded connection time of one connection; only connections with a connect and a later disconnect have one.
+const TIMED = "c.disconnected_at > c.connected_at";
+const CONNECTED = "extract(epoch FROM c.disconnected_at - c.connected_at)";
 const INTERNAL = "EXISTS (SELECT 1 FROM organizations o WHERE o.org_id = x.org_id AND o.internal)";
 const LOW_FPS = FPS_BANDS[0][1];   // "under 30 fps": the first fps band of /stats
 export const AUTH_TYPES = ["regular", "external", "external_session", "share", "unknown"] as const;
@@ -572,7 +575,7 @@ function hostSessionWhere(cohort: SessionCohort, next: (value: unknown) => strin
   if (cohort.none) parts.push("x.org_id IS NULL");
   if (cohort.external) parts.push(`NOT ${INTERNAL}`);
   if (cohort.day) parts.push(`(x.started_at AT TIME ZONE 'UTC')::DATE = ${next(cohort.day)}::DATE`);
-  if (cohort.end) parts.push(`x.end_reason = ${next(cohort.end)}`);
+  if (cohort.end) parts.push(`x.host_end_reason = ${next(cohort.end)}`);
   if (cohort.open !== undefined) parts.push(cohort.open ? "x.ended_at IS NULL" : "x.ended_at IS NOT NULL");
   const withConnections = "EXISTS (SELECT 1 FROM client_connection_summary hc WHERE hc.session_id = x.session_id)";
   const withErrors = "EXISTS (SELECT 1 FROM client_connection_summary hc WHERE hc.session_id = x.session_id AND hc.has_errors)";
@@ -602,10 +605,11 @@ export async function getOrganizations(): Promise<Organization[]> {   // Every o
 // Grain: organization (null = none). Sessions: denominator = sessions started in the range; hours and median = ended ones only.
 // Connections: every connection of those sessions, per device, error type and auth type.
 export type ClientSessions = { org: string | null; sessions: number; open: number; observed: number; affected: number; hours: number | null; median: number | null; ends: number[] };
-export type ClientConnections = { org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: number; errors: number };
+// seconds: recorded connection time, first connect to last disconnect, of the `timed` connections that have both.
+export type ClientConnections = { org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: number; errors: number; seconds: number; timed: number };
 export async function getClients(range: Range): Promise<{ sessions: ClientSessions[]; connections: ClientConnections[]; noStart: number }> {
   const length = "extract(epoch FROM x.ended_at - x.started_at)";
-  const ends = END_REASONS.map((reason) => `count(*) FILTER (WHERE x.ended_at IS NOT NULL AND x.end_reason = '${reason}')`).join(", ");
+  const ends = END_REASONS.map((reason) => `count(*) FILTER (WHERE x.ended_at IS NOT NULL AND x.host_end_reason = '${reason}')`).join(", ");
   const [sessions, connections, [noStart]] = await Promise.all([
     query<{ org: string | null; sessions: string; open: string; observed: string; affected: string; hours: number | null; median: number | null; ends: string[] }>(`
       SELECT x.org_id::STRING AS org, count(*) AS sessions, count(*) FILTER (WHERE x.ended_at IS NULL) AS open,
@@ -613,15 +617,16 @@ export async function getClients(range: Range): Promise<{ sessions: ClientSessio
              sum(${length})::FLOAT8 / 3600 AS hours, percentile_cont(0.5) WITHIN GROUP (ORDER BY ${length})::FLOAT8 AS median, ARRAY[${ends}] AS ends
       FROM sessions x LEFT JOIN (SELECT session_id, bool_or(has_errors) AS with_errors FROM client_connection_summary GROUP BY session_id) h
         ON h.session_id = x.session_id WHERE ${SESSIONS_IN_RANGE} GROUP BY 1`, args(range)),
-    query<{ org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: string; errors: string }>(`
+    query<{ org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: string; errors: string; seconds: number; timed: string }>(`
       SELECT x.org_id::STRING AS org, ${GROUP_COLUMNS.device} AS device, c.error_type AS type, ${AUTH_TYPE} AS auth,
-             count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS errors
+             count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS errors,
+             coalesce(sum(${CONNECTED}) FILTER (WHERE ${TIMED}), 0)::FLOAT8 AS seconds, count(*) FILTER (WHERE ${TIMED}) AS timed
       FROM ${SESSION_CONNS} GROUP BY 1, 2, 3, 4`, args(range)),
     query<{ n: string }>("SELECT count(*) AS n FROM sessions WHERE started_at IS NULL"),
   ]);
   return {
     sessions: sessions.map((row) => ({ ...row, sessions: Number(row.sessions), open: Number(row.open), observed: Number(row.observed), affected: Number(row.affected), ends: row.ends.map(Number) })),
-    connections: connections.map((row) => ({ ...row, connections: Number(row.connections), errors: Number(row.errors) })),
+    connections: connections.map((row) => ({ ...row, connections: Number(row.connections), errors: Number(row.errors), timed: Number(row.timed) })),
     noStart: Number(noStart.n),
   };
 }
@@ -650,9 +655,9 @@ export async function countHostSessions(range: Range, cohort: SessionCohort): Pr
 export async function listHostSessions(range: Range, cohort: SessionCohort, page: number) {
   const params: unknown[] = args(range);
   const where = hostSessionWhere(cohort, (value) => { params.push(value); return `$${params.length}`; });
-  return query<{ session_id: string; started_at: Date; ended_at: Date | null; seconds: number | null; end_reason: EndReason; connections: string }>(`
+  return query<{ session_id: string; started_at: Date; ended_at: Date | null; seconds: number | null; host_end_reason: EndReason; connections: string }>(`
     SELECT x.session_id::STRING AS session_id, x.started_at, x.ended_at,
-           extract(epoch FROM x.ended_at - x.started_at)::FLOAT8 AS seconds, x.end_reason,
+           extract(epoch FROM x.ended_at - x.started_at)::FLOAT8 AS seconds, x.host_end_reason,
            (SELECT count(*) FROM client_connection_summary c WHERE c.session_id = x.session_id) AS connections
     FROM sessions x WHERE ${SESSIONS_IN_RANGE} AND ${where}
     ORDER BY x.started_at DESC, x.session_id LIMIT ${PAGE_SIZE} OFFSET $${params.length + 1}`, [...params, page * PAGE_SIZE]);

@@ -260,5 +260,5 @@ def session_row(session_id, host):
         "org_id": host.get("org_id"),
         "started_at": host.get("started_at"),
         "ended_at": host.get("ended_at"),
-        "end_reason": end_reason_of(host.get("end_reason")),
+        "host_end_reason": end_reason_of(host.get("end_reason")),
     }

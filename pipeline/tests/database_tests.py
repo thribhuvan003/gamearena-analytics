@@ -530,7 +530,7 @@ class PipelineOnADatabase(unittest.TestCase):
         rows = sessions_rows()
         self.assertEqual(
             [
-                (rows[s]["org_id"], rows[s]["end_reason"])
+                (rows[s]["org_id"], rows[s]["host_end_reason"])
                 for s in (with_org, internal, without_org, still_open, no_host)
             ],
             [
@@ -563,7 +563,7 @@ class PipelineOnADatabase(unittest.TestCase):
         self.assertEqual(run_round(), 0)
         row = sessions_rows()[session]
         self.assertIsNotNone(row["ended_at"])
-        self.assertEqual(row["end_reason"], "device_deleted")
+        self.assertEqual(row["host_end_reason"], "device_deleted")
         self.assert_check_sql_finds_nothing()
 
         # Saved by older rules, raw events expired since: the round still gives it its row and auth type.
@@ -572,7 +572,7 @@ class PipelineOnADatabase(unittest.TestCase):
             "UPDATE client_connection_summary SET auth_type = NULL WHERE true"
         )
         self.assertEqual(run_round(), 0)
-        self.assertEqual(sessions_rows()[session]["end_reason"], "device_deleted")
+        self.assertEqual(sessions_rows()[session]["host_end_reason"], "device_deleted")
         self.assert_check_sql_finds_nothing()
 
     # Failures, restarts and a second pipeline

@@ -66,7 +66,7 @@ sequenceDiagram
     M->>DB: pipeline_rounds: status ok (or failed with the error)
 ```
 
-- **Before the first round** `read.check_tables` stops with one plain line if a raw table is missing (fix its `ANALYTICS_*_TABLE` setting) or a derived table is missing or out of date (run `just setup`). `just run`, `just live` and `just dev` run `just setup` first.
+- **Before the first round** `read.check_tables` stops with one plain line if a raw table is missing (fix its `ANALYTICS_*_TABLE` setting) or a derived table is missing or out of date (run `just setup`). `just dev` runs `just setup` first (local Docker only); `just run` and `just live` use the configured database as it is.
 - **Finished** means 10 min after `session_ended`, or 2 h with no events.
 - **Changed** means a different event count, last event time, stats rows or rules version from what `processed_sessions` recorded. Such a session is done again from scratch.
 - **The claim** means two pipelines never do the same session. A failed batch rolls back, its old rows stay, and it is given back for the next round.
@@ -168,11 +168,11 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 
 | Table | Grain | Columns | Written |
 |---|---|---|---|
-| `sessions` | one row per processed session | session_id PK, org_id, started_at, ended_at, end_reason | with the session's other rows, same transaction |
+| `sessions` | one row per processed session | session_id PK, org_id, started_at, ended_at, host_end_reason | with the session's other rows, same transaction |
 | `organizations` | one row per organization, deleted ones kept | org_id PK, name, internal, deleted (deleted_at set) | upsert at the start of each round, own transaction |
 | `client_connection_summary` | + `auth_type` | | as now |
 
-`end_reason` is stored as device_deleted, not_in_use, ended_by_user, manual or unknown; a staff name is never stored. A session with no `host_sessions` row: org, times null, end_reason unknown. A host session can end after its session was saved: each round re-reads the saved sessions that have not ended (primary key lookup) and fills in the end. `RULES_VERSION` 16 → 17 fills existing sessions; the expired-data guard stays. Indexes: sessions(org_id), sessions(started_at).
+`host_end_reason` (how the host session ended; not `processed_sessions.end_reason`, which is why the pipeline treated the session as over) is stored as device_deleted, not_in_use, ended_by_user, manual or unknown; a staff name is never stored. A database made before the rename keeps its rows: `just setup` renames the column in place (`store.rename_old_columns`). A session with no `host_sessions` row: org, times null, host_end_reason unknown. A host session can end after its session was saved: each round re-reads the saved sessions that have not ended (primary key lookup) and fills in the end. `RULES_VERSION` 16 → 17 fills existing sessions; the expired-data guard stays. Indexes: sessions(org_id), sessions(started_at).
 
 **Org filter.** `?org=<id>` on every page, next to the dates: a connection is in it when its session's org_id is that id. Every count and its list use the same filter. The other pages keep connection start dates.
 
@@ -182,7 +182,8 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 |---|---|---|
 | Sessions, not ended | sessions started in the range; not ended = no ended_at | those sessions |
 | Ended, end reasons | sessions with ended_at | those sessions |
-| Session hours, median length | ended sessions only: ended_at − started_at | the ended sessions |
+| Host runtime, median length | ended sessions only: ended_at − started_at | the ended sessions |
+| Recorded connection time | per connection disconnected_at − connected_at, added up; with how many connections have both | the connections |
 | Connections, per session | connections of those sessions | that list |
 | Connections with errors, error types | out of all connections; each type out of connections with errors | those connections |
 | Sessions with errors | sessions with at least one connection with errors, out of sessions with connections; sessions without connections shown separately | those sessions |
@@ -191,7 +192,22 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 | Devices, auth types | connections per device type and per auth type | that group's connections |
 | Sessions per day | sessions per UTC start day; same scroll and partial days as the other charts | that day's sessions |
 
-A session list has one row per session and opens its connections. Session hours are host time from start to end. Time spent streaming video isn't measured yet, so which of the two billing uses is still to decide. Users can't be tracked across sessions (clients send a new ID per session). Latency, jitter and bitrate are shown as stored; their units aren't confirmed.
+A session list has one row per session and opens its connections.
+
+**Hours.** Two numbers, side by side. Neither is streaming time, playtime or billable time.
+
+```mermaid
+flowchart LR
+    H["host_sessions<br/>started_at · ended_at"] --> HR["Host runtime<br/>ended_at − started_at<br/>ended sessions only"]
+    C["client_connection_summary<br/>connected_at · disconnected_at"] --> CT["Recorded connection time<br/>disconnected_at − connected_at<br/>per connection, added up"]
+    HR & CT --> P["/clients: both, per organization,<br/>same sessions and filter"]
+```
+
+- **Host runtime:** `sessions.ended_at − started_at`, copied from `host_sessions`. Left out: sessions not ended, and sessions with no host row (no start; counted separately).
+- **Recorded connection time:** `connected_at` (first client_connected) to `disconnected_at` (last client_disconnected) of each connection. Left out: connections without both, and any whose disconnect is not after its connect. A connection that came back after its last disconnect has no `disconnected_at`, so it is left out. The card shows how many connections have both.
+- **Reconnect gaps** inside one connection count, since only its first connect and last disconnect are used. **Overlapping connections** (two devices in one session at once) each count in full.
+- **Checked (local data, 22 Dec 2026):** host runtime 3,028.3 h, equal to raw `host_sessions`. Recorded connection time 2,052.4 h from 9,743 of 9,760 connections (17 have no disconnect); 2,047.8 h of it in ended sessions. Removing overlap would give 2,040.7 h (152 sessions have overlapping connections).
+- **Long host sessions.** 12 sessions over 12 h hold 773.8 h of host runtime. In 5 (79 h) players were connected nearly the whole time. 7 (695 h) stayed open for days after their last connection, or had none. None is left out; what they mean for billing is for KC to confirm. Users can't be tracked across sessions (clients send a new ID per session). Latency, jitter and bitrate are shown as stored; their units aren't confirmed.
 
 **Checks.** check.sql recounts `sessions` and `organizations` from the raw tables (0 mismatches). verify.ts: each connection number = its list; session numbers recounted from raw `host_sessions`. Local testing uses `database/dev_clients_fixture.sql` (local Docker only: made-up organization names on the local org ids).
 

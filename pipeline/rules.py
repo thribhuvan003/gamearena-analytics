@@ -304,7 +304,7 @@ def mask_text(text):
     return SPACES.sub(" ", text).strip()
 
 
-# host_sessions.end_reason, as stored in sessions.end_reason. "Manually by - <staff name>"
+# host_sessions.end_reason, as stored in sessions.host_end_reason. "Manually by - <staff name>"
 # is stored as manual (classify.end_reason_of): a name is never stored. Anything else: unknown.
 END_REASONS = {
     "Device deleted": "device_deleted",

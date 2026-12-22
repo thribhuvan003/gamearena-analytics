@@ -17,14 +17,15 @@ default:
 setup:
     {{python}} -c "from pipeline.config import check_local_docker; check_local_docker()"
     {{sql}} -e "CREATE DATABASE IF NOT EXISTS {{database}}"
+    {{python}} -c "from pipeline import db, store; store.rename_old_columns(db.connect())"
     {{db}} < database/setup.sql
 
 # Classify the sessions that are ready, once
-run: setup
+run:
     {{python}} -m pipeline run --once
 
 # Run the pipeline continuously until Ctrl+C
-live: setup
+live:
     {{python}} -m pipeline run
 
 # Check every session against its saved result and classify the changed ones

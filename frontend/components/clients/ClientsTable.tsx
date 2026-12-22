@@ -5,7 +5,7 @@ import { AUTH_LABELS, formatNumber, formatReading, formatSeconds, END_LABELS, ER
 import { cohortView, href, hrefString } from "@/lib/links";
 import { END_REASONS, METRICS, type AuthType, type ClientConnections, type ClientPerformance, type ClientSessions, type ErrorType, type Organization, type Range, type SessionCohort } from "@backend/queries";
 
-type Row = ClientSessions & { name: string; internal: boolean; connections: ClientConnections[]; performance: ClientPerformance[]; connectionCount: number; affectedConnections: number };
+type Row = ClientSessions & { name: string; internal: boolean; connections: ClientConnections[]; performance: ClientPerformance[]; connectionCount: number; affectedConnections: number; connectionHours: number; timedConnections: number };
 type Filters = Omit<SessionCohort, "kind">;
 
 export function clientRows(sessions: ClientSessions[], connections: ClientConnections[], organizations: Organization[], performance: ClientPerformance[]): Row[] {
@@ -22,6 +22,8 @@ export function clientRows(sessions: ClientSessions[], connections: ClientConnec
       performance: performance.filter((p) => p.org === row.org),
       connectionCount: matching.reduce((n, c) => n + c.connections, 0),
       affectedConnections: matching.reduce((n, c) => n + c.errors, 0),
+      connectionHours: matching.reduce((n, c) => n + c.seconds, 0) / 3600,
+      timedConnections: matching.reduce((n, c) => n + c.timed, 0),
     };
   }).sort((a, b) => b.sessions - a.sessions);
 }
@@ -41,6 +43,15 @@ const opener = (range: Range, base: Filters) => (filters: Filters = {}, host = f
 const openRow = (range: Range, row: Row) => opener({ ...range, org: row.org }, { none: row.org === null ? true : undefined });
 type Open = ReturnType<typeof opener>;
 
+const connectionTime = (value: number, timed: number) => hours(timed ? value : null);
+const covered = (timed: number, all: number) => `Connect to last disconnect; ${formatNumber(timed)} of ${formatNumber(all)} connections have both`;
+const HOURS_NOTE = (
+  <p className="panel-sub">
+    Host runtime: host session start to end, ended sessions only. Recorded connection time: each connection from its first connect to its last
+    disconnect, added up, so reconnect gaps count and two connections at once both count. Neither is streaming time, playtime or billable time.
+    Sessions with errors are out of sessions with connections.
+  </p>
+);
 const NO_CONNECTIONS = <p className="panel-sub">No connections in this period.</p>;
 
 function Stat({ label, value, link, detail }: { label: string; value: string; link: LinkProps["href"]; detail?: string }) {
@@ -58,7 +69,7 @@ function CountRow({ label, value, link }: { label: string; value: string; link: 
 }
 
 export function ClientOverview({ rows, range, internal }: { rows: Row[]; range: Range; internal: boolean }) {
-  const sum = (key: "sessions" | "connectionCount" | "affectedConnections" | "observed" | "affected") => rows.reduce((n, row) => n + row[key], 0);
+  const sum = (key: "sessions" | "connectionCount" | "affectedConnections" | "observed" | "affected" | "connectionHours" | "timedConnections") => rows.reduce((n, row) => n + row[key], 0);
   const endedHours = rows.some((row) => row.hours !== null) ? rows.reduce((n, row) => n + (row.hours ?? 0), 0) : null;
   const open = opener(range, { external: internal ? undefined : true });
   const sessions = sum("sessions"), connections = sum("connectionCount"), affectedConnections = sum("affectedConnections");
@@ -69,7 +80,8 @@ export function ClientOverview({ rows, range, internal }: { rows: Row[]; range: 
         <Stat label="Organizations" value={formatNumber(rows.filter((row) => row.org !== null).length)} link="#organizations" detail="With sessions in this period" />
         <Stat label="Sessions" value={formatNumber(sessions)} link={open({}, true)} />
         <Stat label="Connections" value={formatNumber(connections)} link={open()} />
-        <Stat label="Session hours" value={hours(endedHours)} link={open({ open: false }, true)} detail="Ended sessions only" />
+        <Stat label="Host runtime" value={hours(endedHours)} link={open({ open: false }, true)} detail="Host session start to end; ended sessions only" />
+        <Stat label="Recorded connection time" value={connectionTime(sum("connectionHours"), sum("timedConnections"))} link={open()} detail={covered(sum("timedConnections"), connections)} />
         <Stat label="Connections with errors" value={formatNumber(affectedConnections)} detail={`of ${formatNumber(connections)} (${percent(affectedConnections, connections)})`} link={open({ errors: "any" })} />
         <Stat label="Sessions with errors" value={formatNumber(affected)} detail={`of ${formatNumber(observed)} with connections (${percent(affected, observed)})`} link={open({ health: "affected" }, true)} />
       </div>
@@ -92,6 +104,7 @@ function TableRow({ row, range, internal }: { row: Row; range: Range; internal: 
       </th>
       <td><Link href={open({}, true)}>{formatNumber(row.sessions)}</Link></td>
       <td><Link href={open({ open: false }, true)}>{hours(row.hours)}</Link></td>
+      <td><Link href={open()}>{connectionTime(row.connectionHours, row.timedConnections)}</Link></td>
       <td><Link href={open()}>{formatNumber(row.connectionCount)}</Link></td>
       <td><Link href={open({ errors: "any" })}>{share(row.affectedConnections, row.connectionCount)}</Link></td>
       <td><Link href={open({ health: "affected" }, true)}>{share(row.affected, row.observed)}</Link></td>
@@ -105,11 +118,11 @@ export default function ClientsTable({ rows, range, internal }: { rows: Row[]; r
       <div className="panel-head"><h2>Organization comparison</h2><p className="panel-sub">Select an organization to see its details.</p></div>
       <div className="client-table-scroll">
         <table className="env-table clients">
-          <thead><tr><th>Organization</th><th>Sessions</th><th>Session hours</th><th>Connections</th><th>Connections with errors</th><th>Sessions with errors</th></tr></thead>
+          <thead><tr><th>Organization</th><th>Sessions</th><th>Host runtime</th><th>Recorded connection time</th><th>Connections</th><th>Connections with errors</th><th>Sessions with errors</th></tr></thead>
           <tbody>{rows.map((row) => <TableRow key={row.org ?? "none"} row={row} range={range} internal={internal} />)}</tbody>
         </table>
       </div>
-      <p className="panel-sub">Session hours count ended sessions only. Sessions with errors are out of sessions with connections.</p>
+      {HOURS_NOTE}
     </section>
   );
 }
@@ -121,7 +134,8 @@ function Usage({ row, open }: { row: Row; open: Open }) {
       <div className="client-usage-grid">
         <Stat label="Sessions" value={formatNumber(row.sessions)} link={open({}, true)} />
         <Stat label="Connections" value={formatNumber(row.connectionCount)} link={open()} />
-        <Stat label="Session hours" value={hours(row.hours)} link={open({ open: false }, true)} detail="Ended sessions only" />
+        <Stat label="Host runtime" value={hours(row.hours)} link={open({ open: false }, true)} detail="Host session start to end; ended sessions only" />
+        <Stat label="Recorded connection time" value={connectionTime(row.connectionHours, row.timedConnections)} link={open()} detail={covered(row.timedConnections, row.connectionCount)} />
         <Stat label="Median session length" value={row.median === null ? "—" : formatSeconds(row.median)} link={open({ open: false }, true)} />
         <Stat label="Connections per session" value={(row.connectionCount / row.sessions).toFixed(1)} link={open()} />
       </div>

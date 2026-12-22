@@ -75,18 +75,18 @@ ALTER TABLE client_connection_summary ADD COLUMN IF NOT EXISTS auth_type STRING 
 
 
 -- One row per processed session, from the raw host_sessions row with its id, saved with the session's other rows.
--- No host row: organization and times null, end_reason unknown. A row saved before its host session ended
+-- No host row: organization and times null, host_end_reason unknown. A row saved before its host session ended
 -- is filled in by a later round (store.refresh_from_hosts).
 CREATE TABLE IF NOT EXISTS sessions (
     session_id UUID PRIMARY KEY,
     org_id UUID NULL,                    -- the organization (organizations.org_id); null = none
     started_at TIMESTAMPTZ NULL,         -- the host session's start: /clients filters by it
     ended_at TIMESTAMPTZ NULL,           -- null = not ended (or no host row)
-    end_reason STRING NOT NULL CHECK (   -- rules.END_REASONS; never a staff name
-        end_reason IN ('device_deleted', 'not_in_use', 'ended_by_user', 'manual', 'unknown')
+    host_end_reason STRING NOT NULL CHECK (   -- how the host session ended: rules.END_REASONS; never a staff name
+        host_end_reason IN ('device_deleted', 'not_in_use', 'ended_by_user', 'manual', 'unknown')
     ),
     INDEX sessions_org (org_id),
-    INDEX sessions_started (started_at) STORING (org_id, ended_at, end_reason)
+    INDEX sessions_started (started_at) STORING (org_id, ended_at, host_end_reason)
 );
 
 

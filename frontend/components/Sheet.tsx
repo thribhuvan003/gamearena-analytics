@@ -68,7 +68,7 @@ async function hostPart(range: Range, view: View, cohort: SessionCohort): Promis
   const items = rows.map((row) => ({
     id: row.session_id,
     link: href(range, { ...view, host: undefined, sid: row.session_id, hostPage: view.page, page: undefined }),
-    detail: <>{formatClock(row.started_at)} · {row.ended_at === null ? "Not ended" : `${formatSeconds(row.seconds)} · ${END_LABELS[row.end_reason]}`} · {formatNumber(row.connections)} {row.connections === "1" ? "connection" : "connections"}</>,
+    detail: <>{formatClock(row.started_at)} · {row.ended_at === null ? "Not ended" : `${formatSeconds(row.seconds)} · ${END_LABELS[row.host_end_reason]}`} · {formatNumber(row.connections)} {row.connections === "1" ? "connection" : "connections"}</>,
   }));
   return {
     title: cohortTitle(cohort).replace("Connections of s", "S").replace("Connections of ended", "Ended"),

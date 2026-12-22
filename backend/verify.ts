@@ -336,6 +336,11 @@ async function verifyClients(range: Range) {   // /clients: sessions from raw, c
     const rows = clients.connections.filter((one) => one.org === row.org);
     const cohort: SessionCohort = row.org ? { kind: "session" } : { kind: "session", none: true };
     const ids = want.map((one) => one.id);
+    const { rows: [timed] } = await derived.query<{ seconds: number; n: string }>(`
+      SELECT coalesce(sum(extract(epoch FROM disconnected_at - connected_at)), 0)::FLOAT8 AS seconds, count(*) AS n
+      FROM client_connection_summary WHERE session_id = ANY($1::UUID[]) AND disconnected_at > connected_at`, [ids]);
+    check(`${name} recorded connection time vs its sessions`, sum(rows.map((one) => one.seconds)).toFixed(3), timed.seconds.toFixed(3));
+    check(`${name} connections with a connect and disconnect`, sum(rows.map((one) => one.timed)), Number(timed.n));
     await verifyHostList(at, cohort, ids, sum(rows.map((one) => one.connections)), name);
     check(`${name} open host list`, await countHostSessions(at, { ...cohort, open: true }), row.open);
     check(`${name} ended host list`, await countHostSessions(at, { ...cohort, open: false }), row.sessions - row.open);

@@ -163,9 +163,9 @@ WHERE id = ANY(%(ids)s::UUID[])
 
 # Fails unless every derived table exists with the columns setup.sql added later (just setup).
 SETUP_CHECK_SQL = """
-SELECT c.auth_type, p.stats_count, p.last_stats_at
+SELECT c.auth_type, p.stats_count, p.last_stats_at, x.host_end_reason
 FROM client_connection_summary c, processed_sessions p, client_events, connection_stats,
-     sessions, organizations, pipeline_rounds
+     sessions x, organizations, pipeline_rounds
 LIMIT 0
 """
 
