@@ -168,23 +168,22 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 
 **Org filter.** `?org=<id>` on every page, next to the dates: a connection is in it when its session's org_id is that id. Every count and its list use the same filter. The other pages keep connection start dates.
 
-**/clients: organization overview and selected organization detail** (internal organizations hidden unless shown; "No organization" when sessions have none). Overview totals use the visible organization rows; the organization count excludes the unassigned group. One base: sessions started in the range (host started_at). Every connection number counts the classified connections of those sessions, whenever each started. Sessions without a host row have no start; their count is shown separately.
+**/clients.** An overview of all organizations, a comparison table, and one organization's detail when picked. Internal organizations are hidden unless shown; sessions without an organization form their own row. Every number starts from the sessions that started in the range (host started_at). Connection numbers count the connections of those sessions, whenever each connection started. Sessions without a host row have no start and are counted separately.
 
-| Number | Grain and denominator | Opens |
+| Number | What it counts | Opens |
 |---|---|---|
-| Sessions, missing end time | sessions started in the range (host started_at); missing end time means ended_at is null | host sessions, including those without classified connections |
-| Completed sessions and end reasons | host sessions with ended_at recorded | completed host sessions |
-| Completed host hours, median length | ended sessions only: ended_at − started_at; unknown when no session ended | ended host sessions |
+| Sessions, not ended | sessions started in the range; not ended = no ended_at | those sessions |
+| Ended, end reasons | sessions with ended_at | those sessions |
+| Session hours, median length | ended sessions only: ended_at − started_at | the ended sessions |
 | Connections, per session | connections of those sessions | that list |
-| Affected connections, error types | affected connections out of classified connections; assigned error types out of affected connections | connections with those errors |
-| Affected host sessions | distinct sessions with at least one errored classified connection, out of distinct sessions with classified connections; sessions without classified connections shown separately | host sessions in each health or coverage group |
-| % under 30 fps | of those connections with fps readings | that list |
-| Typical FPS, latency, jitter, bitrate | median of each measured connection's median; measured count and share of all classified connections; unknown when none measured | connections with that metric |
-| Device mix | connections per device type | that device's list |
-| Auth type mix | connections per auth type, including unknown | that auth type's connections |
-| Sessions per day | sessions per UTC start day; same scroll and partial days as the other charts | that day's host sessions |
+| Connections with errors, error types | out of all connections; each type out of connections with errors | those connections |
+| Sessions with errors | sessions with at least one connection with errors, out of sessions with connections; sessions without connections shown separately | those sessions |
+| Under 30 fps | out of connections with fps readings | that list |
+| Typical FPS, latency, jitter, bitrate | median of each connection's median, and how many connections have readings | connections with that metric |
+| Devices, auth types | connections per device type and per auth type | that group's connections |
+| Sessions per day | sessions per UTC start day; same scroll and partial days as the other charts | that day's sessions |
 
-Session lists have a row per host session and open that session's classified connections. The date picker and displayed bounds use host session starts in the saved history. Users can't be tracked across sessions (clients send a new ID per session). Host runtime is known for ended sessions; active video streaming hours still need a telemetry definition. Latency, jitter and bitrate are displayed as recorded while units are confirmed.
+A session list has one row per session and opens its connections. Session hours are host time from start to end. Time spent streaming video isn't measured yet, so which of the two billing uses is still to decide. Users can't be tracked across sessions (clients send a new ID per session). Latency, jitter and bitrate are shown as stored; their units aren't confirmed.
 
 **Checks.** check.sql recounts `sessions` and `organizations` from the raw tables (0 mismatches). verify.ts: each connection number = its list; session numbers recounted from raw `host_sessions`. Local testing uses `database/dev_clients_fixture.sql` (local Docker only: made-up organization names on the local org ids).
 

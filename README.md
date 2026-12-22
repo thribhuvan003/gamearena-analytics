@@ -1,6 +1,6 @@
 # GameArena Analytics
 
-A telemetry pipeline and dashboard for GameArena client connections: how many failed, with which errors, and on which devices.
+A telemetry pipeline and dashboard for GameArena client connections: how many failed, with which errors, on which devices, and for which client organization.
 
 ## Architecture
 
@@ -8,7 +8,7 @@ A telemetry pipeline and dashboard for GameArena client connections: how many fa
 raw telemetry (read-only) -> pipeline/ (Python) -> derived tables -> backend/ (SQL) -> frontend/ (Next.js)
 ```
 
-The pipeline classifies each client connection on its own events and saves one row per connection. The raw telemetry is never changed. The dashboard reads the derived tables, and the raw telemetry only for a connection's timeline: `/summary` is the overview, `/` has the details, and every number opens the connections behind it.
+The pipeline classifies each client connection on its own events and saves one row per connection. The raw telemetry is never changed. The dashboard reads the derived tables, and the raw telemetry only for a connection's timeline: `/summary` is the overview, `/` has the details, `/stats` the stream stats, `/clients` each organization's sessions, hours and errors. Every number opens the connections behind it.
 
 ## Setup
 
@@ -63,14 +63,19 @@ Source tables (read-only):
 | Table | Purpose |
 | --- | --- |
 | `session_telemetry_events` | Raw telemetry events |
-| `session_client_connections` | User agent of each client connection |
+| `session_client_connections` | User agent and auth type of each client connection |
+| `host_sessions` | Each session's organization, start, end and end reason |
+| `third_party_organization` | Organization names |
 
 Derived tables (`gamearena_derived`, defined in `database/setup.sql`):
 
 | Table | Purpose |
 | --- | --- |
 | `client_connection_summary` | One row per client connection: times, errors, outcome, device |
-| `client_events` | Its error, warning and activity events, as classified |
+| `client_events` | Its error, warning and activity events, each with its family and type |
+| `connection_stats` | Per connection and metric: readings and median |
+| `sessions` | One row per session: organization, start, end, end reason |
+| `organizations` | Organization names, internal or not, deleted or not |
 | `processed_sessions` | Each session as it was when saved, and which round has picked it up |
 | `pipeline_rounds` | One row per pipeline round: status, sessions saved, error |
 
@@ -117,4 +122,4 @@ just typecheck
 - [Authentication](docs/authentication.md): Google sign-in and the allowlist
 - [Deployment](docs/deployment.md): running on a server
 - [Troubleshooting](docs/troubleshooting.md): common errors
-- [Design](docs/DESIGN.md): how telemetry becomes the five tables and the dashboard, the rules, and the limits
+- [Design](docs/DESIGN.md): how telemetry becomes the tables and the dashboard, the rules, and the limits

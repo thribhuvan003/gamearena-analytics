@@ -10,7 +10,7 @@ import { countTimeline, getConnection, getConnectionEvents, getConnectionStats, 
 
 type Href = ReturnType<typeof href>;
 
-// Reads the connection, its stats, its classified events and one timeline page. Shown for ?conn=. eventPage unset = the page of its first error.
+// Reads the connection, its stats, its events and one timeline page. Shown for ?conn=. eventPage unset = the page of its first error.
 export default async function ConnectionView({ sessionId, connectionId, eventPage, pageHref }: { sessionId: string; connectionId: string; eventPage?: number; pageHref: (page: number) => Href }) {
   const [detail, events, stats, total] = await Promise.all([
     getConnection(connectionId),
@@ -21,7 +21,7 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
   const jump = eventPage === undefined && detail?.first_error_at != null;   // first opened: go to the first error
   const page = eventPage ?? (jump ? await timelinePageAt(sessionId, connectionId, detail!.first_error_at!) : 0);
   const timeline = await getTimeline(sessionId, connectionId, page);
-  if (!detail) return <p className="empty">This connection hasn&apos;t been classified yet (its session is still open, or the pipeline hasn&apos;t run since).</p>;
+  if (!detail) return <p className="empty">This connection isn&apos;t processed yet: its session is still open, or the pipeline hasn&apos;t run since.</p>;
   const milestone = (date: Date | null) => (date ? formatClock(date) : <span className="muted">not recorded</span>);   // a milestone time, or that it is missing
 
   return (

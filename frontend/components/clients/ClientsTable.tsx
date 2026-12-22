@@ -1,4 +1,4 @@
-// ClientsTable.tsx: organization overview and selected-organization analytics, from the same session cohort.
+// ClientsTable.tsx: the /clients overview, the comparison table and one organization's detail. Every number opens its sessions or connections.
 import Link from "next/link";
 import DeviceDonut from "@/components/summary/DeviceDonut";
 import { AUTH_LABELS, formatNumber, formatReading, formatSeconds, END_LABELS, ERROR_NAMES, percent } from "@/lib/format";
@@ -47,13 +47,13 @@ export function ClientOverview({ rows, range, internal }: { rows: Row[]; range: 
   return <div className="client-overview">
     <div className="client-overview-grid">
       <Stat label="Organizations" value={formatNumber(rows.filter((row) => row.org !== null).length)} link="#organizations" detail="With sessions in this period" />
-      <Stat label="Host sessions" value={formatNumber(sum("sessions"))} link={open({}, true)} />
-      <Stat label="Classified connections" value={formatNumber(connections)} link={open()} />
-      <Stat label="Completed host hours" value={hours(completedHours)} link={open({ open: false }, true)} detail="Ended host runtime" />
-      <Stat label="Affected connections" value={formatNumber(affectedConnections)} detail={`of ${formatNumber(connections)} (${percent(affectedConnections, connections)})`} link={open({ errors: "any" })} />
-      <Stat label="Affected host sessions" value={formatNumber(affected)} detail={`of ${formatNumber(observed)} observed (${percent(affected, observed)})`} link={open({ health: "affected" }, true)} />
+      <Stat label="Sessions" value={formatNumber(sum("sessions"))} link={open({}, true)} />
+      <Stat label="Connections" value={formatNumber(connections)} link={open()} />
+      <Stat label="Session hours" value={hours(completedHours)} link={open({ open: false }, true)} detail="Ended sessions only" />
+      <Stat label="Connections with errors" value={formatNumber(affectedConnections)} detail={`of ${formatNumber(connections)} (${percent(affectedConnections, connections)})`} link={open({ errors: "any" })} />
+      <Stat label="Sessions with errors" value={formatNumber(affected)} detail={`of ${formatNumber(observed)} with connections (${percent(affected, observed)})`} link={open({ health: "affected" }, true)} />
     </div>
-    <p className="client-coverage">Session coverage <Link href={open({ health: "observed" }, true)}>{formatNumber(observed)} observed</Link> · <Link href={open({ health: "without_errors" }, true)}>{formatNumber(observed - affected)} observed with no recorded errors</Link> · <Link href={open({ health: "no_connections" }, true)}>{formatNumber(sum("sessions") - observed)} without classified connections</Link></p>
+    <p className="client-coverage">Sessions: <Link href={open({ health: "observed" }, true)}>{formatNumber(observed)} with connections</Link> · <Link href={open({ health: "without_errors" }, true)}>{formatNumber(observed - affected)} with no errors</Link> · <Link href={open({ health: "no_connections" }, true)}>{formatNumber(sum("sessions") - observed)} without connections</Link></p>
   </div>;
 }
 
@@ -62,7 +62,7 @@ export default function ClientsTable({ rows, range, internal }: { rows: Row[]; r
     <section className="card panel client-card" id="organizations">
       <div className="panel-head"><h2>Organization comparison</h2><p className="panel-sub">Select an organization to see its details.</p></div>
       <div className="client-table-scroll"><table className="env-table clients">
-        <thead><tr><th>Organization</th><th>Host sessions</th><th>Completed host hours</th><th>Classified connections</th><th>Affected connections</th><th>Affected sessions (observed)</th></tr></thead>
+        <thead><tr><th>Organization</th><th>Sessions</th><th>Session hours</th><th>Connections</th><th>Connections with errors</th><th>Sessions with errors</th></tr></thead>
         <tbody>{rows.map((row) => {
           const open = rowRecords(range, row);
           const selection = { pathname: "/clients", query: { ...href({ ...range, org: row.org }).query, ...(row.org === null && { org: "none" }), ...(internal && { internal: "1" }) } };
@@ -76,7 +76,7 @@ export default function ClientsTable({ rows, range, internal }: { rows: Row[]; r
           </tr>;
         })}</tbody>
       </table></div>
-      <p className="panel-sub">Observed sessions have at least one classified connection. Sessions without an organization are included in the usage totals.</p>
+      <p className="panel-sub">Session hours count ended sessions only. Sessions with errors are out of sessions with connections.</p>
     </section>
   );
 }
@@ -85,55 +85,55 @@ function Usage({ row, open }: { row: Row; open: OpenRecords }) {
   return <section className="client-usage">
     <h2>Usage</h2>
     <div className="client-usage-grid">
-      <Stat label="Host sessions" value={formatNumber(row.sessions)} link={open({}, true)} />
-      <Stat label="Classified connections" value={formatNumber(row.connectionCount)} link={open()} />
-      <Stat label="Completed host hours" value={hours(row.hours)} link={open({ open: false }, true)} detail="Ended host runtime" />
-      <Stat label="Median session duration" value={row.median === null ? "—" : formatSeconds(row.median)} link={open({ open: false }, true)} />
-      <Stat label="Avg. connections/session" value={(row.connectionCount / row.sessions).toFixed(1)} link={open()} />
+      <Stat label="Sessions" value={formatNumber(row.sessions)} link={open({}, true)} />
+      <Stat label="Connections" value={formatNumber(row.connectionCount)} link={open()} />
+      <Stat label="Session hours" value={hours(row.hours)} link={open({ open: false }, true)} detail="Ended sessions only" />
+      <Stat label="Median session length" value={row.median === null ? "—" : formatSeconds(row.median)} link={open({ open: false }, true)} />
+      <Stat label="Connections per session" value={(row.connectionCount / row.sessions).toFixed(1)} link={open()} />
     </div>
   </section>;
 }
 
 function ConnectionHealth({ row, open }: { row: Row; open: OpenRecords }) {
   return <section className="card panel">
-    <div className="panel-head"><h2>Connection health</h2></div>
+    <div className="panel-head"><h2>Errors</h2></div>
     <dl className="client-counts">
-      <CountRow label="Affected connections" value={share(row.affectedConnections, row.connectionCount)} link={open({ errors: "any" })} />
-      <CountRow label="Affected host sessions (observed)" value={share(row.affected, row.observed)} link={open({ health: "affected" }, true)} />
-      <CountRow label="Sessions with classified connections" value={formatNumber(row.observed)} link={open({ health: "observed" }, true)} />
-      <CountRow label="Observed sessions with no recorded errors" value={formatNumber(row.observed - row.affected)} link={open({ health: "without_errors" }, true)} />
-      <CountRow label="Sessions without classified connections" value={formatNumber(row.sessions - row.observed)} link={open({ health: "no_connections" }, true)} />
+      <CountRow label="Connections with errors" value={share(row.affectedConnections, row.connectionCount)} link={open({ errors: "any" })} />
+      <CountRow label="Sessions with errors" value={share(row.affected, row.observed)} link={open({ health: "affected" }, true)} />
+      <CountRow label="Sessions with connections" value={formatNumber(row.observed)} link={open({ health: "observed" }, true)} />
+      <CountRow label="Sessions with connections and no errors" value={formatNumber(row.observed - row.affected)} link={open({ health: "without_errors" }, true)} />
+      <CountRow label="Sessions without connections" value={formatNumber(row.sessions - row.observed)} link={open({ health: "no_connections" }, true)} />
     </dl>
     <h3>Error types</h3>
-    {row.affectedConnections > 0 ? <dl className="client-counts">{largest(row.connections, "type").map(([type, n]) => <CountRow key={type} label={ERROR_NAMES[type as ErrorType]} value={share(n, row.affectedConnections)} link={open({ errors: type as ErrorType })} />)}</dl> : <p className="panel-sub">{row.connectionCount ? "No errors recorded in classified connections." : "No classified connections in this period."}</p>}
+    {row.affectedConnections > 0 ? <dl className="client-counts">{largest(row.connections, "type").map(([type, n]) => <CountRow key={type} label={ERROR_NAMES[type as ErrorType]} value={share(n, row.affectedConnections)} link={open({ errors: type as ErrorType })} />)}</dl> : <p className="panel-sub">{row.connectionCount ? "No errors." : "No connections in this period."}</p>}
   </section>;
 }
 
 function Lifecycle({ row, open }: { row: Row; open: OpenRecords }) {
   const completed = row.sessions - row.open;
   return <section className="card panel">
-    <div className="panel-head"><h2>Session lifecycle</h2></div>
+    <div className="panel-head"><h2>Session ends</h2></div>
     <dl className="client-counts">
-      <CountRow label="Completed sessions" value={formatNumber(completed)} link={open({ open: false }, true)} />
-      <CountRow label="Missing end time" value={formatNumber(row.open)} link={open({ open: true }, true)} />
+      <CountRow label="Ended" value={formatNumber(completed)} link={open({ open: false }, true)} />
+      <CountRow label="Not ended" value={formatNumber(row.open)} link={open({ open: true }, true)} />
     </dl>
-    <h3>Completed-session end reasons</h3>
-    {completed ? <dl className="client-counts">{END_REASONS.map((end, i) => row.ends[i] > 0 && <CountRow key={end} label={END_LABELS[end]} value={share(row.ends[i], completed)} link={open({ end, open: false }, true)} />)}</dl> : <p className="panel-sub">No completed sessions in this period.</p>}
+    <h3>End reasons</h3>
+    {completed ? <dl className="client-counts">{END_REASONS.map((end, i) => row.ends[i] > 0 && <CountRow key={end} label={END_LABELS[end]} value={share(row.ends[i], completed)} link={open({ end, open: false }, true)} />)}</dl> : <p className="panel-sub">No ended sessions in this period.</p>}
   </section>;
 }
 
 function Performance({ row, open }: { row: Row; open: OpenRecords }) {
   return <section className="card panel">
-    <div className="panel-head"><h2>Streaming performance</h2><p className="panel-sub">Typical values and measurement coverage</p></div>
+    <div className="panel-head"><h2>Streaming performance</h2></div>
     <div className="client-performance-grid">{METRICS.map((metric) => {
       const p = row.performance.find((value) => value.metric === metric);
       return <div className="client-performance" key={metric}>
         <span>{metric === "fps" ? "FPS" : metric[0].toUpperCase() + metric.slice(1)}</span>
-        <Link href={open({ metric })}><strong>{formatReading(p?.typical)}</strong><small>Measured {share(p?.n ?? 0, row.connectionCount)}</small></Link>
-        {metric === "fps" && <Link className="client-small" href={open({ fps: true })}>Median FPS &lt;30: {share(p?.low_fps ?? 0, p?.n ?? 0)}</Link>}
+        <Link href={open({ metric })}><strong>{formatReading(p?.typical)}</strong><small>{share(p?.n ?? 0, row.connectionCount)} with readings</small></Link>
+        {metric === "fps" && <Link className="client-small" href={open({ fps: true })}>Under 30 fps: {share(p?.low_fps ?? 0, p?.n ?? 0)}</Link>}
       </div>;
     })}</div>
-    <p className="panel-sub">Typical values are medians of measured connection medians. Latency, jitter and bitrate use recorded values with units pending confirmation.</p>
+    <p className="panel-sub">Typical value: the median of each connection's median. Units for latency, jitter and bitrate are not confirmed.</p>
   </section>;
 }
 
@@ -147,12 +147,12 @@ export function ClientDetails({ row, range }: { row: Row; range: Range }) {
         <ConnectionHealth row={row} open={open} />
         <section className="card panel">
           <div className="panel-head"><h2>Authentication type</h2></div>
-          {row.connectionCount ? <dl className="client-counts">{largest(row.connections, "auth").map(([auth, n]) => <CountRow key={auth} label={AUTH_LABELS[auth as AuthType]} value={share(n, row.connectionCount)} link={open({ auth: auth as AuthType })} />)}</dl> : <p className="panel-sub">No classified connections in this period.</p>}
+          {row.connectionCount ? <dl className="client-counts">{largest(row.connections, "auth").map(([auth, n]) => <CountRow key={auth} label={AUTH_LABELS[auth as AuthType]} value={share(n, row.connectionCount)} link={open({ auth: auth as AuthType })} />)}</dl> : <p className="panel-sub">No connections in this period.</p>}
         </section>
       </div>
       <div className="client-detail-column">
         <Lifecycle row={row} open={open} />
-        {devices.length ? <DeviceDonut slices={devices} showDenominator /> : <section className="card panel"><div className="panel-head"><h2>Connections by device</h2></div><p className="panel-sub">No classified connections in this period.</p></section>}
+        {devices.length ? <DeviceDonut slices={devices} showDenominator /> : <section className="card panel"><div className="panel-head"><h2>Connections by device</h2></div><p className="panel-sub">No connections in this period.</p></section>}
       </div>
     </div>
     <Performance row={row} open={open} />

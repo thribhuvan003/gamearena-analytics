@@ -33,7 +33,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
           <PageNav current="/" range={range} />
           <h1>Client Connections</h1>
           <p className="subtitle">
-            {range.from || range.to ? `${range.from ?? days.first ?? "start"} to ${range.to ?? days.last ?? "end"}` : days.first && days.last ? `All data · ${days.first} to ${days.last}` : "No connections classified yet"} · UTC · by the day each connection started
+            {range.from || range.to ? `${range.from ?? days.first ?? "start"} to ${range.to ?? days.last ?? "end"}` : days.first && days.last ? `All data · ${days.first} to ${days.last}` : "No connections yet"} · UTC · by the day each connection started
           </p>
           <Freshness />
         </div>

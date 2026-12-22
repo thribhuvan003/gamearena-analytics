@@ -12,6 +12,9 @@ The pipeline and the dashboard read the same `ANALYTICS_*` environment variables
 | `ANALYTICS_DB_SSLMODE`, `ANALYTICS_DB_SSLROOTCERT` | `disable`, not set | Use `verify-full` on a server |
 | `ANALYTICS_EVENTS_TABLE` | `gamearena_analytics.public.session_telemetry_events` | `database.schema.table` |
 | `ANALYTICS_CONNECTIONS_TABLE` | `gamearena_source.public.session_client_connections` | `database.schema.table` |
+| `ANALYTICS_HOST_SESSIONS_TABLE` | `gamearena_source.public.host_sessions` | `database.schema.table` |
+| `ANALYTICS_ORGS_TABLE` | `gamearena_source.public.third_party_organization` | `database.schema.table` |
+| `ANALYTICS_INTERNAL_ORGS` | `Gamearena,Gamearena Dev` | our own organizations' names, comma-separated; hidden on /clients unless shown |
 | `ANALYTICS_STATS_TABLE` | `gamearena_analytics.public.session_telemetry_stats` | `database.schema.table` |
 | `ANALYTICS_STATEMENT_TIMEOUT_SECONDS` | `600` | A longer query fails the round. `0` = no limit |
 

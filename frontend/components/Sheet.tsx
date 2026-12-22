@@ -83,18 +83,18 @@ async function hostPart(range: Range, view: View, cohort: SessionCohort): Promis
   const page = view.page ?? 0;
   const [total, rows] = await Promise.all([countHostSessions(range, cohort), listHostSessions(range, cohort, page)]);
   return {
-    title: cohortTitle(cohort).replace("Connections of ", "Host "),
+    title: cohortTitle(cohort).replace("Connections of s", "S").replace("Connections of ended", "Ended"),
     body: (
       <div className="sheet-body">
-        <div className="sheet-total"><strong>{formatNumber(total)}</strong><span>host sessions</span></div>
-        {rows.length === 0 ? <p className="empty">No host sessions match.</p> : (
+        <div className="sheet-total"><strong>{formatNumber(total)}</strong><span>sessions</span></div>
+        {rows.length === 0 ? <p className="empty">No sessions match.</p> : (
           <ul className="rows">
             {rows.map((row) => (
               <li key={row.session_id}>
                 <Link href={href(range, { ...view, host: undefined, sid: row.session_id, hostPage: view.page, page: undefined })} prefetch={false} scroll={false} className="row">
                   <span className="row-main">
                     <span className="mono">{shortId(row.session_id)}</span>
-                    <small>{formatClock(row.started_at)} · {row.ended_at === null ? "Missing end time" : `${formatSeconds(row.seconds)} · ${END_LABELS[row.end_reason]}`} · {formatNumber(row.connections)} classified {row.connections === "1" ? "connection" : "connections"}</small>
+                    <small>{formatClock(row.started_at)} · {row.ended_at === null ? "Not ended" : `${formatSeconds(row.seconds)} · ${END_LABELS[row.end_reason]}`} · {formatNumber(row.connections)} {row.connections === "1" ? "connection" : "connections"}</small>
                   </span>
                   <span className="chevron" aria-hidden="true">›</span>
                 </Link>

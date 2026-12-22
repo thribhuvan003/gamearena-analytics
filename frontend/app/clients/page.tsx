@@ -54,8 +54,8 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
         <div>
           <PageNav current="/clients" range={range} />
           <h1>Clients</h1>
-          <p className="subtitle">{days.first && days.last ? `Data coverage: ${formatDay(days.first)} – ${formatDay(days.last)} (UTC)` : "No classified host sessions yet"} · by host session start day</p>
-          {localPreview() && <p className="client-fixture">Development data · Organization names are fixtures</p>}
+          <p className="subtitle">{days.first && days.last ? `${formatDay(days.first)} – ${formatDay(days.last)} (UTC), by session start day` : "No sessions yet"}</p>
+          {localPreview() && <p className="client-fixture">Local data: organization names are made up</p>}
           <Freshness />
         </div>
         <div className="head-actions">
@@ -72,12 +72,11 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
             <ClientOverview rows={rows} range={range} internal={internal} />
             <ClientsTable rows={rows} range={range} internal={internal} />
           </>}
-          {clients!.noStart > 0 && <p className="muted">{formatNumber(clients!.noStart)} sessions have no host session record and are not counted here.</p>}
+          {clients!.noStart > 0 && <p className="muted">{formatNumber(clients!.noStart)} sessions have no host record and aren&apos;t counted.</p>}
           {!unassigned && <section className="card panel">
             <div className="panel-head"><h2>Sessions per day</h2></div>
             <SessionsChart days={chartDays} partial={partialDays(days)} />
           </section>}
-          <p className="panel-sub">Completed host hours measure ended host runtime. Actual streaming hours remain unmeasured. Connections are classified connection records.</p>
         </div>
       )}
     </main>
