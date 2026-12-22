@@ -1,13 +1,15 @@
 // Health.tsx: the Overview card on /summary: all connections, how many had no error or an error, and whether those with an error got video.
 
+import Link from "next/link";
 import { formatNumber, percent } from "@/lib/format";
+import { cohortView, href } from "@/lib/links";
 import type { Range } from "@backend/queries";
 import { BAR, BAR_LIGHT, ERROR } from "./colors";
 import SplitBar, { type Part } from "./SplitBar";
 
-type Props = { range: Range; total: number; errors: number; after: number; noVideo: number };   // errors = with an error; of those: after = the first one came after video started, noVideo = no video start was logged
+type Props = { range: Range; total: number; errors: number; after: number; noVideo: number; closed: number };   // errors = with an error; of those: after = the first one came after video started, noVideo = no video start was logged, closed = socket closed at the end
 
-export default function Health({ range, total, errors, after, noVideo }: Props) {
+export default function Health({ range, total, errors, after, noVideo, closed }: Props) {
   const before = errors - after - noVideo;
   const parts: Part[] = [
     { name: "No video", value: noVideo, color: ERROR, cohort: { kind: "outcome", outcome: "no_video_with_errors" } },
@@ -22,6 +24,12 @@ export default function Health({ range, total, errors, after, noVideo }: Props) 
         <div className="health-item good"><b>{percent(total - errors, total)}</b>no error · {formatNumber(total - errors)}</div>
         <div className="health-item bad"><b>{percent(errors, total)}</b>with an error · {formatNumber(errors)}</div>
       </div>
+      {errors > 0 && (
+        <p className="error-split">
+          With an error: <Link href={href(range, cohortView({ kind: "ending", closed: false }))}>{formatNumber(errors - closed)} problem during use</Link>
+          {" · "}<Link href={href(range, cohortView({ kind: "ending", closed: true }))}>{formatNumber(closed)} socket closed at the end</Link>
+        </p>
+      )}
       {errors > 0 && (
         <>
           <p className="takeaway">Did the <b>{formatNumber(errors)}</b> with an error get video?</p>

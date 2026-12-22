@@ -20,7 +20,7 @@ import { ERROR_TYPES, getDataDays, getDayCounts, getDurations, type DayCount } f
 export const dynamic = "force-dynamic";   // every visit reads the database
 export const metadata = { title: "Summary" };
 
-const sum = (rows: DayCount[], key: "connections" | "after" | "noVideo") => rows.reduce((all, row) => all + row[key], 0);
+const sum = (rows: DayCount[], key: "connections" | "after" | "noVideo" | "closed") => rows.reduce((all, row) => all + row[key], 0);
 
 export default async function SummaryPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   await requireDashboardAccess();   // before any database read
@@ -55,7 +55,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
       {badRange ? <p className="empty">From date is later than To date. Choose a valid range.</p>
         : total === 0 || !first || !last ? <p className="empty">No connections in this period.</p> : (
         <div className="summary-page">
-          <Health range={range} total={total} errors={errors} after={sum(withErrors, "after")} noVideo={sum(withErrors, "noVideo")} />
+          <Health range={range} total={total} errors={errors} after={sum(withErrors, "after")} noVideo={sum(withErrors, "noVideo")} closed={sum(withErrors, "closed")} />
           {errors > 0 && <ErrorTypes range={range} types={types} errors={errors} total={total} />}
           {errors > 0 && <DailyErrors counts={counts} days={shown} types={typeNames} partial={partialDays(days)} org={range.org} />}
           {errors > 0 && durations && <Durations range={range} data={durations} types={typeNames} />}

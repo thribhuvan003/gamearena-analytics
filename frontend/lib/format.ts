@@ -95,6 +95,8 @@ export const AGENT_TITLES: Record<AgentDim, string> = { device: "Device type", o
 export const END_LABELS: Record<EndReason, string> = { device_deleted: "Device deleted", not_in_use: "Not in use", ended_by_user: "Ended by user", manual: "Ended by staff", unknown: "Unknown" };
 export const AUTH_LABELS: Record<AuthType, string> = { regular: "Regular", external: "External", external_session: "External session", share: "Share", unknown: "Unknown" };
 
+const ERROR_FILTERS: Record<string, string> = { any: "with errors", during: "problem during use", closed: "socket closed at the end" };   // the SESSION_ERRORS that are not an error type
+
 export function cohortTitle(cohort: Cohort): string {   // The sheet title for a list, e.g. "No video, with errors · WebSocket · ws_error · client websocket read failed: …"
   switch (cohort.kind) {
     case "all":
@@ -115,6 +117,8 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       return [ERROR_NAMES[cohort.type], cohort.group?.name, cohort.lasted && `lasted ${cohort.lasted.toLowerCase()}`].filter(Boolean).join(" · ");
     case "when":
       return cohort.after ? "Error after video started" : "Error before video started";
+    case "ending":
+      return cohort.closed ? "Socket closed at the end" : "Problem during use";
     case "agent": {
       const parts = [AGENT_TITLES[cohort.dim], cohort.group];
       if (cohort.signature !== undefined) parts.push(FAMILY_LABELS[cohort.family!] ?? cohort.family!, cohort.signature);
@@ -131,11 +135,11 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
     }
     case "session": {
       const sessions = cohort.open === undefined ? "sessions" : cohort.open ? "sessions not ended" : "ended sessions";
-      const errors = cohort.errors === "any" ? "with errors" : cohort.errors && ERROR_NAMES[cohort.errors];
+      const errors = cohort.errors && (ERROR_FILTERS[cohort.errors] ?? ERROR_NAMES[cohort.errors as ErrorType]);
       const health = cohort.health && { affected: "with errors", observed: "with connections", without_errors: "with connections and no errors", no_connections: "without connections" }[cohort.health];
       return [
         cohort.sessionId ? `Connections of session ${shortId(cohort.sessionId)}` : `Connections of ${sessions}`, health, cohort.none && "no organization",
-        cohort.end && `end reason: ${END_LABELS[cohort.end].toLowerCase()}`, cohort.day && `started ${formatShortDay(cohort.day)}`, errors,
+        cohort.end && `end reason: ${END_LABELS[cohort.end].toLowerCase()}`, cohort.day && `started ${formatShortDay(cohort.day)}`, cohort.long && "over 24 h",   /* LONG_SESSION_HOURS */ errors,
         cohort.fps && "median fps under 30", cohort.device, cohort.auth && AUTH_LABELS[cohort.auth], cohort.metric && `with ${cohort.metric} readings`,
       ].filter(Boolean).join(" · ");
     }

@@ -183,9 +183,11 @@ Links: `session_id` and `connection_id` join the tables. There are no foreign ke
 | Sessions, not ended | sessions started in the range; not ended = no ended_at | those sessions |
 | Ended, end reasons | sessions with ended_at | those sessions |
 | Host runtime, median length | ended sessions only: ended_at − started_at | the ended sessions |
+| Sessions over 24 h | ended sessions with host runtime over 24 h, and their host runtime (`LONG_SESSION_HOURS`); none is left out of the totals | those sessions |
 | Recorded connection time | per connection disconnected_at − connected_at, added up; with how many connections have both | the connections |
 | Connections, per session | connections of those sessions | that list |
 | Connections with errors, error types | out of all connections; each type out of connections with errors | those connections |
+| Problem during use, socket closed at the end | the two groups of connections with errors (Rules); they add up to all with errors | those connections |
 | Sessions with errors | sessions with at least one connection with errors, out of sessions with connections; sessions without connections shown separately | those sessions |
 | Under 30 fps | out of connections with fps readings | that list |
 | Typical FPS, latency, jitter, bitrate | median of each connection's median, and how many connections have readings | connections with that metric |
@@ -221,6 +223,7 @@ flowchart LR
 | Outcome: no video ± errors; video with errors; video, no errors, complete or incomplete | `classify.decide_outcome` |
 | Stats: value[i] pairs with ts[i]; non-numbers are skipped, never 0; readings after the final disconnect are dropped; rows with no `connection_id` are never assigned | `classify.summarize_stats` |
 | Median = `statistics.median` (equal to SQL `percentile_cont(0.5)`) | `classify.summarize_stats`, `check_stats.sql` |
+| Connections with errors in two groups, worked out on the page (no pipeline change). Socket closed at the end: video started, `error_type` = ws_error, and `first_error_at` ≥ `disconnected_at` − 5 s. Problem during use: every other connection with errors, including one with no final disconnect. The two add up to all with errors | `queries.SOCKET_CLOSED`, `NEAR_END_SECONDS` |
 | Change `RULES_VERSION` and every session is redone, except one whose raw data expired (fewer raw events or stats rows than saved): its rows are kept | `rules.RULES_VERSION`, `read.READY_SESSIONS_SQL`, `store.PICK_SQL` |
 
 ## Checks
@@ -232,7 +235,7 @@ flowchart LR
 - Units: no unit is stored. The page shows latency and jitter in ms (the team's reading, to confirm) and bitrate as stored, with no unit.
 - A day is plotted, and counts toward the default range, from 30 connections per metric (`DAY_MIN`, tentative).
 - An OS · browser shows its typical value from 50 connections (`GROUP_MIN`); under that the table shows "—" and the count.
-- FPS ranges under 30, 30–45, 45–55 and 55+: are these the right cut points?
+- FPS ranges under 30, 30–45, 45–55 and 55+: are these the right cut points? Unchanged until KC confirms, and so is bitrate.
 - Readings after the final disconnect are dropped (196,437 locally); keep dropping them, or count them separately?
 
 ## Limits

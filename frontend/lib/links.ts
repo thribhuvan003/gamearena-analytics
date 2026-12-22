@@ -1,8 +1,8 @@
 // links.ts: the URL holds everything (dates, which list is open, which connection). backend/verify.ts checks the round trip.
 
-import { AGENT_DIMS, AUTH_TYPES, DURATIONS, END_REASONS, ERROR_TYPES, FAMILIES, FPS_BANDS, GROUP_DIMS, METRICS, OUTCOMES, SESSION_HEALTH, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
+import { AGENT_DIMS, AUTH_TYPES, DURATIONS, END_REASONS, ERROR_TYPES, FAMILIES, FPS_BANDS, GROUP_DIMS, METRICS, OUTCOMES, SESSION_ERRORS, SESSION_HEALTH, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
 
-const LISTS = ["all", "video", "outcome", "step", "errors", "type", "when", "agent", "stats", "session"] as const;
+const LISTS = ["all", "video", "outcome", "step", "errors", "type", "when", "ending", "agent", "stats", "session"] as const;
 
 // What the side sheet shows: a list (list + its filters + page) or one connection from it (sess + conn + epage). Empty = closed.
 export type View = {
@@ -31,7 +31,9 @@ export type View = {
   ext?: "1";          // session: not of an internal organization
   end?: string;       // session: end reason
   open?: "1" | "0";   // session: not ended, or ended
-  err?: string;       // session: "any" or an error type
+  long?: "1";         // session: ended, over LONG_SESSION_HOURS
+  closed?: "1" | "0"; // ending: socket closed at the end, or a problem during use
+  err?: string;       // session: SESSION_ERRORS
   fps?: "1";          // session: median fps under 30
   auth?: string;      // session: connection auth type
   metric?: string;    // session: connections with a metric
@@ -83,7 +85,7 @@ export function readView(params: Record<string, string | string[] | undefined>):
     list: oneOf(text("list"), LISTS), video: yesNo("video"), outcome: text("outcome"), step: text("step"),
     fam: text("fam"), sig: text("sig"), type: text("type"), after: yesNo("after"), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), msg: text("msg"),
     has: text("has"), short: flag("short"), small: flag("small"), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"),
-    none: flag("none"), ext: flag("ext"), end: text("end"), open: yesNo("open"), err: text("err"), fps: flag("fps"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    none: flag("none"), ext: flag("ext"), end: text("end"), open: yesNo("open"), long: flag("long"), closed: yesNo("closed"), err: text("err"), fps: flag("fps"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
     auth: text("auth"), metric: text("metric"), health: text("health"), host: flag("host"), sid: text("sid"), hostPage: page("hostPage"),
   };
 }
@@ -109,6 +111,8 @@ export function toCohort(view: View): Cohort | null {   // The connection list a
       return typeCohort(view);
     case "when":
       return view.after === undefined ? null : { kind: "when", after: view.after === "1" };
+    case "ending":
+      return view.closed === undefined ? null : { kind: "ending", closed: view.closed === "1" };
     case "agent":
       return agentCohort(view);
     case "stats":
@@ -162,7 +166,7 @@ function statsCohort(view: View): Cohort | null {   // A /stats list, or null if
 }
 
 function sessionCohort(view: View): Cohort | null {   // A /clients list, or null if a part is invalid
-  const end = oneOf(view.end, END_REASONS), err = oneOf(view.err, ["any", ...ERROR_TYPES] as const);
+  const end = oneOf(view.end, END_REASONS), err = oneOf(view.err, SESSION_ERRORS);
   const auth = oneOf(view.auth, AUTH_TYPES), metric = oneOf(view.metric, METRICS), health = oneOf(view.health, SESSION_HEALTH);
   if ((view.end !== undefined && !end) || (view.err !== undefined && !err)) return null;
   if ((view.auth !== undefined && !auth) || (view.metric !== undefined && !metric) || (view.sid !== undefined && !isUuid(view.sid))) return null;
@@ -170,7 +174,7 @@ function sessionCohort(view: View): Cohort | null {   // A /clients list, or nul
   if (view.host && (view.err || view.fps || view.dev || view.auth || view.metric || view.sid)) return null;
   if ((view.day !== undefined && !realDay(view.day)) || (view.dev !== undefined && (view.dev.length === 0 || view.dev.length > 200))) return null;   // reaches SQL only as a parameter
   return {
-    kind: "session", none: view.none ? true : undefined, external: view.ext ? true : undefined, day: view.day, end, open: view.open === undefined ? undefined : view.open === "1", errors: err, fps: view.fps ? true : undefined, device: view.dev, auth, metric, health, sessionId: view.sid,
+    kind: "session", none: view.none ? true : undefined, external: view.ext ? true : undefined, day: view.day, end, open: view.open === undefined ? undefined : view.open === "1", long: view.long ? true : undefined, errors: err, fps: view.fps ? true : undefined, device: view.dev, auth, metric, health, sessionId: view.sid,
   };
 }
 
@@ -190,6 +194,8 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
       return { list: "type", type: cohort.type, dim: cohort.group?.dim, grp: cohort.group?.name, lasted: cohort.lasted, msg: cohort.message };
     case "when":
       return { list: "when", after: cohort.after ? "1" : "0" };
+    case "ending":
+      return { list: "ending", closed: cohort.closed ? "1" : "0" };
     case "agent":
       return { list: "agent", dim: cohort.dim, grp: cohort.group, fam: cohort.family, sig: cohort.signature };
     case "stats":
@@ -198,7 +204,7 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
       };
     case "session":
       return {
-        list: "session", none: cohort.none ? "1" : undefined, ext: cohort.external ? "1" : undefined, day: cohort.day, end: cohort.end, open: cohort.open === undefined ? undefined : cohort.open ? "1" : "0", err: cohort.errors, fps: cohort.fps ? "1" : undefined, dev: cohort.device, auth: cohort.auth, metric: cohort.metric, health: cohort.health, sid: cohort.sessionId,
+        list: "session", none: cohort.none ? "1" : undefined, ext: cohort.external ? "1" : undefined, day: cohort.day, end: cohort.end, open: cohort.open === undefined ? undefined : cohort.open ? "1" : "0", long: cohort.long ? "1" : undefined, err: cohort.errors, fps: cohort.fps ? "1" : undefined, dev: cohort.device, auth: cohort.auth, metric: cohort.metric, health: cohort.health, sid: cohort.sessionId,
       };
   }
 }

@@ -5,7 +5,7 @@ import { AUTH_LABELS, formatNumber, formatReading, formatSeconds, END_LABELS, ER
 import { cohortView, href, hrefString } from "@/lib/links";
 import { END_REASONS, METRICS, type AuthType, type ClientConnections, type ClientPerformance, type ClientSessions, type ErrorType, type Organization, type Range, type SessionCohort } from "@backend/queries";
 
-type Row = ClientSessions & { name: string; internal: boolean; connections: ClientConnections[]; performance: ClientPerformance[]; connectionCount: number; affectedConnections: number; connectionHours: number; timedConnections: number };
+type Row = ClientSessions & { name: string; internal: boolean; connections: ClientConnections[]; performance: ClientPerformance[]; connectionCount: number; affectedConnections: number; connectionHours: number; timedConnections: number; closedConnections: number };
 type Filters = Omit<SessionCohort, "kind">;
 
 export function clientRows(sessions: ClientSessions[], connections: ClientConnections[], organizations: Organization[], performance: ClientPerformance[]): Row[] {
@@ -24,6 +24,7 @@ export function clientRows(sessions: ClientSessions[], connections: ClientConnec
       affectedConnections: matching.reduce((n, c) => n + c.errors, 0),
       connectionHours: matching.reduce((n, c) => n + c.seconds, 0) / 3600,
       timedConnections: matching.reduce((n, c) => n + c.timed, 0),
+      closedConnections: matching.reduce((n, c) => n + c.closed, 0),
     };
   }).sort((a, b) => b.sessions - a.sessions);
 }
@@ -69,11 +70,12 @@ function CountRow({ label, value, link }: { label: string; value: string; link: 
 }
 
 export function ClientOverview({ rows, range, internal }: { rows: Row[]; range: Range; internal: boolean }) {
-  const sum = (key: "sessions" | "connectionCount" | "affectedConnections" | "observed" | "affected" | "connectionHours" | "timedConnections") => rows.reduce((n, row) => n + row[key], 0);
+  const sum = (key: "sessions" | "connectionCount" | "affectedConnections" | "observed" | "affected" | "connectionHours" | "timedConnections" | "closedConnections" | "long") => rows.reduce((n, row) => n + row[key], 0);
   const endedHours = rows.some((row) => row.hours !== null) ? rows.reduce((n, row) => n + (row.hours ?? 0), 0) : null;
   const open = opener(range, { external: internal ? undefined : true });
   const sessions = sum("sessions"), connections = sum("connectionCount"), affectedConnections = sum("affectedConnections");
-  const observed = sum("observed"), affected = sum("affected");
+  const observed = sum("observed"), affected = sum("affected"), closed = sum("closedConnections");
+  const longHours = rows.some((row) => row.long_hours !== null) ? rows.reduce((n, row) => n + (row.long_hours ?? 0), 0) : null;
   return (
     <div className="client-overview">
       <div className="client-overview-grid">
@@ -84,7 +86,12 @@ export function ClientOverview({ rows, range, internal }: { rows: Row[]; range: 
         <Stat label="Recorded connection time" value={connectionTime(sum("connectionHours"), sum("timedConnections"))} link={open()} detail={covered(sum("timedConnections"), connections)} />
         <Stat label="Connections with errors" value={formatNumber(affectedConnections)} detail={`of ${formatNumber(connections)} (${percent(affectedConnections, connections)})`} link={open({ errors: "any" })} />
         <Stat label="Sessions with errors" value={formatNumber(affected)} detail={`of ${formatNumber(observed)} with connections (${percent(affected, observed)})`} link={open({ health: "affected" }, true)} />
+        <Stat label="Sessions over 24 h" value={formatNumber(sum("long"))} detail={`${hours(longHours)} host runtime`} link={open({ long: true }, true)} />
       </div>
+      <p className="client-coverage">
+        Connections with errors: <Link href={open({ errors: "during" })}>{formatNumber(affectedConnections - closed)} problem during use</Link>
+        {" · "}<Link href={open({ errors: "closed" })}>{formatNumber(closed)} socket closed at the end</Link>
+      </p>
       <p className="client-coverage">
         Sessions: <Link href={open({ health: "observed" }, true)}>{formatNumber(observed)} with connections</Link>
         {" · "}<Link href={open({ health: "without_errors" }, true)}>{formatNumber(observed - affected)} with no errors</Link>
@@ -137,6 +144,7 @@ function Usage({ row, open }: { row: Row; open: Open }) {
         <Stat label="Host runtime" value={hours(row.hours)} link={open({ open: false }, true)} detail="Host session start to end; ended sessions only" />
         <Stat label="Recorded connection time" value={connectionTime(row.connectionHours, row.timedConnections)} link={open()} detail={covered(row.timedConnections, row.connectionCount)} />
         <Stat label="Median session length" value={row.median === null ? "—" : formatSeconds(row.median)} link={open({ open: false }, true)} />
+        <Stat label="Sessions over 24 h" value={formatNumber(row.long)} detail={`${hours(row.long_hours)} host runtime`} link={open({ long: true }, true)} />
         <Stat label="Connections per session" value={(row.connectionCount / row.sessions).toFixed(1)} link={open()} />
       </div>
     </section>
@@ -152,6 +160,8 @@ function ConnectionHealth({ row, open }: { row: Row; open: Open }) {
       <div className="panel-head"><h2>Errors</h2></div>
       <dl className="client-counts">
         <CountRow label="Connections with errors" value={share(row.affectedConnections, row.connectionCount)} link={open({ errors: "any" })} />
+        <CountRow label="Problem during use" value={formatNumber(row.affectedConnections - row.closedConnections)} link={open({ errors: "during" })} />
+        <CountRow label="Socket closed at the end" value={formatNumber(row.closedConnections)} link={open({ errors: "closed" })} />
         <CountRow label="Sessions with errors" value={share(row.affected, row.observed)} link={open({ health: "affected" }, true)} />
         <CountRow label="Sessions with connections" value={formatNumber(row.observed)} link={open({ health: "observed" }, true)} />
         <CountRow label="Sessions with connections and no errors" value={formatNumber(row.observed - row.affected)} link={open({ health: "without_errors" }, true)} />

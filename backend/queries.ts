@@ -71,6 +71,7 @@ export type Cohort =
   | { kind: "errors"; video: boolean; family?: string; signature?: string }    // connections with errors, video or not, optionally of one family and one exact error
   | { kind: "type"; type: ErrorType; group?: { dim: GroupDim; name: string }; lasted?: Duration; message?: string }   // one error type of /summary, optionally only one device group, one duration or one logged error (MESSAGE_TEXT)
   | { kind: "when"; after: boolean }                                        // with errors and video: the first error came after video started, or before
+  | { kind: "ending"; closed: boolean }                                     // with errors: socket closed at the end (SOCKET_CLOSED), or a problem during use
   | { kind: "agent"; dim: AgentDim; group: string; family?: string; signature?: string }   // one device type, OS or browser, or those of its connections with one error
   | StatsCohort    // /stats
   | SessionCohort; // /clients
@@ -163,6 +164,8 @@ function cohortWhere(cohort: Cohort): { where: string; params: unknown[] } {   /
     }
     case "when":
       return { where: cohort.after ? AFTER_VIDEO : BEFORE_VIDEO, params };
+    case "ending":
+      return { where: cohort.closed ? SOCKET_CLOSED : DURING_USE, params };
     case "agent": {
       const parts = [`${GROUP_COLUMNS[cohort.dim]} = ${next(cohort.group)}`];
       if (cohort.signature !== undefined) parts.push(errorExists(cohort.family, cohort.signature, next));
@@ -276,8 +279,12 @@ export type ErrorType = (typeof ERROR_TYPES)[number];
 const AFTER_VIDEO = "c.first_error_at >= c.first_decode_at";
 const BEFORE_VIDEO = "c.first_error_at < c.first_decode_at";
 
-export type DayCount = { day: string; type: ErrorType | null; connections: number; after: number; noVideo: number };
+export type DayCount = { day: string; type: ErrorType | null; connections: number; after: number; noVideo: number; closed: number };   // closed: socket closed at the end
 export const NEAR_END_SECONDS = 5;   // "near the end" = in the last seconds before the final disconnect; an error logged after it does not count
+// Connections with errors, in two groups. "Socket closed at the end": video started, its error type is ws_error, and the first error
+// came no earlier than NEAR_END_SECONDS before the final disconnect. "Problem during use": every other connection with errors.
+const SOCKET_CLOSED = `(c.first_decode_at IS NOT NULL AND c.error_type = 'ws_error' AND c.first_error_at >= c.disconnected_at - INTERVAL '${NEAR_END_SECONDS} seconds')`;
+const DURING_USE = `(c.has_errors AND NOT coalesce(${SOCKET_CLOSED}, false))`;
 export type Durations = {
   counts: { duration: Duration | null; type: ErrorType | null; connections: number }[];   // null duration = not known, null type = no error
   types: { type: ErrorType; median: number; nearEnd: number }[];                          // of the connections with a known duration: the middle one in seconds, and how many had the error near the end
@@ -285,13 +292,14 @@ export type Durations = {
 type Group = { dim: GroupDim; name: string; total: number; errors: Record<ErrorType, number> };
 
 export async function getDayCounts(range: Range): Promise<DayCount[]> {   // Per day (UTC) and error type (null = no error): connections, how many had their first error after video started, and how many never logged a video start
-  const rows = await query<Record<"day" | "connections" | "after" | "no_video", string> & { type: ErrorType | null }>(`
+  const rows = await query<Record<"day" | "connections" | "after" | "no_video" | "closed", string> & { type: ErrorType | null }>(`
     SELECT (c.started_at AT TIME ZONE 'UTC')::DATE::STRING AS day, c.error_type AS type, count(*) AS connections,
-           count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.first_decode_at IS NULL) AS no_video
+           count(*) FILTER (WHERE ${AFTER_VIDEO}) AS after, count(*) FILTER (WHERE c.first_decode_at IS NULL) AS no_video,
+           count(*) FILTER (WHERE ${SOCKET_CLOSED}) AS closed
     FROM ${CONNS}
     GROUP BY 1, 2
     ORDER BY 1`, args(range));
-  return rows.map(({ day, type, ...row }) => ({ day, type, connections: Number(row.connections), after: Number(row.after), noVideo: Number(row.no_video) }));
+  return rows.map(({ day, type, ...row }) => ({ day, type, connections: Number(row.connections), after: Number(row.after), noVideo: Number(row.no_video), closed: Number(row.closed) }));
 }
 
 export async function getDurations(range: Range): Promise<Durations> {   // Connections per duration and error type, and each type's median and errors near the end
@@ -568,13 +576,18 @@ type SessionHealth = (typeof SESSION_HEALTH)[number];
 const AUTH_TYPE = "coalesce(c.auth_type, 'unknown')";
 
 // A /clients list: connections of the sessions in the range; none = without an organization, external = not of an internal one.
-export type SessionCohort = { kind: "session"; none?: boolean; external?: boolean; day?: string; end?: EndReason; open?: boolean; errors?: "any" | ErrorType; fps?: boolean; device?: string; auth?: AuthType; metric?: Metric; health?: SessionHealth; sessionId?: string };
+export const LONG_SESSION_HOURS = 24;   // "sessions over 24 h": ended, with host runtime over this
+// Connection error filters of /clients: any, one of the two groups of SOCKET_CLOSED, or one error type.
+export const SESSION_ERRORS = ["any", "during", "closed", ...ERROR_TYPES] as const;
+type SessionErrors = (typeof SESSION_ERRORS)[number];
+export type SessionCohort = { kind: "session"; none?: boolean; external?: boolean; day?: string; end?: EndReason; open?: boolean; long?: boolean; errors?: SessionErrors; fps?: boolean; device?: string; auth?: AuthType; metric?: Metric; health?: SessionHealth; sessionId?: string };
 
 function hostSessionWhere(cohort: SessionCohort, next: (value: unknown) => string): string {
   const parts = ["true"];
   if (cohort.none) parts.push("x.org_id IS NULL");
   if (cohort.external) parts.push(`NOT ${INTERNAL}`);
   if (cohort.day) parts.push(`(x.started_at AT TIME ZONE 'UTC')::DATE = ${next(cohort.day)}::DATE`);
+  if (cohort.long) parts.push(`x.ended_at - x.started_at > INTERVAL '${LONG_SESSION_HOURS} hours'`);
   if (cohort.end) parts.push(`x.host_end_reason = ${next(cohort.end)}`);
   if (cohort.open !== undefined) parts.push(cohort.open ? "x.ended_at IS NULL" : "x.ended_at IS NOT NULL");
   const withConnections = "EXISTS (SELECT 1 FROM client_connection_summary hc WHERE hc.session_id = x.session_id)";
@@ -590,6 +603,8 @@ function hostSessionWhere(cohort: SessionCohort, next: (value: unknown) => strin
 function sessionWhere(cohort: SessionCohort, next: (value: unknown) => string): string {
   const parts = [hostSessionWhere(cohort, next)];
   if (cohort.errors === "any") parts.push("c.has_errors");
+  else if (cohort.errors === "during") parts.push(DURING_USE);
+  else if (cohort.errors === "closed") parts.push(SOCKET_CLOSED);
   else if (cohort.errors) parts.push(`c.error_type = ${next(cohort.errors)}`);
   if (cohort.fps) parts.push(`EXISTS (SELECT 1 FROM connection_stats s WHERE s.connection_id = c.connection_id AND s.metric = 'fps' AND s.median < ${LOW_FPS})`);
   if (cohort.device) parts.push(`${GROUP_COLUMNS.device} = ${next(cohort.device)}`);
@@ -604,29 +619,30 @@ export async function getOrganizations(): Promise<Organization[]> {   // Every o
 
 // Grain: organization (null = none). Sessions: denominator = sessions started in the range; hours and median = ended ones only.
 // Connections: every connection of those sessions, per device, error type and auth type.
-export type ClientSessions = { org: string | null; sessions: number; open: number; observed: number; affected: number; hours: number | null; median: number | null; ends: number[] };
+export type ClientSessions = { org: string | null; sessions: number; open: number; observed: number; affected: number; hours: number | null; median: number | null; ends: number[]; long: number; long_hours: number | null };
 // seconds: recorded connection time, first connect to last disconnect, of the `timed` connections that have both.
-export type ClientConnections = { org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: number; errors: number; seconds: number; timed: number };
+export type ClientConnections = { org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: number; errors: number; closed: number; seconds: number; timed: number };   // closed: socket closed at the end
 export async function getClients(range: Range): Promise<{ sessions: ClientSessions[]; connections: ClientConnections[]; noStart: number }> {
   const length = "extract(epoch FROM x.ended_at - x.started_at)";
   const ends = END_REASONS.map((reason) => `count(*) FILTER (WHERE x.ended_at IS NOT NULL AND x.host_end_reason = '${reason}')`).join(", ");
   const [sessions, connections, [noStart]] = await Promise.all([
-    query<{ org: string | null; sessions: string; open: string; observed: string; affected: string; hours: number | null; median: number | null; ends: string[] }>(`
+    query<{ org: string | null; sessions: string; open: string; observed: string; affected: string; hours: number | null; median: number | null; ends: string[]; long: string; long_hours: number | null }>(`
       SELECT x.org_id::STRING AS org, count(*) AS sessions, count(*) FILTER (WHERE x.ended_at IS NULL) AS open,
              count(h.session_id) AS observed, count(*) FILTER (WHERE h.with_errors) AS affected,
-             sum(${length})::FLOAT8 / 3600 AS hours, percentile_cont(0.5) WITHIN GROUP (ORDER BY ${length})::FLOAT8 AS median, ARRAY[${ends}] AS ends
+             sum(${length})::FLOAT8 / 3600 AS hours, percentile_cont(0.5) WITHIN GROUP (ORDER BY ${length})::FLOAT8 AS median, ARRAY[${ends}] AS ends,
+             count(*) FILTER (WHERE ${length} > ${LONG_SESSION_HOURS * 3600}) AS long, sum(${length}) FILTER (WHERE ${length} > ${LONG_SESSION_HOURS * 3600})::FLOAT8 / 3600 AS long_hours
       FROM sessions x LEFT JOIN (SELECT session_id, bool_or(has_errors) AS with_errors FROM client_connection_summary GROUP BY session_id) h
         ON h.session_id = x.session_id WHERE ${SESSIONS_IN_RANGE} GROUP BY 1`, args(range)),
-    query<{ org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: string; errors: string; seconds: number; timed: string }>(`
+    query<{ org: string | null; device: string; type: ErrorType | null; auth: AuthType; connections: string; errors: string; closed: string; seconds: number; timed: string }>(`
       SELECT x.org_id::STRING AS org, ${GROUP_COLUMNS.device} AS device, c.error_type AS type, ${AUTH_TYPE} AS auth,
-             count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS errors,
+             count(*) AS connections, count(*) FILTER (WHERE c.has_errors) AS errors, count(*) FILTER (WHERE ${SOCKET_CLOSED}) AS closed,
              coalesce(sum(${CONNECTED}) FILTER (WHERE ${TIMED}), 0)::FLOAT8 AS seconds, count(*) FILTER (WHERE ${TIMED}) AS timed
       FROM ${SESSION_CONNS} GROUP BY 1, 2, 3, 4`, args(range)),
     query<{ n: string }>("SELECT count(*) AS n FROM sessions WHERE started_at IS NULL"),
   ]);
   return {
-    sessions: sessions.map((row) => ({ ...row, sessions: Number(row.sessions), open: Number(row.open), observed: Number(row.observed), affected: Number(row.affected), ends: row.ends.map(Number) })),
-    connections: connections.map((row) => ({ ...row, connections: Number(row.connections), errors: Number(row.errors), timed: Number(row.timed) })),
+    sessions: sessions.map((row) => ({ ...row, sessions: Number(row.sessions), open: Number(row.open), observed: Number(row.observed), affected: Number(row.affected), ends: row.ends.map(Number), long: Number(row.long) })),
+    connections: connections.map((row) => ({ ...row, connections: Number(row.connections), errors: Number(row.errors), closed: Number(row.closed), timed: Number(row.timed) })),
     noStart: Number(noStart.n),
   };
 }

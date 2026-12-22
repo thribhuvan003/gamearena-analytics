@@ -69,6 +69,7 @@ body:has(.page-nav) { padding-left: var(--nav-width); }
 /* Summary page (/summary) */
 .summary-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
 .health { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.error-split { margin: 0; font-size: 14px; color: var(--text-2); }
 .health-item { display: grid; gap: 6px; font-size: 15px; color: var(--text-2); }
 .health-item b { font-size: 56px; line-height: 1; letter-spacing: -0.03em; color: var(--text); font-variant-numeric: tabular-nums; }
 .health-item.good b { color: var(--ok-bar); }

@@ -180,6 +180,20 @@ async function verifySummary(range: Range, total: string, anyErrors: Set<string>
   check("errors after video without raw video", [...later].filter((id) => !ind.video.has(id)).length, 0);
   same("no video, before and after vs any error", new Set([...without, ...before, ...later]), anyErrors);
 
+  // The two groups of connections with errors: lists match, no overlap, together all with errors, and each ID meets its rule (written here again).
+  const closed = sum(days.filter((row) => row.type !== null).map((row) => row.closed));
+  const atEnd = await drillDown(range, { kind: "ending", closed: true }, closed, "socket closed at the end");
+  const during = await drillDown(range, { kind: "ending", closed: false }, anyErrors.size - closed, "problem during use");
+  check("problem during use and socket closed at the end overlap", [...atEnd].filter((id) => during.has(id)).length, 0);
+  same("problem during use and socket closed at the end vs any error", new Set([...atEnd, ...during]), anyErrors);
+  const { rows: [rule] } = await derived.query<{ wrong_closed: string; wrong_during: string }>(`
+    SELECT count(*) FILTER (WHERE connection_id = ANY($1::UUID[]) AND NOT coalesce(closed, false)) AS wrong_closed,
+           count(*) FILTER (WHERE connection_id = ANY($2::UUID[]) AND coalesce(closed, false)) AS wrong_during
+    FROM (SELECT connection_id, first_decode_at IS NOT NULL AND error_type = 'ws_error' AND first_error_at >= disconnected_at - INTERVAL '5 seconds' AS closed
+          FROM client_connection_summary WHERE connection_id = ANY($1::UUID[]) OR connection_id = ANY($2::UUID[]))`, [[...atEnd], [...during]]);
+  check("socket closed at the end: every one meets the rule", Number(rule.wrong_closed), 0);
+  check("problem during use: none meets the closed rule", Number(rule.wrong_during), 0);
+
   check("errors without a video start vs raw", noVideo, [...anyErrors].filter((id) => !ind.video.has(id)).length);
 
   const durations = await getDurations(range);
@@ -284,6 +298,9 @@ async function verifyClientPerformance(range: Range, cohort: SessionCohort, perf
 async function verifyClientConnections(range: Range, cohort: SessionCohort, rows: ClientConnections[], performance: ClientPerformance[], name: string) {
   await sameCount(range, cohort, sum(rows.map((one) => one.connections)), `${name} connections`);
   await sameCount(range, { ...cohort, errors: "any" }, sum(rows.map((one) => one.errors)), `${name} with errors`);
+  const closed = sum(rows.map((one) => one.closed));
+  await sameCount(range, { ...cohort, errors: "closed" }, closed, `${name} socket closed at the end`);
+  await sameCount(range, { ...cohort, errors: "during" }, sum(rows.map((one) => one.errors)) - closed, `${name} problem during use`);
   await verifyClientPerformance(range, cohort, performance, name);
   const { rows: auth } = await derived.query<{ auth: string; n: string }>(`
     SELECT coalesce(r.auth_type::STRING, 'unknown') AS auth, count(*) AS n FROM client_connection_summary c
@@ -331,6 +348,9 @@ async function verifyClients(range: Range) {   // /clients: sessions from raw, c
     check(`${name} not ended vs raw`, row.open, want.length - durations.length);
     check(`${name} hours vs raw`, row.hours?.toFixed(6) ?? null, durations.length ? (sum(durations) / 3600).toFixed(6) : null);
     check(`${name} median vs raw`, row.median?.toFixed(6) ?? null, medianOf(durations)?.toFixed(6) ?? null);
+    const long = durations.filter((seconds) => seconds > 24 * 3600);
+    check(`${name} sessions over 24 h vs raw`, row.long, long.length);
+    check(`${name} hours over 24 h vs raw`, row.long_hours?.toFixed(6) ?? null, long.length ? (sum(long) / 3600).toFixed(6) : null);
     check(`${name} completed session end reasons add up`, sum(row.ends), row.sessions - row.open);
     const at: Range = { ...range, org: row.org };
     const rows = clients.connections.filter((one) => one.org === row.org);
@@ -344,6 +364,7 @@ async function verifyClients(range: Range) {   // /clients: sessions from raw, c
     await verifyHostList(at, cohort, ids, sum(rows.map((one) => one.connections)), name);
     check(`${name} open host list`, await countHostSessions(at, { ...cohort, open: true }), row.open);
     check(`${name} ended host list`, await countHostSessions(at, { ...cohort, open: false }), row.sessions - row.open);
+    check(`${name} over 24 h host list`, await countHostSessions(at, { ...cohort, long: true }), row.long);
     for (const [i, end] of END_REASONS.entries()) check(`${name} completed ${end} host list`, await countHostSessions(at, { ...cohort, end, open: false }), row.ends[i]);
     await verifySessionHealth(at, cohort, row, ids, name);
     await verifyClientConnections(at, cohort, rows, performance.filter((p) => p.org === row.org), name);
