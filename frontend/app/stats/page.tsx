@@ -1,5 +1,5 @@
-// stats/page.tsx: the Stats page at /stats (docs/DESIGN.md). Three sections: coverage, four trends, and OS · browser. Without dates in
-// the URL it runs from the start of the steady run (getSteadyRange) to the newest data. Every number, point and dot opens its connections.
+// stats/page.tsx: the Stats page at /stats (docs/DESIGN.md): coverage, four trends, and OS · browser.
+// Without dates in the URL it runs from the start of the latest steady run (getSteadyRange) to the newest data.
 
 import Link from "next/link";
 import AutoRefresh from "@/components/AutoRefresh";
@@ -12,30 +12,31 @@ import Trend from "@/components/stats/Trend";
 import { requireDashboardAccess } from "@/lib/auth/access";
 import { localPreview } from "@/lib/auth/policy";
 import { formatDay, formatNumber, percent } from "@/lib/format";
-import { cohortView, href, readRange } from "@/lib/links";
+import { cohortView, href, isReversed, readRange } from "@/lib/links";
 import { partialDays, weeksOf } from "@/lib/weeks";
 import { DAY_MIN, getDataDays, getStats, getSteadyRange, METRICS, type StatsCohort } from "@backend/queries";
 
-export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
-export const metadata = { title: "Stats" };   // The browser tab's title
+export const dynamic = "force-dynamic";   // every visit reads the database
+export const metadata = { title: "Stats" };
 
 // The Monday of a day's UTC week (the start of an ISO week, like the SQL's START_WEEK).
 const mondayOf = (day: string) => new Date(Date.parse(day) - ((new Date(day).getUTCDay() + 6) % 7) * 86_400_000).toISOString().slice(0, 10);
 
-export default async function StatsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {   // Reads the dates from the URL and renders the page
+export default async function StatsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   await requireDashboardAccess();   // before any database read
   const chosen = readRange(await searchParams);
-  const steady = chosen.from || chosen.to ? null : await getSteadyRange();
+  const [steady, days] = await Promise.all([chosen.from || chosen.to ? null : getSteadyRange(), getDataDays()]);
   const range = steady ? { from: steady.from, to: null, org: chosen.org } : chosen;   // open-ended: always up to the newest data
-  const badRange = range.from !== null && range.to !== null && range.from > range.to;
-  const days = await getDataDays();
+  const badRange = isReversed(range);
   const partial = partialDays(days);
   const stats = badRange ? null : await getStats(range, partial);
   const first = range.from && days.first && range.from > days.first ? range.from : days.first;
   const last = range.to && days.last && range.to < days.last ? range.to : days.last;
   const every = first && last && first <= last ? weeksOf({ first, last }).flat().filter((day): day is string => day !== null) : [];
   const weekStarts = [...new Set(every.map(mondayOf))];
-  const open = (cohort: Omit<StatsCohort, "kind">, n: number) => <Link href={href(range, cohortView({ kind: "stats", ...cohort }))} prefetch={false} className="num-link">{formatNumber(n)}</Link>;
+  const open = (cohort: Omit<StatsCohort, "kind">, n: number) => (
+    <Link href={href(range, cohortView({ kind: "stats", ...cohort }))} prefetch={false} className="num-link">{formatNumber(n)}</Link>
+  );
   const coverage = stats?.coverage;
   const noStats = coverage ? coverage.total - coverage.withStats : 0;
 
@@ -83,7 +84,6 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
           </section>
 
           <Environment range={range} groups={stats.environments} />
-
         </div>
       )}
     </main>

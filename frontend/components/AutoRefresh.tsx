@@ -1,11 +1,11 @@
-// AutoRefresh.tsx: reloads the dashboard's numbers from the database every 5 min while the tab is visible. Used by app/page.tsx.
+// AutoRefresh.tsx: reloads the page's numbers every 5 min and on returning to the tab; nothing while the tab is hidden.
 
 "use client";
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 
-export default function AutoRefresh() {   // Refreshes the server data every 5 min and on returning to the tab; does nothing while the tab is hidden
+export default function AutoRefresh() {
   const router = useRouter();
 
   useEffect(() => {

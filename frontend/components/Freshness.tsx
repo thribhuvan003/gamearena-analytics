@@ -1,5 +1,4 @@
-// Freshness.tsx: how new the numbers are: the newest telemetry in them and when the pipeline last finished. Says so when its latest round did not finish.
-// Used by app/page.tsx and app/summary/page.tsx.
+// Freshness.tsx: how new the numbers are (newest data, last finished pipeline run), and a note when the latest run did not finish.
 
 import { formatClock } from "@/lib/format";
 import { getFreshness } from "@backend/queries";

@@ -1,5 +1,4 @@
 // SplitBar.tsx: one bar in parts that make up a whole, each with its count and share below; a part opens its connections.
-// Used by Health.tsx.
 
 import Link from "next/link";
 import { formatNumber, percent } from "@/lib/format";
@@ -8,7 +7,7 @@ import type { Cohort, Range } from "@backend/queries";
 
 export type Part = { name: string; value: number; color: string; cohort: Cohort };
 
-export default function SplitBar({ range, parts }: { range: Range; parts: Part[] }) {   // The bar and its counts
+export default function SplitBar({ range, parts }: { range: Range; parts: Part[] }) {
   const whole = parts.reduce((sum, part) => sum + part.value, 0);
   return (
     <div className="split">

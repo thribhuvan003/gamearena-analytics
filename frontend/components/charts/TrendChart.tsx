@@ -1,6 +1,6 @@
 "use client";
 // TrendChart.tsx: the connections with an error per day, as a curve. The highest day has its number on it, the others show theirs on hover.
-// Opens on the latest 30 days, with a scrollbar for earlier ones; partial days are dashed. Used by DailyErrors.tsx.
+// Opens on the latest 30 days, with a scrollbar for earlier ones; partial days are dashed.
 
 import { useMemo } from "react";
 import { formatDay, formatNumber, formatShortDay, percent } from "@/lib/format";

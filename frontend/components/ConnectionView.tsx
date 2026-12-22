@@ -1,16 +1,11 @@
-// ConnectionView.tsx: one client connection: its outcome, its milestones (actual events, missing ones shown as missing), its stats
-// medians, its errors by exact text as logged, with the client stage and time, and its full raw timeline (which also shows every other
-// event), opened at its first error.
-// Used by Sheet.tsx.
+// ConnectionView.tsx: one connection (?conn=): outcome, milestones, stats medians, its errors as logged, and the raw timeline.
 
 import Timeline from "./Timeline";
 import { FAMILY_LABELS, formatClock, formatNumber, formatReading, formatSeconds, OUTCOME_LABELS } from "@/lib/format";
-import type { href } from "@/lib/links";
+import type { Href } from "@/lib/links";
 import { countTimeline, getConnection, getConnectionEvents, getConnectionStats, getTimeline, METRICS, timelinePageAt, type ConnectionEventRow } from "@backend/queries";
 
-type Href = ReturnType<typeof href>;
-
-// Reads the connection, its stats, its events and one timeline page. Shown for ?conn=. eventPage unset = the page of its first error.
+// eventPage unset = open the timeline at the page of the first error.
 export default async function ConnectionView({ sessionId, connectionId, eventPage, pageHref }: { sessionId: string; connectionId: string; eventPage?: number; pageHref: (page: number) => Href }) {
   const [detail, events, stats, total] = await Promise.all([
     getConnection(connectionId),
@@ -18,11 +13,12 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
     getConnectionStats(connectionId),
     countTimeline(sessionId, connectionId),
   ]);
-  const jump = eventPage === undefined && detail?.first_error_at != null;   // first opened: go to the first error
-  const page = eventPage ?? (jump ? await timelinePageAt(sessionId, connectionId, detail!.first_error_at!) : 0);
-  const timeline = await getTimeline(sessionId, connectionId, page);
   if (!detail) return <p className="empty">This connection isn&apos;t processed yet: its session is still open, or the pipeline hasn&apos;t run since.</p>;
-  const milestone = (date: Date | null) => (date ? formatClock(date) : <span className="muted">not recorded</span>);   // a milestone time, or that it is missing
+  const firstError = eventPage === undefined ? detail.first_error_at : null;
+  const jump = firstError != null;
+  const page = eventPage ?? (firstError != null ? await timelinePageAt(sessionId, connectionId, firstError) : 0);
+  const timeline = await getTimeline(sessionId, connectionId, page);
+  const milestone = (date: Date | null) => (date ? formatClock(date) : <span className="muted">not recorded</span>);
 
   return (
     <div className="sheet-body">
@@ -42,7 +38,7 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
             .map((row) => `${row.metric} ${formatReading(row.median)}`).join(" · ")}</dd></div>
       </dl>
 
-      <EventGroup title="Errors" rows={events} />
+      <Errors rows={events} />
 
       <Timeline rows={timeline} total={total} page={page} pageHref={pageHref} jump={jump}
         marks={{ connectedAt: detail.connected_at, videoAt: detail.first_decode_at, disconnectedAt: detail.disconnected_at, firstErrorAt: detail.first_error_at }} />
@@ -50,12 +46,12 @@ export default async function ConnectionView({ sessionId, connectionId, eventPag
   );
 }
 
-function EventGroup({ title, rows }: { title: string; rows: ConnectionEventRow[] }) {   // The connection's errors, each exactly as logged, with its stage, first time and how often
+function Errors({ rows }: { rows: ConnectionEventRow[] }) {   // Each error exactly as logged, with its stage, first time and how often
   if (rows.length === 0) return null;
   const times = rows.reduce((sum, row) => sum + Number(row.times), 0);
   return (
     <>
-      <h3 className="sheet-h3">{title} <span className="muted">{formatNumber(times)} logged</span></h3>
+      <h3 className="sheet-h3">Errors <span className="muted">{formatNumber(times)} logged</span></h3>
       <ul className="rows">
         {rows.map((row) => (
           <li key={`${row.signature}|${row.stage}|${row.level}|${row.source}`} className="row">

@@ -12,7 +12,7 @@ STATS_METRICS = ("fps", "latency", "jitter", "bitrate")
 
 # Classify each client connection of one session.
 # Returns (client_events rows, client_connection_summary rows).
-def classify_session(events, user_agents, auth_types=None):
+def classify_session(events, user_agents, auth_types):
     events_by_connection = {}
     for event in events:
         # role = whose connection it is; source = who logged the event.
@@ -40,7 +40,7 @@ def classify_session(events, user_agents, auth_types=None):
         user_agent = user_agents.get(connection_id)
         connection["user_agent"] = user_agent
         connection.update(useragent.parse(user_agent))
-        connection["auth_type"] = (auth_types or {}).get(connection_id)
+        connection["auth_type"] = auth_types.get(connection_id)
 
         connection["lifecycle_complete"] = is_lifecycle_complete(connection)
         connection["outcome"] = decide_outcome(connection)

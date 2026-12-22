@@ -126,7 +126,7 @@ LEFT JOIN sessions x ON x.session_id = p.session_id
 WHERE p.processed_at IS NOT NULL AND (x.session_id IS NULL OR x.ended_at IS NULL)
 """
 
-# The auth type of the connections of sessions saved before it was stored.
+# Fills auth_type for connections saved before that column existed.
 AUTH_TYPES_SQL = f"""
 UPDATE client_connection_summary AS o
 SET auth_type = r.auth_type::STRING
@@ -197,12 +197,10 @@ STATS_COLUMNS = {
 FOUND_COLUMNS = read.ReadySession._fields
 
 
-# Add a "running" round and return its ID.
 def start_round(conn):
     return conn.execute(START_ROUND_SQL).fetchone()[0]
 
 
-# Save the round's result: ok or failed, and why.
 def finish_round(conn, round_id, status, error=None):
     parameters = {"round_id": round_id, "status": status, "error": error}
     conn.execute(FINISH_ROUND_SQL, parameters)
@@ -239,8 +237,9 @@ def save_sessions(conn, batch, client_events, outcomes, stats, sessions, round_i
     return len(saved), len(outcomes), len(client_events)
 
 
-# Copy the organizations; give saved sessions without a sessions row theirs (and their connections' auth type),
-# and fill in those whose host session has ended (or appeared) since. The caller commits. Returns how many sessions changed.
+# Copy the organizations. Add the missing sessions rows of saved sessions (and fill their connections'
+# auth_type), and update those whose host session ended (or appeared) since. The caller commits.
+# Returns how many sessions rows changed.
 def refresh_from_hosts(conn):
     conn.execute(ORGANIZATIONS_SQL, {"internal": config.INTERNAL_ORGS})
     saved = conn.execute(SESSIONS_TO_REFRESH_SQL).fetchall()

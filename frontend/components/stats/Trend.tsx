@@ -3,7 +3,7 @@
 
 import Link from "next/link";
 import Tabs from "@/components/charts/Tabs";
-import DailyChart from "@/components/stats/DailyChart";
+import DailyChart, { type DayPoint } from "@/components/stats/DailyChart";
 import { FPS_BAND_COLORS, formatNumber, formatReading, formatShortDay, fpsBandLabel, percent } from "@/lib/format";
 import { cohortView, href, hrefString } from "@/lib/links";
 import { DAY_MIN, type Metric, type Range, type Stats } from "@backend/queries";
@@ -17,7 +17,7 @@ export const UNIT: Record<Metric, string> = { fps: "fps", latency: "ms", jitter:
 type Row = { day?: string; week?: string; n: number; typical: number };
 
 // One point per date in order; under DAY_MIN the value stays null. A week is partial when it holds a partial day.
-function pointsFor(rows: Row[], dates: string[], field: "day" | "week", range: Range, metric: Metric, partial: string[]) {
+function pointsFor(rows: Row[], dates: string[], field: "day" | "week", range: Range, metric: Metric, partial: string[]): DayPoint[] {
   const byDate = new Map(rows.map((row) => [row[field], row]));
   return dates.map((date) => {
     const row = byDate.get(date);
@@ -51,28 +51,35 @@ function FpsHead({ range, bands, n }: { range: Range; bands: number[]; n: number
   );
 }
 
-type Point = ReturnType<typeof pointsFor>[number];
-function DayFacts({ points, unit }: { points: Point[]; unit: string }) {   // The latest, lowest and highest whole plotted day; each opens its list
+function DayFacts({ points, unit }: { points: DayPoint[]; unit: string }) {   // The latest, lowest and highest whole plotted day; each opens its list
   const whole = points.filter((point) => point.typical !== null && !point.partial);
   if (!whole.length) return null;
-  const by = (pick: (a: Point, b: Point) => boolean) => whole.reduce((a, b) => (pick(a, b) ? b : a));
-  const fact = (name: string, point: Point) => (
+  const by = (pick: (a: DayPoint, b: DayPoint) => boolean) => whole.reduce((a, b) => (pick(a, b) ? b : a));
+  const fact = (name: string, point: DayPoint) => (
     <div>
       <span className="band-name">{name}</span>
       <Link href={point.link} prefetch={false}><b>{formatReading(point.typical as number)}</b> {unit}</Link>
       <span className="band-n">{formatShortDay(point.day)} · typical of {formatNumber(point.n)} connections</span>
     </div>
   );
-  return <div className="fps-bands day-facts">{fact("Latest whole day", whole[whole.length - 1])}{fact("Lowest day", by((a, b) => b.typical! < a.typical!))}{fact("Highest day", by((a, b) => b.typical! > a.typical!))}</div>;
+  return (
+    <div className="fps-bands day-facts">
+      {fact("Latest whole day", whole[whole.length - 1])}
+      {fact("Lowest day", by((a, b) => b.typical! < a.typical!))}
+      {fact("Highest day", by((a, b) => b.typical! > a.typical!))}
+    </div>
+  );
 }
 
 export default function Trend({ range, metric, stats, every, weekStarts, partial }: { range: Range; metric: Metric; stats: Stats; every: string[]; weekStarts: string[]; partial: string[] }) {   // every = each day shown, weekStarts = each UTC Monday shown, both in order; partial = days that are not whole
   const overall = stats.period.find((row) => row.metric === metric);
   const daily = pointsFor(stats.days.filter((row) => row.metric === metric), every, "day", range, metric, partial);
   const weekly = pointsFor(stats.weeks.filter((row) => row.metric === metric), weekStarts, "week", range, metric, partial);
-  const chart = (points: ReturnType<typeof pointsFor>, grain: "day" | "week") => (
+  const chart = (points: DayPoint[], grain: "day" | "week") => (
     <DailyChart points={points} min={DAY_MIN} label={`Typical ${metric} per start ${grain}`} grain={grain} color={COLOR[metric]} reference={overall?.reference ?? null} unit={UNIT[metric]} />);
-  const connections = (cohort: { short?: true }, n: number) => <Link href={href(range, cohortView({ kind: "stats", has: metric, ...cohort }))} prefetch={false} className="num-link">{formatNumber(n)}</Link>;
+  const connections = (cohort: { short?: true }, n: number) => (
+    <Link href={href(range, cohortView({ kind: "stats", has: metric, ...cohort }))} prefetch={false} className="num-link">{formatNumber(n)}</Link>
+  );
   return (
     <section className="card panel" aria-label={LABEL[metric]}>
       <div className="panel-head">

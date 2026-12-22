@@ -4,8 +4,8 @@
 -- The rules are written here a second time on purpose, separately from pipeline/rules.py and
 -- pipeline/classify.py, so a mistake in one of them shows.
 --
--- The two raw tables are the defaults; just check swaps in ANALYTICS_EVENTS_TABLE and
--- ANALYTICS_CONNECTIONS_TABLE. Events with a future date do not count until that time.
+-- The raw tables are the defaults; just check swaps in the ANALYTICS_*_TABLE settings.
+-- Events with a future date do not count until that time.
 
 
 -- Check 1, connections: each client connection of a processed session is stored once, with the right times.

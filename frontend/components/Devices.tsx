@@ -1,7 +1,4 @@
-// Devices.tsx: which errors happen on which devices. One card with three closed dropdowns: device type, operating system and browser.
-// Each opens to its names (most connections first, Unknown last): connections, how many had errors, its most common errors, and the
-// rest of its errors in a closed "more errors" dropdown.
-// Every number opens its connections. Used by app/page.tsx.
+// Devices.tsx: errors by device type, OS and browser: each name's connections, how many had errors, and its most common errors.
 
 import TreeRow, { Dropdown } from "./TreeRow";
 import { AGENT_TITLES, FAMILY_LABELS, formatNumber, percent } from "@/lib/format";
@@ -9,7 +6,7 @@ import { AGENT_DIMS, getAgentErrors, getAgents, type AgentDim, type AgentErrorRo
 
 const TOP_ERRORS = 4;   // errors shown open per device type, OS or browser; the rest are one click away
 
-export default async function Devices({ range }: { range: Range }) {   // Reads the numbers once and lays out the three dropdowns
+export default async function Devices({ range }: { range: Range }) {
   const [rows, errors] = await Promise.all([getAgents(range), getAgentErrors(range)]);
   const devices = rows.filter((row) => row.dim === "device");
   const total = String(devices.reduce((sum, row) => sum + Number(row.connections), 0));

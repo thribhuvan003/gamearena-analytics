@@ -64,7 +64,7 @@ def played(connection="client-1", at=0):
 # Classify events. Returns the event rows and {connection: outcome}.
 def run(events):
     client_events, outcomes = classify.classify_session(
-        sorted(events, key=lambda e: e["recorded_at"]), {}
+        sorted(events, key=lambda e: e["recorded_at"]), {}, {}
     )
     return client_events, {o["connection_id"]: o for o in outcomes}
 

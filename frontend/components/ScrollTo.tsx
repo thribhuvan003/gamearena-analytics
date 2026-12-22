@@ -1,5 +1,5 @@
 "use client";
-// ScrollTo.tsx: scrolls the element with this id into view once it is on the page. Used by Timeline.tsx to open at the first error.
+// ScrollTo.tsx: scrolls the element with this id into view once it is on the page (the timeline's first error).
 
 import { useEffect } from "react";
 

@@ -161,14 +161,13 @@ FROM {config.HOST_SESSIONS_TABLE}
 WHERE id = ANY(%(ids)s::UUID[])
 """
 
-# Every raw table the pipeline reads, with its setting.
-RAW_TABLES = {
-    "ANALYTICS_EVENTS_TABLE": config.EVENTS_TABLE,
-    "ANALYTICS_STATS_TABLE": config.STATS_TABLE,
-    "ANALYTICS_CONNECTIONS_TABLE": config.CONNECTIONS_TABLE,
-    "ANALYTICS_HOST_SESSIONS_TABLE": config.HOST_SESSIONS_TABLE,
-    "ANALYTICS_ORGS_TABLE": config.ORGS_TABLE,
-}
+# Fails unless every derived table exists with the columns setup.sql added later (just setup).
+SETUP_CHECK_SQL = """
+SELECT c.auth_type, p.stats_count, p.last_stats_at
+FROM client_connection_summary c, processed_sessions p, client_events, connection_stats,
+     sessions, organizations, pipeline_rounds
+LIMIT 0
+"""
 
 
 # Return the finished sessions that need classifying, oldest first.
@@ -233,10 +232,25 @@ def read_host_sessions(conn, session_ids):
     return {row["id"]: row for row in rows}
 
 
-# Stop with the setting's name when a raw table cannot be read.
-def check_raw_tables(conn):
-    for setting, table in RAW_TABLES.items():
+# Stop with one plain line when a table the pipeline needs is missing, instead of a SQL traceback.
+def check_tables(conn):
+    for setting, table in config.RAW_TABLES.items():
         try:
             conn.execute(f"SELECT 1 FROM {table} LIMIT 0")
         except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidCatalogName):
-            raise SystemExit(f"{setting}: table {table} not found")
+            raise SystemExit(
+                f"Raw table {table} not found. Set {setting} to the right table "
+                "(docs/configuration.md)."
+            )
+
+    try:
+        conn.execute(SETUP_CHECK_SQL)
+    except (
+        psycopg.errors.UndefinedTable,
+        psycopg.errors.UndefinedColumn,
+        psycopg.errors.InvalidCatalogName,
+    ):
+        raise SystemExit(
+            f"Derived tables missing or out of date in {config.DB_NAME}: "
+            "run `just setup` (safe to run again)."
+        )

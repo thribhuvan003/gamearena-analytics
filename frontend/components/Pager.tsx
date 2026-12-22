@@ -1,10 +1,10 @@
-// Pager.tsx: "1–50 of 1,279" with Previous / Next links. Used by Sheet.tsx (connection lists) and Timeline.tsx (raw events).
+// Pager.tsx: "1–50 of 1,279" with Previous / Next links, under the sheet's lists and the timeline.
 
 import Link from "next/link";
 import { formatNumber } from "@/lib/format";
-import type { href } from "@/lib/links";
+import type { Href } from "@/lib/links";
 
-export default function Pager({ page, size, shown, total, pageHref }: { page: number; size: number; shown: number; total: number; pageHref: (page: number) => ReturnType<typeof href> }) {   // The range shown and links to the neighbouring pages
+export default function Pager({ page, size, shown, total, pageHref }: { page: number; size: number; shown: number; total: number; pageHref: (page: number) => Href }) {
   const last = Math.max(0, Math.ceil(total / size) - 1);
   if (total <= size && page === 0) return null;
   const from = page * size;

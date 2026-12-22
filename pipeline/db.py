@@ -5,7 +5,6 @@ import psycopg
 from pipeline import config
 
 
-# Connect with the settings from config.py.
 def connect():
     optional = {}
     if config.DB_SSLROOTCERT:

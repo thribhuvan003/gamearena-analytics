@@ -1,8 +1,8 @@
-// sign-in/page.tsx: the sign-in page: one Google button; only allowed, verified emails get past it.
+// sign-in/page.tsx: where proxy.ts sends signed-out visitors: one Google button; only allowed, verified emails get past it.
 
 import SignInButton from "@/components/auth/SignInButton";
 
-export default function SignInPage() {   // Shows the sign-in prompt. proxy.ts sends signed-out visitors here
+export default function SignInPage() {
   return (
     <main className="sign-in">
       <h1>Client Connections</h1>

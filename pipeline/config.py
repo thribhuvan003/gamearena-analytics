@@ -82,6 +82,15 @@ FULL_CHECK_HOURS = int(
 # sessions over. Must be longer than one batch takes.
 CLAIM_TIMEOUT_MINUTES = int(os.environ.get("ANALYTICS_CLAIM_TIMEOUT_MINUTES", "30"))
 
+# Every raw table, by its setting.
+RAW_TABLES = {
+    "ANALYTICS_EVENTS_TABLE": EVENTS_TABLE,
+    "ANALYTICS_STATS_TABLE": STATS_TABLE,
+    "ANALYTICS_CONNECTIONS_TABLE": CONNECTIONS_TABLE,
+    "ANALYTICS_HOST_SESSIONS_TABLE": HOST_SESSIONS_TABLE,
+    "ANALYTICS_ORGS_TABLE": ORGS_TABLE,
+}
+
 # Databases that must never hold the derived tables.
 PROTECTED_DATABASES = {
     "gamearena_analytics",
@@ -89,12 +98,7 @@ PROTECTED_DATABASES = {
     "defaultdb",
     "system",
     "postgres",
-    EVENTS_TABLE.split(".")[0].lower(),
-    STATS_TABLE.split(".")[0].lower(),
-    CONNECTIONS_TABLE.split(".")[0].lower(),
-    HOST_SESSIONS_TABLE.split(".")[0].lower(),
-    ORGS_TABLE.split(".")[0].lower(),
-}
+} | {table.split(".")[0].lower() for table in RAW_TABLES.values()}
 
 
 # Stop with a clear message if a setting is invalid or unsafe.
@@ -120,13 +124,7 @@ def validate_config():
 
     # These names are put into SQL, so only plain names are allowed.
     table_name = r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){2}"
-    for setting, table in (
-        ("ANALYTICS_EVENTS_TABLE", EVENTS_TABLE),
-        ("ANALYTICS_STATS_TABLE", STATS_TABLE),
-        ("ANALYTICS_CONNECTIONS_TABLE", CONNECTIONS_TABLE),
-        ("ANALYTICS_HOST_SESSIONS_TABLE", HOST_SESSIONS_TABLE),
-        ("ANALYTICS_ORGS_TABLE", ORGS_TABLE),
-    ):
+    for setting, table in RAW_TABLES.items():
         if not re.fullmatch(table_name, table):
             raise SystemExit(
                 f"{setting} must be database.schema.table with letters, digits "

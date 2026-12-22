@@ -1,6 +1,4 @@
-// TreeRow.tsx: one row of the outcome tree (a label, its share of all connections when given, and the count that opens its list), and
-// the dropdown that opens a row to the rows under it.
-// Used by Outcomes.tsx and ErrorFamilies.tsx.
+// TreeRow.tsx: one tree row (label, share of whole when given, the count that opens its list), and the dropdown that opens a row.
 
 import Link from "next/link";
 import type { ReactNode } from "react";

@@ -18,7 +18,6 @@ BATCH_RETRY_SECONDS = 1
 FULL_CHECK_RETRY_SECONDS = 3600
 
 
-# Read the command line and run the command.
 def main():
     parser = argparse.ArgumentParser(
         prog="python -m pipeline",
@@ -81,7 +80,7 @@ def run(args):
     next_full_check = time.monotonic()
 
     with db.connect() as conn:
-        read.check_raw_tables(conn)
+        read.check_tables(conn)
 
     # docker stop is handled like Ctrl+C.
     signal.signal(signal.SIGTERM, signal.default_int_handler)

@@ -1,14 +1,14 @@
-// TypeDetail.tsx: above the list of one error type: how many of its connections have no video, how many had their first error after video started, and every error they logged, as logged.
-// Each error opens only the connections that logged it (shown as a chip that removes the filter). Used by Sheet.tsx.
+// TypeDetail.tsx: above one error type's list: how many had no video or an error after video, and every error they logged, as logged.
+// Each error filters the list to the connections that logged it; the chip removes the filter.
 
 import Link from "next/link";
 import { formatNumber, percent } from "@/lib/format";
 import { cohortView, href } from "@/lib/links";
 import { getTypeDetail, type ErrorType, type Range } from "@backend/queries";
 
-export default async function TypeDetail({ range, type, total, message }: { range: Range; type: ErrorType; total: number; message?: string }) {   // The two parts; message = the error the list is filtered to
-  const { after, noVideo, messages } = await getTypeDetail(range, type);
+export default async function TypeDetail({ range, type, total, message }: { range: Range; type: ErrorType; total: number; message?: string }) {   // message = the error the list is filtered to
   if (total === 0) return null;
+  const { after, noVideo, messages } = await getTypeDetail(range, type);
   const before = total - after - noVideo;
   const open = (text?: string) => href(range, cohortView({ kind: "type", type, message: text }));
   return (

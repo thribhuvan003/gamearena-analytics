@@ -10,7 +10,7 @@ const keys = ["NODE_ENV", "AUTH_MODE", "AUTH_ALLOWED_EMAILS", "APP_BASE_URL",
   "BETTER_AUTH_SECRET", "AUTH_DATABASE_URL", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"];
 const before = Object.fromEntries(keys.map((key) => [key, env[key]]));
 
-afterEach(() => {   // Puts every setting a test changed back as it was. Run by node:test after each test
+afterEach(() => {   // puts every setting a test changed back
   for (const key of keys) {
     if (before[key] === undefined) delete env[key];
     else env[key] = before[key];

@@ -1,5 +1,4 @@
-// Durations.tsx: how long the connections with an error lasted, from connect to final disconnect (not how long video played). A dropdown picks the
-// error type. One bar per duration, as a share of the connections with that error; hover says what a bar means, a click opens its connections.
+// Durations.tsx: how long connections with an error lasted, connect to final disconnect (not video time): one bar per duration, per error type.
 
 import Link from "next/link";
 import Tabs from "@/components/charts/Tabs";
@@ -8,7 +7,7 @@ import { cohortView, href } from "@/lib/links";
 import { DURATIONS, NEAR_END_SECONDS, type Durations as DurationData, type ErrorType, type Range } from "@backend/queries";
 import { BAR, BAR_LIGHT } from "./colors";
 
-export default function Durations({ range, data, types }: { range: Range; data: DurationData; types: ErrorType[] }) {   // The card
+export default function Durations({ range, data, types }: { range: Range; data: DurationData; types: ErrorType[] }) {
   const count = (isIn: (row: DurationData["counts"][number]) => boolean) => data.counts.filter(isIn).reduce((sum, row) => sum + row.connections, 0);
   const total = count(() => true);
   const tabs = types.map((type) => {

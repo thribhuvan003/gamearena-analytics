@@ -92,7 +92,6 @@ LIMIT 5
 """
 
 
-# Print the status.
 def show_status(conn):
     print("Client connections by outcome:")
     for outcome, connections in conn.execute(OUTCOMES_SQL).fetchall():
@@ -157,27 +156,25 @@ def run_check(conn):
         .replace("gamearena_source.public.third_party_organization", config.ORGS_TABLE)
     )
 
-    failed = []
+    numbers = []
     cursor = conn.execute(sql)
     while True:
         names = [column.name for column in cursor.description or []]
         for row in cursor.fetchall():
             print("  ".join(f"{name}={value}" for name, value in zip(names, row)))
-            failed += [
-                name
-                for name, value in zip(names, row)
-                if name.endswith(("_missing", "_extra", "_wrong")) and value != 0
-            ]
+            numbers += zip(names, row)
         if names:
             print()
         if not cursor.nextset():
             break
 
-    numbers = check_stats(conn, config.STATS_TABLE)
-    print("  ".join(f"{name}={value}" for name, value in numbers.items()))
-    failed += [
+    stats_numbers = check_stats(conn)
+    print("  ".join(f"{name}={value}" for name, value in stats_numbers.items()))
+    numbers += stats_numbers.items()
+
+    failed = [
         name
-        for name, value in numbers.items()
+        for name, value in numbers
         if name.endswith(("_missing", "_extra", "_wrong")) and value != 0
     ]
 
@@ -188,9 +185,11 @@ def run_check(conn):
 
 # Run database/check_stats.sql for every saved session and add up its numbers. Sessions go in batches of about
 # CHECK_STATS_ROWS raw stats rows (processed_sessions.stats_count), so no run holds more readings than that.
-def check_stats(conn, stats_table):
+def check_stats(conn):
     sql = Path("database/check_stats.sql").read_text(encoding="utf-8")
-    sql = sql.replace("gamearena_analytics.public.session_telemetry_stats", stats_table)
+    sql = sql.replace(
+        "gamearena_analytics.public.session_telemetry_stats", config.STATS_TABLE
+    )
     with conn.cursor(row_factory=tuple_row) as cursor:
         sessions = cursor.execute(
             "SELECT session_id, stats_count FROM processed_sessions"

@@ -1,5 +1,4 @@
-// AffectedDevices.tsx: which devices have which errors, from the user agent: a table of device groups by error types. Tabs pick the groups:
-// OS, device, browser, or the three together.
+// AffectedDevices.tsx: device groups (from the user agent) by error type; tabs pick OS, device, browser, or the three together.
 
 import Tabs from "@/components/charts/Tabs";
 import { ERROR_NAMES } from "@/lib/format";
@@ -11,7 +10,7 @@ const TABS: { dim: GroupDim; name: string }[] = [
   { dim: "os", name: "OS" }, { dim: "device", name: "Device" }, { dim: "browser", name: "Browser" }, { dim: "combo", name: "OS · Device · Browser" },
 ];
 
-export default async function AffectedDevices({ range, types }: { range: Range; types: ErrorType[] }) {   // The card
+export default async function AffectedDevices({ range, types }: { range: Range; types: ErrorType[] }) {
   const groups = await getGroups(range);
   const rows = (dim: GroupDim) => groups.filter((group) => group.dim === dim).map(({ name, total, errors }) => ({
     name, total, affected: types.reduce((sum, type) => sum + errors[type], 0),

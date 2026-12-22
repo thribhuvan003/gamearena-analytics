@@ -3,8 +3,8 @@
 
 import { authClient } from "@/lib/auth/client";
 
-export default function SignOutButton() {   // The button. Shown when sign-in is on. Client code because sign-out runs in the browser
-  async function signOut() {   // Ends the session, then opens /sign-in even if the server call failed
+export default function SignOutButton() {   // client code because sign-out runs in the browser
+  async function signOut() {   // opens /sign-in even if the server call failed
     await authClient.signOut().catch(() => null);
     window.location.assign("/sign-in");
   }

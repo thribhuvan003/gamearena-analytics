@@ -4,11 +4,11 @@
 import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
 
-export default function SignInButton() {   // The button and its error line. Client code because the redirect starts in the browser
+export default function SignInButton() {   // client code because the redirect starts in the browser
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
-  async function signIn() {   // Sends the browser to Google and back to the dashboard; on failure re-enables the button with a message
+  async function signIn() {
     setPending(true);
     setError("");
     const result = await authClient.signIn.social({ provider: "google", callbackURL: "/" }).catch(() => null);

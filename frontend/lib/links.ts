@@ -1,4 +1,4 @@
-// links.ts: the URL holds everything (dates, which list is open, which connection). Used by app/page.tsx, every component that links, and backend/verify.ts.
+// links.ts: the URL holds everything (dates, which list is open, which connection). backend/verify.ts checks the round trip.
 
 import { AGENT_DIMS, AUTH_TYPES, DURATIONS, END_REASONS, ERROR_TYPES, FAMILIES, FPS_BANDS, GROUP_DIMS, METRICS, OUTCOMES, SESSION_HEALTH, STEPS, type Cohort, type Range } from "../../backend/queries.ts";
 
@@ -63,19 +63,28 @@ export function readRange(params: Record<string, string | string[] | undefined>)
   return { from: realDay(params.from), to: realDay(params.to), org };
 }
 
-function oneOf<T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {   // The value if it is one of the allowed ones, else undefined
+export function isReversed(range: Range): boolean {   // From is after To: the pages show a message instead of numbers
+  return range.from !== null && range.to !== null && range.from > range.to;
+}
+
+function oneOf<T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {
   return allowed.includes(value as T) ? (value as T) : undefined;
 }
 
 export function readView(params: Record<string, string | string[] | undefined>): View {   // The sheet state from the URL, keeping only single values, known lists and whole page numbers
-  const text = (key: string) => (typeof params[key] === "string" ? (params[key] as string) : undefined);   // A single text value from the URL, else undefined
-  const page = (key: string) => (text(key) && /^\d{1,6}$/.test(text(key)!) ? Number(text(key)) : undefined);   // A whole page number from the URL, else undefined
+  const text = (key: string) => (typeof params[key] === "string" ? (params[key] as string) : undefined);
+  const flag = (key: string) => oneOf(text(key), ["1"] as const);
+  const yesNo = (key: string) => oneOf(text(key), ["1", "0"] as const);
+  const page = (key: string) => {
+    const value = text(key);
+    return value && /^\d{1,6}$/.test(value) ? Number(value) : undefined;
+  };
   return {
-    list: oneOf(text("list"), LISTS), video: oneOf(text("video"), ["1", "0"] as const), outcome: text("outcome"), step: text("step"),
-    fam: text("fam"), sig: text("sig"), type: text("type"), after: oneOf(text("after"), ["1", "0"] as const), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), msg: text("msg"),
-    has: text("has"), short: oneOf(text("short"), ["1"] as const), small: oneOf(text("small"), ["1"] as const), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"),
-    none: oneOf(text("none"), ["1"] as const), ext: oneOf(text("ext"), ["1"] as const), end: text("end"), open: oneOf(text("open"), ["1", "0"] as const), err: text("err"), fps: oneOf(text("fps"), ["1"] as const), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
-    auth: text("auth"), metric: text("metric"), health: text("health"), host: oneOf(text("host"), ["1"] as const), sid: text("sid"), hostPage: page("hostPage"),
+    list: oneOf(text("list"), LISTS), video: yesNo("video"), outcome: text("outcome"), step: text("step"),
+    fam: text("fam"), sig: text("sig"), type: text("type"), after: yesNo("after"), dim: text("dim"), grp: text("grp"), lasted: text("lasted"), msg: text("msg"),
+    has: text("has"), short: flag("short"), small: flag("small"), band: text("band"), day: text("day"), week: text("week"), dev: text("dev"), os: text("os"), br: text("br"),
+    none: flag("none"), ext: flag("ext"), end: text("end"), open: yesNo("open"), err: text("err"), fps: flag("fps"), page: page("page"), sess: text("sess"), conn: text("conn"), epage: page("epage"),
+    auth: text("auth"), metric: text("metric"), health: text("health"), host: flag("host"), sid: text("sid"), hostPage: page("hostPage"),
   };
 }
 
@@ -194,7 +203,9 @@ export function cohortView(cohort: Cohort): View {   // The URL part that opens 
   }
 }
 
-export function href(range: Range, view: View = {}): { pathname: "/"; query: Record<string, string> } {   // A dashboard link with these dates and sheet state (unset parts and page 0 left out)
+export type Href = { pathname: "/"; query: Record<string, string> };
+
+export function href(range: Range, view: View = {}): Href {   // A dashboard link with these dates and sheet state (unset parts and page 0 left out)
   const parts: Record<string, string | number | null | undefined> = { from: range.from, to: range.to, org: range.org, ...view };
   const query: Record<string, string> = {};
   for (const [key, value] of Object.entries(parts)) {

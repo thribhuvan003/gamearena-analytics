@@ -1,5 +1,4 @@
-// DailyErrors.tsx: the connections with an error per day (UTC), twice: as a curve, and as a calendar like GitHub's, where a darker blue is a day with
-// more of them. One tab per error type, and one with all. The number and its % are on hover; a day in the calendar opens its connections.
+// DailyErrors.tsx: connections with an error per UTC day, as a curve and as a GitHub-like calendar (darker = more); one tab per error type, and all.
 
 import Link from "next/link";
 import Tabs from "@/components/charts/Tabs";
@@ -54,7 +53,7 @@ function Calendar({ weeks, months, days, most, view, org }: { weeks: Week[]; mon
   );
 }
 
-export default function DailyErrors({ counts, days, types, partial, org }: { counts: DayCount[]; days: Days; types: ErrorType[]; partial: string[]; org: string | null }) {   // partial = days that are not whole   // The card, or nothing for a single day
+export default function DailyErrors({ counts, days, types, partial, org }: { counts: DayCount[]; days: Days; types: ErrorType[]; partial: string[]; org: string | null }) {   // partial = days that are not whole; nothing for a single day
   if (days.first === days.last) return null;
   const weeks = weeksOf(days);
   const months = monthNames(weeks);

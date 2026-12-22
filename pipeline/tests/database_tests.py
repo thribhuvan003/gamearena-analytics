@@ -346,7 +346,7 @@ class PipelineOnADatabase(unittest.TestCase):
             numbers.update(cursor.fetchone() or {})
             if not cursor.nextset():
                 break
-        numbers.update(status.check_stats(test_db, STATS))
+        numbers.update(status.check_stats(test_db))
         for name, value in numbers.items():
             if name.endswith(("_missing", "_extra", "_wrong", "changed_since")):
                 self.assertEqual(

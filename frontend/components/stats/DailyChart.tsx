@@ -1,6 +1,6 @@
 "use client";
 // DailyChart.tsx: one metric's typical value per UTC start day (or week) on /stats. Under the minimum is a gap, never a zero; partial
-// days are dashed and left out of the whole-period line. Clicking the plot opens the nearest point's connections. Used by Trend.tsx.
+// days are dashed and left out of the whole-period line. Clicking the plot opens the nearest point's connections.
 
 import { useRouter } from "next/navigation";
 import { useMemo } from "react";

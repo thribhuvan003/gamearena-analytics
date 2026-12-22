@@ -1,14 +1,18 @@
 // DateFilter.tsx: from/to day pickers (UTC) that pick connections by their first event, and an organization. Used by every page.
+// A plain GET form on the given page, so the range lives in the URL.
 
 import Link from "next/link";
-import { getOrganizations, type Range } from "@backend/queries";
+import { getOrganizations, type Organization, type Range } from "@backend/queries";
 
-export default async function DateFilter({ range, first, last, path = "/", internal = false, unassigned }: { range: Range; first: string | null; last: string | null; path?: string; internal?: boolean; unassigned?: boolean }) {   // A plain GET form on the given page, so the range lives in the URL
-  const organizations = await getOrganizations();
+type Props = { range: Range; first: string | null; last: string | null; path?: string; internal?: boolean; unassigned?: boolean; organizations?: Organization[] };   // organizations: pass the page's list to skip a second read
+
+export default async function DateFilter({ range, first, last, path = "/", internal = false, unassigned, organizations }: Props) {
+  organizations ??= await getOrganizations();
+  const bounds = { min: first ?? undefined, max: last ?? undefined };
   return (
     <form className="date-filter" action={path} method="get">
-      <label>From<input type="date" name="from" defaultValue={range.from ?? ""} min={first ?? undefined} max={last ?? undefined} /></label>
-      <label>To<input type="date" name="to" defaultValue={range.to ?? ""} min={first ?? undefined} max={last ?? undefined} /></label>
+      <label>From<input type="date" name="from" defaultValue={range.from ?? ""} {...bounds} /></label>
+      <label>To<input type="date" name="to" defaultValue={range.to ?? ""} {...bounds} /></label>
       <label>Organization
         <select name="org" defaultValue={unassigned ? "none" : range.org ?? ""}>
           <option value="">All</option>

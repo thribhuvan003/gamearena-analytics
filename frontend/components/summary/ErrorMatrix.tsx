@@ -1,6 +1,6 @@
 "use client";
-// ErrorMatrix.tsx: one row per device group, one column per error type, the % of the group's connections in each cell. A darker cell is a higher %,
-// on one scale for the whole table. The last row is all groups together. The counts are on hover; a cell opens its connections; a column header sorts. Used by AffectedDevices.tsx.
+// ErrorMatrix.tsx: one row per device group, one column per error type, each cell the % of the group's connections with that error.
+// Darker = higher %, on one scale for the whole table; the last row is all groups together.
 
 import Link from "next/link";
 import { useState } from "react";
@@ -34,7 +34,7 @@ export default function ErrorMatrix({ title, columns, rows }: { title: string; c
   );
   const cell = (row: Row, i: number) => {
     const { errors, href } = row.cells[i];
-    const tip = `${row.name} · ${columns[i]}\nAffected connections: ${formatNumber(errors)}\nTotal connections: ${formatNumber(row.total)}\nError rate: ${percent(errors, row.total)}`;
+    const tip = `${row.name} · ${columns[i]}\nConnections with the error: ${formatNumber(errors)}\nTotal connections: ${formatNumber(row.total)}\nError rate: ${percent(errors, row.total)}`;
     if (errors === 0) return <span className="cell zero" data-tip={tip}>0%</span>;
     const style = isSmall(row) ? undefined : blueFor(rate(row, i), highest, STEPS);
     return <Link href={href} prefetch={false} className="cell" style={style} data-tip={tip} aria-label={tip}>{percent(errors, row.total)}</Link>;

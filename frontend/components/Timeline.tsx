@@ -1,14 +1,11 @@
-// Timeline.tsx: one page of raw telemetry events, oldest first, with the payload text that explains each one. Milestones (connected, first
-// video frame, final disconnect) and the first error are marked when given; the same event logged several times in a row is one row
-// "× n". jump: opens scrolled to five events before the first error. Used by ConnectionView.tsx.
+// Timeline.tsx: one page of raw events, oldest first, milestones and the first error marked; the same event repeated in a row is one "× n" row.
 
 import Pager from "./Pager";
 import ScrollTo from "./ScrollTo";
 import { formatClock, formatNumber } from "@/lib/format";
-import type { href } from "@/lib/links";
+import type { Href } from "@/lib/links";
 import { EVENT_PAGE_SIZE, type EventRow } from "@backend/queries";
 
-// The payload text fields shown on each event.
 const TEXT_FIELDS = [["error_text", "errorText"], ["reason", "reason"], ["state", "state"]] as const;
 const BEFORE_FIRST_ERROR = 5;   // events shown above the first error when the timeline opens there
 
@@ -33,7 +30,7 @@ function fold(rows: EventRow[], marks: Marks): Shown[] {   // Marks each row, th
   return shown;
 }
 
-export default function Timeline({ rows, total, page, pageHref, marks = {}, jump = false }: { rows: EventRow[]; total: string; page: number; pageHref: (page: number) => ReturnType<typeof href>; marks?: Marks; jump?: boolean }) {   // The event list and its pager
+export default function Timeline({ rows, total, page, pageHref, marks = {}, jump = false }: { rows: EventRow[]; total: string; page: number; pageHref: (page: number) => Href; marks?: Marks; jump?: boolean }) {   // jump = open scrolled to just above the first error
   const shown = fold(rows, marks);
   const firstError = shown.findIndex(({ mark }) => mark === "first error");
   const target = jump && firstError >= 0 ? Math.max(0, firstError - BEFORE_FIRST_ERROR) : -1;

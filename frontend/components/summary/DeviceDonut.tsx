@@ -1,6 +1,5 @@
 "use client";
-// DeviceDonut.tsx: Summary's "Connections by device": one slice per device type (Unknown included), with its count and share. A slice,
-// or its row in the list beside it, opens its connections.
+// DeviceDonut.tsx: "Connections by device": one slice per device type (Unknown included); a slice or its row opens its connections.
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";

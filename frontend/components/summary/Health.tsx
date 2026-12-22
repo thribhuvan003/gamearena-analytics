@@ -1,5 +1,4 @@
-// Health.tsx: the first card of /summary: all client connections, how many logged no error and how many logged one (our rules), and
-// for those with an error, whether there was no video or the error came after video started.
+// Health.tsx: the Overview card on /summary: all connections, how many had no error or an error, and whether those with an error got video.
 
 import { formatNumber, percent } from "@/lib/format";
 import type { Range } from "@backend/queries";
@@ -8,7 +7,7 @@ import SplitBar, { type Part } from "./SplitBar";
 
 type Props = { range: Range; total: number; errors: number; after: number; noVideo: number };   // errors = with an error; of those: after = the first one came after video started, noVideo = no video start was logged
 
-export default function Health({ range, total, errors, after, noVideo }: Props) {   // The three numbers and the split
+export default function Health({ range, total, errors, after, noVideo }: Props) {
   const before = errors - after - noVideo;
   const parts: Part[] = [
     { name: "No video", value: noVideo, color: ERROR, cohort: { kind: "outcome", outcome: "no_video_with_errors" } },

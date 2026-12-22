@@ -1,11 +1,11 @@
 "use client";
-// Tabs.tsx: tabs on a summary card, each with its own content, as buttons or as a dropdown. Switching stays on the page. Used by the summary cards.
+// Tabs.tsx: tabs on a card, each with its own content, as buttons or as a dropdown. Switching stays on the page.
 
 import { useState, type ReactNode } from "react";
 
 type Tab = { name: string; content: ReactNode };
 
-export default function Tabs({ tabs, menu }: { tabs: Tab[]; menu?: string }) {   // The buttons, or a dropdown with the label menu, and the open tab's content
+export default function Tabs({ tabs, menu }: { tabs: Tab[]; menu?: string }) {   // menu = show a dropdown with this label instead of buttons
   const [open, setOpen] = useState(tabs[0].name);
   const tab = tabs.find((each) => each.name === open) ?? tabs[0];   // the open tab can disappear when the dates change
   return (

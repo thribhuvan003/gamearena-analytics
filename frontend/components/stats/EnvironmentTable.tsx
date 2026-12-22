@@ -1,10 +1,9 @@
 "use client";
-// EnvironmentTable.tsx: one row per OS · browser with its connections and typical value, the value also as a bar from 0, and every
-// smaller group in one "Other" row at the end, which opens to list them (no typical value: too few). Click a column head to sort by it.
-// Every count opens its connections.
+// EnvironmentTable.tsx: one row per OS · browser with its connections and typical value (also as a bar from 0), sortable by column.
+// Smaller groups share one "Other" row at the end that opens to list them, with no typical value: too few.
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { formatNumber, formatReading } from "@/lib/format";
 
 export type Row = { label: string; n: number; value: number; link: string | null };   // link null = unknown OS or browser
@@ -22,7 +21,7 @@ export default function EnvironmentTable({ rows, other, name, unit, color, min }
       {text}{by === column ? (desc ? " ↓" : " ↑") : ""}
     </button></th>
   );
-  const linked = (link: string | null, text: React.ReactNode) => (link ? <Link href={link} prefetch={false}>{text}</Link> : text);
+  const linked = (link: string | null, text: ReactNode) => (link ? <Link href={link} prefetch={false}>{text}</Link> : text);
   return (
     <table className="env-table">
       <thead><tr><th>Platform</th>{head("n", "Connections")}{head("value", name)}</tr></thead>

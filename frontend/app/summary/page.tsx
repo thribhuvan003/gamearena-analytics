@@ -1,5 +1,4 @@
-// summary/page.tsx: the Summary page at /summary, for founders: how our client connections are doing, counted by our pipeline rules. The
-// technical details are one click away, in the lists. Only for signed-in, allowed users.
+// summary/page.tsx: the Summary page at /summary, for founders: how connections are doing; the details are one click away, in the lists.
 
 import AutoRefresh from "@/components/AutoRefresh";
 import SignOutButton from "@/components/auth/SignOutButton";
@@ -14,19 +13,19 @@ import Durations from "@/components/summary/Durations";
 import { requireDashboardAccess } from "@/lib/auth/access";
 import { localPreview } from "@/lib/auth/policy";
 import { formatDay } from "@/lib/format";
-import { readRange } from "@/lib/links";
+import { isReversed, readRange } from "@/lib/links";
 import { partialDays } from "@/lib/weeks";
 import { ERROR_TYPES, getDataDays, getDayCounts, getDurations, type DayCount } from "@backend/queries";
 
-export const dynamic = "force-dynamic";   // Every visit reads the database; nothing is cached
-export const metadata = { title: "Summary" };   // The browser tab's title
+export const dynamic = "force-dynamic";   // every visit reads the database
+export const metadata = { title: "Summary" };
 
 const sum = (rows: DayCount[], key: "connections" | "after" | "noVideo") => rows.reduce((all, row) => all + row[key], 0);
 
-export default async function SummaryPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {   // Reads the dates from the URL and renders the page
+export default async function SummaryPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   await requireDashboardAccess();   // before any database read
   const range = readRange(await searchParams);
-  const badRange = range.from !== null && range.to !== null && range.from > range.to;
+  const badRange = isReversed(range);
   const [days, counts, durations] = await Promise.all([getDataDays(), badRange ? [] : getDayCounts(range), badRange ? null : getDurations(range)]);
   const first = range.from ?? days.first, last = range.to ?? days.last;
   const shown = { first: first! < days.first! ? days.first! : first!, last: last! > days.last! ? days.last! : last! };   // cut to the data, so the calendar has no empty years; only used when there are connections

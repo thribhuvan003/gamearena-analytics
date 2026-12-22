@@ -38,5 +38,6 @@ export default function SessionsChart({ days, partial }: { days: SessionDay[]; p
     const day = days[Math.round(x)];
     if (day?.sessions) router.push(day.link);
   });
-  return <div ref={box} role="img" aria-label={`Sessions per day: ${days.map(({ day, sessions }) => `${formatShortDay(day)} ${sessions}`).join(", ")}`} style={{ height: 260 }} />;
+  const label = `Sessions per day: ${days.map(({ day, sessions }) => `${formatShortDay(day)} ${sessions}`).join(", ")}`;
+  return <div ref={box} role="img" aria-label={label} style={{ height: 260 }} />;
 }

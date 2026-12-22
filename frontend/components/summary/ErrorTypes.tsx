@@ -1,5 +1,5 @@
-// ErrorTypes.tsx: what is going wrong: one tile per error type, most connections first, with its plain and its logged name. Each connection
-// is in exactly one tile (ERROR_TYPES in backend/queries.ts), so the tiles add up to the first card. A tile opens its connections.
+// ErrorTypes.tsx: one tile per error type, most connections first. Each connection is in exactly one tile (ERROR_TYPES in
+// backend/queries.ts), so the tiles add up to the Overview card.
 
 import Link from "next/link";
 import { ERROR_LOGGED, ERROR_NAMES, formatNumber, percent } from "@/lib/format";
@@ -8,7 +8,7 @@ import type { ErrorType, Range } from "@backend/queries";
 
 type TypeCount = { type: ErrorType; connections: number };
 
-export default function ErrorTypes({ range, types, errors, total }: { range: Range; types: TypeCount[]; errors: number; total: number }) {   // The tiles; errors = all connections with an error, total = all connections
+export default function ErrorTypes({ range, types, errors, total }: { range: Range; types: TypeCount[]; errors: number; total: number }) {   // errors = connections with an error, total = all connections
   return (
     <section className="error-types" aria-label="Error types">
       <div className="panel-head">

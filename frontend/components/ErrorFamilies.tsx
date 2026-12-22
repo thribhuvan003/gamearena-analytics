@@ -1,7 +1,5 @@
-// ErrorFamilies.tsx: inside "with errors", the error families (WebRTC incl. ICE, WebSocket, media, uncategorized) and, inside each, the
-// exact errors as they were logged (event · state · code · message; only IP addresses and IDs masked so the same error groups together).
-// A connection can be in several families and several errors, so they overlap. A family with a single error shows it on the family's
-// own line, so no number is shown twice. Used by Outcomes.tsx.
+// ErrorFamilies.tsx: inside "with errors", the error families and each one's errors as logged (IPs and IDs masked so they group).
+// A connection can be in several, so they overlap. A family with one error shows it on its own line, so no number is shown twice.
 
 import TreeRow, { Dropdown } from "./TreeRow";
 import { FAMILY_LABELS } from "@/lib/format";

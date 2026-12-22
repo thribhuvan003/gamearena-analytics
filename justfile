@@ -20,11 +20,11 @@ setup:
     {{db}} < database/setup.sql
 
 # Classify the sessions that are ready, once
-run:
+run: setup
     {{python}} -m pipeline run --once
 
 # Run the pipeline continuously until Ctrl+C
-live:
+live: setup
     {{python}} -m pipeline run
 
 # Check every session against its saved result and classify the changed ones
@@ -63,9 +63,11 @@ test:
 test-db:
     {{python}} -m unittest pipeline.tests.database_tests
 
-# Start the dashboard at http://127.0.0.1:3000
+# Start the dashboard at http://127.0.0.1:3000 (starts the database first, then just setup)
 dev:
-    npm run dev
+    npm run predev
+    just setup
+    npm run dev --ignore-scripts
 
 # Check every dashboard number against its list and the raw telemetry
 verify:

@@ -1,4 +1,4 @@
-// format.ts: turns database values into screen text. Used by every component.
+// format.ts: turns database values into screen text. Client components import it, so it must not load the database code.
 
 import type { AgentDim, AuthType, Cohort, EndReason, ErrorType, Outcome, Step } from "@backend/queries";
 
@@ -6,11 +6,10 @@ export function formatNumber(value: string | number): string {   // "6501" -> "6
   return Number(value).toLocaleString("en-US");
 }
 
-// FPS_BANDS of backend/queries.ts as text, each from its first number up to (not including) the next: "under 30", "30–45", "55+".
-// Written out here because client components import this file, which must not load the database code.
-// One blue per FPS_BANDS range, light to dark: lower to higher fps, not good or bad. The fps card and its chart.
+// One blue per FPS_BANDS range, light to dark: lower to higher fps, not good or bad.
 export const FPS_BAND_COLORS = ["#c9d9ec", "#8fb1d8", "#4f86c2", "#1f5a99"];
 
+// FPS_BANDS of backend/queries.ts as text, each up to (not including) the next; written out here to keep the database code out.
 export function fpsBandLabel(index: number): string {
   return ["under 30", "30–45", "45–55", "55+"][index];
 }
@@ -91,7 +90,6 @@ export const ERROR_LOGGED: Record<ErrorType, string> = {
   other_error: "all other logged errors",
 };
 
-// The three user-agent distributions.
 export const AGENT_TITLES: Record<AgentDim, string> = { device: "Device type", os: "Operating system", browser: "Browser" };
 
 export const END_LABELS: Record<EndReason, string> = { device_deleted: "Device deleted", not_in_use: "Not in use", ended_by_user: "Ended by user", manual: "Ended by staff", unknown: "Unknown" };
@@ -123,16 +121,23 @@ export function cohortTitle(cohort: Cohort): string {   // The sheet title for a
       return parts.join(" · ");
     }
     case "stats": {
-      const what = cohort.has === "stats" ? "With stats" : cohort.has === "none" ? "No connection-linked stats" : cohort.has ? `With ${cohort.has} readings` : "Client connections";
-      const small = cohort.small ? "Other OS · browser groups" : undefined;
+      const what = cohort.has === "stats" ? "With stats" : cohort.has === "none" ? "No stats" : cohort.has ? `With ${cohort.has} readings` : "Client connections";
       const band = cohort.band === undefined ? undefined : `median fps ${fpsBandLabel(cohort.band)}`;
-      return [what, small, cohort.short && "measured under 30 s", band, cohort.device, cohort.os && cohort.browser ? `${cohort.os} · ${cohort.browser}` : cohort.os ?? cohort.browser, cohort.day && formatShortDay(cohort.day), cohort.week && `week of ${formatShortDay(cohort.week)}`].filter(Boolean).join(" · ");
+      const platform = cohort.os && cohort.browser ? `${cohort.os} · ${cohort.browser}` : cohort.os ?? cohort.browser;
+      return [
+        what, cohort.small && "Other OS · browser groups", cohort.short && "measured under 30 s", band, cohort.device, platform,
+        cohort.day && formatShortDay(cohort.day), cohort.week && `week of ${formatShortDay(cohort.week)}`,
+      ].filter(Boolean).join(" · ");
     }
     case "session": {
       const sessions = cohort.open === undefined ? "sessions" : cohort.open ? "sessions not ended" : "ended sessions";
       const errors = cohort.errors === "any" ? "with errors" : cohort.errors && ERROR_NAMES[cohort.errors];
       const health = cohort.health && { affected: "with errors", observed: "with connections", without_errors: "with connections and no errors", no_connections: "without connections" }[cohort.health];
-      return [cohort.sessionId ? `Connections of session ${shortId(cohort.sessionId)}` : `Connections of ${sessions}`, health, cohort.none && "no organization", cohort.end && `end reason: ${END_LABELS[cohort.end].toLowerCase()}`, cohort.day && `started ${formatShortDay(cohort.day)}`, errors, cohort.fps && "median fps under 30", cohort.device, cohort.auth && AUTH_LABELS[cohort.auth], cohort.metric && `with ${cohort.metric} readings`].filter(Boolean).join(" · ");
+      return [
+        cohort.sessionId ? `Connections of session ${shortId(cohort.sessionId)}` : `Connections of ${sessions}`, health, cohort.none && "no organization",
+        cohort.end && `end reason: ${END_LABELS[cohort.end].toLowerCase()}`, cohort.day && `started ${formatShortDay(cohort.day)}`, errors,
+        cohort.fps && "median fps under 30", cohort.device, cohort.auth && AUTH_LABELS[cohort.auth], cohort.metric && `with ${cohort.metric} readings`,
+      ].filter(Boolean).join(" · ");
     }
   }
 }

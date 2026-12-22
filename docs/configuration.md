@@ -36,7 +36,7 @@ The pipeline and the dashboard read the same `ANALYTICS_*` environment variables
 
 | Name | Value | File |
 | --- | --- | --- |
-| `RULES_VERSION` | `15` | `pipeline/rules.py`. Raise it after any change of results |
+| `RULES_VERSION` | `17` | `pipeline/rules.py`. Raise it after any change of results |
 | `SHORT_CONNECTION_SECONDS` | `2` | `pipeline/rules.py` |
 | `BATCH_TRIES`, `BATCH_RETRY_SECONDS` | `5`, `1` | `pipeline/__main__.py` |
 | `FULL_CHECK_RETRY_SECONDS` | `3600` | `pipeline/__main__.py`. Wait after a failed full check |

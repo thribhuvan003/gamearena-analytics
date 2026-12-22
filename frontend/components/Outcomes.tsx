@@ -1,6 +1,4 @@
-// Outcomes.tsx: the whole picture in one tree, each number shown once. Client connections, then Video started / No video (closed
-// dropdowns), then the five outcomes (every connection is in exactly one, so they add up). "With errors" opens to its error families and
-// their common errors; "no recorded errors" without video opens to how far it got. Every number opens its connections. Used by app/page.tsx.
+// Outcomes.tsx: the outcome tree: all connections, Video started / No video, then the five outcomes (each connection is in exactly one).
 
 import Link from "next/link";
 import ErrorFamilies from "./ErrorFamilies";
@@ -13,10 +11,15 @@ const TONES: Record<Outcome, string> = {
   completed_without_errors: "ok", video_with_errors: "bad", video_incomplete_without_errors: "quiet", no_video_with_errors: "bad", no_video_without_errors: "quiet",
 };
 
-export default async function Outcomes({ range }: { range: Range }) {   // Reads the numbers once and lays out the tree
+export default async function Outcomes({ range }: { range: Range }) {
   const [overview, families, errors, stepSeconds] = await Promise.all([getOverview(range), getFamilies(range), getErrors(range), getStepSeconds(range)]);
-  const line = (outcome: Outcome) => <TreeRow range={range} label={OUTCOME_LABELS[outcome]} tone={TONES[outcome]} count={overview[outcome]} whole={overview.total} cohort={{ kind: "outcome", outcome }} depth={1} />;
-  const withErrors = (video: boolean, outcome: Outcome) => (   // an outcome with errors, opening to its families
+  const line = (outcome: Outcome) => (
+    <TreeRow range={range} label={OUTCOME_LABELS[outcome]} tone={TONES[outcome]} count={overview[outcome]} whole={overview.total} cohort={{ kind: "outcome", outcome }} depth={1} />
+  );
+  const stepLabel = (step: (typeof STEPS)[number]) => (
+    <>{STEP_LABELS[step]}{stepSeconds[step] !== undefined && <span className="muted"> · connected for {formatSeconds(stepSeconds[step]!)} (median)</span>}</>
+  );
+  const withErrors = (video: boolean, outcome: Outcome) => (   // opens to its error families
     <Dropdown row={line(outcome)}>
       <ErrorFamilies range={range} video={video} families={families.filter((row) => row.video === video)} errors={errors.filter((row) => row.video === video)} />
     </Dropdown>
@@ -38,7 +41,9 @@ export default async function Outcomes({ range }: { range: Range }) {   // Reads
       <Dropdown row={<TreeRow range={range} label="No video" tone="bad" count={overview.no_video} whole={overview.total} cohort={{ kind: "video", video: false }} depth={0} />}>
         {withErrors(false, "no_video_with_errors")}
         <Dropdown row={line("no_video_without_errors")}>
-          {STEPS.map((step) => <TreeRow key={step} range={range} label={<>{STEP_LABELS[step]}{stepSeconds[step] !== undefined && <span className="muted"> · connected for {formatSeconds(stepSeconds[step]!)} (median)</span>}</>} tone="quiet" count={overview[step]} whole={overview.total} cohort={{ kind: "step", step }} depth={2} />)}
+          {STEPS.map((step) => (
+            <TreeRow key={step} range={range} label={stepLabel(step)} tone="quiet" count={overview[step]} whole={overview.total} cohort={{ kind: "step", step }} depth={2} />
+          ))}
         </Dropdown>
       </Dropdown>
     </section>

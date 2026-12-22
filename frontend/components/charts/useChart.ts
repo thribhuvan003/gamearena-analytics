@@ -1,6 +1,6 @@
 "use client";
-// useChart.ts: draws one Apache ECharts chart into a box and keeps it fitted to the box. Used by every chart. Also the day axis the time
-// charts share: the latest WINDOW_DAYS points with a scrollbar under them, the last day always labelled, and partial days drawn dashed.
+// useChart.ts: draws one Apache ECharts chart into a box and keeps it fitted to the box. Also the day axis the time charts share:
+// the latest WINDOW_DAYS points with a scrollbar under them, the last day always labelled, and partial days drawn dashed.
 
 import { BarChart, LineChart, PieChart, type BarSeriesOption, type LineSeriesOption, type PieSeriesOption } from "echarts/charts";
 import {
